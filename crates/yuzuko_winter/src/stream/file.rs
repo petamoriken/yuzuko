@@ -11,7 +11,8 @@ use super::{Phase, READS, byte_stream};
 /// Bytes one read takes from the file.
 const CHUNK: usize = 64 * 1024;
 
-use super::IdMap;
+use super::gc::{self, Pin};
+use super::{IdMap, IdSet};
 
 thread_local! {
   /// Streams no read has started on. A body read takes the whole source.
@@ -43,12 +44,14 @@ fn read_chunk(id: u64, source: BlobSource, cursor: u64) {
   if !super::byte_stream_open(id) {
     return;
   }
+  let pin = Pin::new(id);
   yuzuko_core::spawn(
     move || {
       let chunk = source.read_next(cursor, CHUNK);
       (source, chunk)
     },
     move |scope, result| {
+      let id = *pin;
       if !super::byte_stream_open(id) {
         return;
       }
@@ -114,9 +117,11 @@ pub(super) fn read_whole(
   let promise = resolver.get_promise(scope);
   let promise = v8::Global::new(scope, promise);
   let resolver = v8::Global::new(scope, resolver);
+  let pin = Pin::new(id);
   yuzuko_core::spawn(
     move || source.read_all(),
     move |scope, result| {
+      let id = *pin;
       let resolver = v8::Local::new(scope, &resolver);
       match result {
         Ok(Ok(bytes)) => {
@@ -134,4 +139,8 @@ pub(super) fn read_whole(
     },
   );
   Ok(promise)
+}
+
+pub(super) fn sweep(reached: &IdSet) {
+  drop(gc::take_unreached(&UNTOUCHED, reached));
 }

@@ -387,8 +387,14 @@ pub fn prepare_cross_readable(
     );
   });
   let _ = ReadableStream::template(scope);
-  let object =
-    unsafe { yuzuko_core::op::wrap_instance(scope, ReadableStream { id }) };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(
+      scope,
+      ReadableStream {
+        id: super::gc::Pin::new(id),
+      },
+    )
+  };
   if !enqueue_pending(Pending::Readable { id, port }) {
     return Err(TransferError::Failed);
   }
@@ -434,8 +440,14 @@ pub fn prepare_cross_writable(
     );
   });
   let _ = WritableStream::template(scope);
-  let object =
-    unsafe { yuzuko_core::op::wrap_instance(scope, WritableStream { id }) };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(
+      scope,
+      WritableStream {
+        id: super::gc::Pin::new(id),
+      },
+    )
+  };
   if !enqueue_pending(Pending::Writable { id, port }) {
     return Err(TransferError::Failed);
   }
@@ -556,7 +568,7 @@ fn readable_id(
   object: v8::Local<v8::Object>,
 ) -> Option<u64> {
   let host = unsafe { host_ref::<ReadableStream>(scope, object) }?;
-  Some(host.get().id)
+  Some(*host.get().id)
 }
 
 fn writable_stream_id(
@@ -564,7 +576,7 @@ fn writable_stream_id(
   object: v8::Local<v8::Object>,
 ) -> Option<u64> {
   let host = unsafe { host_ref::<WritableStream>(scope, object) }?;
-  Some(host.get().id)
+  Some(*host.get().id)
 }
 
 fn transform_sides(
@@ -721,7 +733,9 @@ fn wire_readable(
   let controller = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
-      super::ReadableStreamDefaultController { stream: id },
+      super::ReadableStreamDefaultController {
+        stream: super::gc::Pin::new(id),
+      },
     )
   };
   let controller: v8::Local<v8::Value> = controller.into();
@@ -764,7 +778,9 @@ fn wire_writable(
   let controller = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
-      super::WritableStreamDefaultController { stream: id },
+      super::WritableStreamDefaultController {
+        stream: super::gc::Pin::new(id),
+      },
     )
   };
   let controller: v8::Local<v8::Value> = controller.into();

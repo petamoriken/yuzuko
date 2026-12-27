@@ -30,7 +30,8 @@ use super::watch_promise;
 /// Runs once when a paused push stream wants more bytes or is canceled.
 pub(super) type Resume = Box<dyn FnOnce()>;
 
-use super::IdMap;
+use super::gc::{self, Pin};
+use super::{IdMap, IdSet};
 
 thread_local! {
   static BYTES: RefCell<IdMap< ByteController>> = RefCell::new(IdMap::default());
@@ -296,7 +297,7 @@ pub(super) fn construct(
     let value = v8::undefined(scope).into();
     let _ = watch_promise(scope, value, Token::StartRead(id));
   }
-  Ok(super::ReadableStream { id })
+  Ok(super::ReadableStream { id: Pin::new(id) })
 }
 
 pub(super) fn on_started(scope: &mut v8::PinScope, id: u64) {
@@ -488,7 +489,7 @@ pub(super) fn acquire_byob(
     });
     settle_reader_closed(scope, id, false, error);
   }
-  Ok(ReadableStreamBYOBReader { id })
+  Ok(ReadableStreamBYOBReader { id: Pin::new(id) })
 }
 
 pub(super) fn release_steps(scope: &mut v8::PinScope, stream: u64) {
@@ -605,7 +606,7 @@ pub(super) fn tee(
     slot.borrow_mut().insert(
       tee,
       ByteTee {
-        reader: reader.id,
+        reader: *reader.id,
         branches: [id_a, id_b],
         again: [false, false],
         reading: false,
@@ -618,7 +619,7 @@ pub(super) fn tee(
       },
     );
   });
-  watch_reader_closed(scope, tee, reader.id);
+  watch_reader_closed(scope, tee, *reader.id);
   Ok((branch_a, branch_b))
 }
 
@@ -669,7 +670,10 @@ fn empty_branch(
   let value = v8::undefined(scope).into();
   let _ = watch_promise(scope, value, Token::StartRead(id));
   let object = unsafe {
-    yuzuko_core::op::wrap_instance(scope, super::ReadableStream { id })
+    yuzuko_core::op::wrap_instance(
+      scope,
+      super::ReadableStream { id: Pin::new(id) },
+    )
   };
   Ok(v8::Global::new(scope, object))
 }
@@ -988,6 +992,7 @@ fn close_readable(
         state.close_requested = true;
       }
     });
+    gc::closing_readable(stream);
     return Ok(());
   }
   let misaligned = BYTES.with(|slot| {
@@ -1457,7 +1462,10 @@ fn byob_view_object(
   let object = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
-      ReadableStreamBYOBRequest { stream, generation },
+      ReadableStreamBYOBRequest {
+        stream: Pin::new(stream),
+        generation,
+      },
     )
   };
   let request = v8::Global::new(scope, object);
@@ -2141,11 +2149,11 @@ fn ensure_tee_reader(
   };
   TEES.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&tee) {
-      state.reader = new;
+      state.reader = *new;
     }
   });
-  watch_reader_closed(scope, tee, new);
-  Some(new)
+  watch_reader_closed(scope, tee, *new);
+  Some(*new)
 }
 
 fn watch_reader_closed(scope: &mut v8::PinScope, tee: u64, reader: u64) {
@@ -2441,7 +2449,7 @@ fn current_byob_view<'s>(
 }
 
 pub(super) struct ReadableStreamBYOBReader {
-  id: u64,
+  id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBReader {
@@ -2523,7 +2531,7 @@ impl ReadableStreamBYOBReader {
   }
 
   fn release_lock(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    super::release_reader(scope, self.id)
+    super::release_reader(scope, *self.id)
   }
 
   #[promise]
@@ -2608,7 +2616,9 @@ fn byte_controller<'s>(
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
-        ReadableByteStreamController { stream },
+        ReadableByteStreamController {
+          stream: Pin::new(stream),
+        },
       )
     };
     controller.into()
@@ -2616,7 +2626,7 @@ fn byte_controller<'s>(
 }
 
 pub(super) struct ReadableByteStreamController {
-  stream: u64,
+  stream: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableByteStreamController {
@@ -2634,11 +2644,11 @@ impl ReadableByteStreamController {
     scope: &mut v8::PinScope,
     chunk: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    enqueue_view(scope, self.stream, chunk, true)
+    enqueue_view(scope, *self.stream, chunk, true)
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    controller_close(scope, self.stream)
+    controller_close(scope, *self.stream)
   }
 
   fn error(
@@ -2647,17 +2657,17 @@ impl ReadableByteStreamController {
     error: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
     let error = error.unwrap_or_else(|| v8::undefined(scope).into());
-    error_controller(scope, self.stream, error)
+    error_controller(scope, *self.stream, error)
   }
 
   #[getter]
   fn desired_size(&self) -> Option<f64> {
-    desired_size(self.stream)
+    desired_size(*self.stream)
   }
 
   #[getter]
   fn byob_request(&self, scope: &mut v8::PinScope) -> Js {
-    if let Some(object) = ensure_byob_request(scope, self.stream) {
+    if let Some(object) = ensure_byob_request(scope, *self.stream) {
       let local = v8::Local::new(scope, &object);
       return Js::new(scope, local);
     }
@@ -2674,7 +2684,7 @@ fn ensure_byob_request(
 }
 
 struct ReadableStreamBYOBRequest {
-  stream: u64,
+  stream: Pin,
   generation: u64,
 }
 
@@ -2700,7 +2710,7 @@ impl ReadableStreamBYOBRequest {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
       return Js(v8::Global::new(scope, value));
     }
-    match current_byob_view(scope, self.stream) {
+    match current_byob_view(scope, *self.stream) {
       Some(view) => Js(v8::Global::new(scope, view)),
       None => {
         let value: v8::Local<v8::Value> = v8::null(scope).into();
@@ -2721,7 +2731,7 @@ impl ReadableStreamBYOBRequest {
     {
       return Err(OpError::type_("bytesWritten is invalid"));
     }
-    respond(scope, self.stream, bytes_written as usize)
+    respond(scope, *self.stream, bytes_written as usize)
   }
 
   fn respond_with_new_view(
@@ -2730,7 +2740,7 @@ impl ReadableStreamBYOBRequest {
     view: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
     self.require_current()?;
-    respond_with_view(scope, self.stream, view)
+    respond_with_view(scope, *self.stream, view)
   }
 }
 
@@ -2863,7 +2873,7 @@ fn controller_stream(
   let host = unsafe {
     yuzuko_core::op::host_ref::<ReadableByteStreamController>(scope, controller)
   }?;
-  Some(host.get().stream)
+  Some(*host.get().stream)
 }
 
 fn write_bytes(
@@ -2998,4 +3008,34 @@ pub(super) fn tee_settled(
       }
     }
   }
+}
+
+pub(super) fn link_tees(graph: &mut gc::Graph) {
+  TEES.with(|slot| {
+    for (id, tee) in slot.borrow().iter() {
+      for other in [tee.reader, tee.branches[0], tee.branches[1]] {
+        graph.link(*id, other);
+      }
+    }
+  });
+}
+
+pub(super) fn sweep(reached: &IdSet) {
+  drop(gc::take_unreached(&BYTES, reached));
+  drop(gc::take_unreached(&TEES, reached));
+  drop(gc::take_unreached(&RESUMES, reached));
+}
+
+/// Drops the BYOB request cache of a finished stream. The cached object pins
+/// the stream. A closed stream keeps it while a read can still be answered.
+pub(super) fn finished(id: u64) {
+  let taken = BYTES.with(|slot| {
+    let mut bytes = slot.borrow_mut();
+    let byte = bytes.get_mut(&id)?;
+    if !byte.pending.is_empty() {
+      return None;
+    }
+    Some((byte.byob_request.take(), byte.byob_view.take()))
+  });
+  drop(taken);
 }

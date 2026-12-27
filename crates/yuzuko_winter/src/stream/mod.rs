@@ -23,6 +23,7 @@ use crate::js_buffers;
 
 mod byte_stream;
 mod file;
+mod gc;
 mod transfer;
 
 pub use byte_stream::{
@@ -376,6 +377,44 @@ impl Hasher for IdHasher {
 type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
 type IdSet = HashSet<u64, BuildHasherDefault<IdHasher>>;
 
+#[cfg_attr(not(feature = "fetch"), allow(unused_imports))]
+pub(crate) use gc::Pin;
+
+impl Token {
+  /// The id this reaction resumes.
+  fn target(&self) -> u64 {
+    match *self {
+      Token::StartRead(id)
+      | Token::Pull(id)
+      | Token::StartWrite(id)
+      | Token::Write(id)
+      | Token::CloseWrite(id)
+      | Token::AbortWrite(id)
+      | Token::AbortForget(id)
+      | Token::TeeRead(id)
+      | Token::TeeClosed(id)
+      | Token::TeeKick(id)
+      | Token::TransformStart(id)
+      | Token::TransformRelease(id)
+      | Token::TransformReady(id)
+      | Token::TransformForward(id)
+      | Token::TransformFinish(id)
+      | Token::PipeRead(id)
+      | Token::PipeReady(id)
+      | Token::PipeWriteDone(id)
+      | Token::PipeSourceClosed(id)
+      | Token::PipeDestClosed(id)
+      | Token::PipeDeferredClose(id)
+      | Token::PipeDrain(id)
+      | Token::PipeAction(id)
+      | Token::PipeSignal(id)
+      | Token::BodyRead(id)
+      | Token::BodyWait(id)
+      | Token::CodecError(id) => id,
+    }
+  }
+}
+
 thread_local! {
   static READS: RefCell<IdMap< ReadableState>> =
     RefCell::new(IdMap::default());
@@ -454,12 +493,13 @@ pub fn clear() {
   TEXT_GATES.with(|slot| slot.borrow_mut().clear());
   TEXT_READABLE.with(|slot| slot.borrow_mut().clear());
   byte_stream::clear();
+  gc::clear();
   file::clear();
   transfer::clear();
 }
 
 pub struct ReadableStream {
-  id: u64,
+  id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableStream {
@@ -471,7 +511,7 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStream {
 }
 
 pub struct ReadableStreamDefaultReader {
-  id: u64,
+  id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultReader {
@@ -483,7 +523,7 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultReader {
 }
 
 pub struct ReadableStreamDefaultController {
-  stream: u64,
+  stream: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultController {
@@ -495,7 +535,7 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStreamDefaultController {
 }
 
 pub struct WritableStream {
-  id: u64,
+  id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for WritableStream {
@@ -507,7 +547,7 @@ unsafe impl v8::cppgc::GarbageCollected for WritableStream {
 }
 
 pub struct WritableStreamDefaultWriter {
-  id: u64,
+  id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultWriter {
@@ -519,7 +559,7 @@ unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultWriter {
 }
 
 pub struct WritableStreamDefaultController {
-  stream: u64,
+  stream: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultController {
@@ -531,8 +571,8 @@ unsafe impl v8::cppgc::GarbageCollected for WritableStreamDefaultController {
 }
 
 pub struct TransformStreamDefaultController {
-  readable: u64,
-  writable: u64,
+  readable: Pin,
+  writable: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for TransformStreamDefaultController {
@@ -692,6 +732,7 @@ impl ReadableStream {
     source: Option<v8::Local<v8::Value>>,
     strategy: Option<v8::Local<v8::Value>>,
   ) -> Result<Self, OpError> {
+    gc::schedule(scope);
     let (high_water, size_fn) = read_strategy(scope, strategy, DEFAULT_HWM)?;
     if source.as_ref().is_some_and(|value| value.is_null()) {
       return Err(OpError::type_("The underlying source is null"));
@@ -744,7 +785,7 @@ impl ReadableStream {
       let value = v8::undefined(scope).into();
       let _ = watch_promise(scope, value, Token::StartRead(id));
     }
-    Ok(Self { id })
+    Ok(Self { id: Pin::new(id) })
   }
 
   #[getter]
@@ -768,12 +809,12 @@ impl ReadableStream {
       ReaderMode::Default
     };
     if mode == ReaderMode::Byob {
-      let reader = byte_stream::acquire_byob(scope, self.id)?;
+      let reader = byte_stream::acquire_byob(scope, *self.id)?;
       let object = unsafe { yuzuko_core::op::wrap_instance(scope, reader) };
       let value: v8::Local<v8::Value> = object.into();
       return Ok(Js(v8::Global::new(scope, value)));
     }
-    let reader = acquire_reader(scope, self.id)?;
+    let reader = acquire_reader(scope, *self.id)?;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, reader) };
     Ok(Js::new(scope, object))
   }
@@ -794,11 +835,11 @@ impl ReadableStream {
       let error = type_error(scope, "The stream is locked");
       return rejected(scope, error);
     }
-    cancel_stream(scope, self.id, reason)
+    cancel_stream(scope, *self.id, reason)
   }
 
   fn tee(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let (branch_a, branch_b) = tee_pair(scope, self.id)?;
+    let (branch_a, branch_b) = tee_pair(scope, *self.id)?;
     let array = v8::Array::new(scope, 2);
     let left = v8::Local::new(scope, &branch_a);
     let right = v8::Local::new(scope, &branch_b);
@@ -838,8 +879,9 @@ fn empty_readable(
       },
     );
   });
-  let object =
-    unsafe { yuzuko_core::op::wrap_instance(scope, ReadableStream { id }) };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(scope, ReadableStream { id: Pin::new(id) })
+  };
   Ok(v8::Global::new(scope, object))
 }
 
@@ -876,6 +918,7 @@ pub(crate) fn text_stream_from_file(
   source: crate::blob::BlobSource,
 ) -> v8::Global<v8::Object> {
   let (id, object) = open_value_stream(scope);
+  let id = Pin::new(id);
   yuzuko_core::spawn(
     move || {
       source
@@ -887,14 +930,14 @@ pub(crate) fn text_stream_from_file(
         if !text.is_empty()
           && let Some(value) = v8::String::new(scope, &text)
         {
-          let _ = enqueue_chunk(scope, id, value.into(), None);
+          let _ = enqueue_chunk(scope, *id, value.into(), None);
         }
-        let _ = close_stream(scope, id);
+        let _ = close_stream(scope, *id);
       }
       Ok(Err(_)) | Err(()) => {
         let error =
           crate::blob::not_readable(scope, "The blob could not be read");
-        let _ = error_stream(scope, id, error);
+        let _ = error_stream(scope, *id, error);
       }
     },
   );
@@ -905,6 +948,7 @@ pub(crate) fn text_stream_from_file(
 pub(crate) fn open_byte_stream(
   scope: &mut v8::PinScope,
 ) -> v8::Global<v8::Object> {
+  gc::schedule(scope);
   wrap_stream(scope, byte_stream::new_push_stream())
 }
 
@@ -1032,7 +1076,7 @@ pub(crate) fn tee_pair(
     slot.borrow_mut().insert(
       tee,
       Tee {
-        reader: reader.id,
+        reader: *reader.id,
         branches: [id_a, id_b],
         canceled: [false, false],
         reading: false,
@@ -1076,19 +1120,20 @@ pub fn text_stream_from_body(
     }
     StreamBody::Pending(promise) => {
       let (output, object) = open_value_stream(scope);
+      let output = Pin::new(output);
       when_stream_bytes(scope, promise, move |scope, result| match result {
         Ok(bytes) => {
           let text = String::from_utf8_lossy(&bytes);
           if !text.is_empty()
             && let Some(value) = v8::String::new(scope, &text)
           {
-            let _ = enqueue_chunk(scope, output, value.into(), None);
+            let _ = enqueue_chunk(scope, *output, value.into(), None);
           }
-          let _ = close_stream(scope, output);
+          let _ = close_stream(scope, *output);
         }
         Err(error) => {
           let error = v8::Local::new(scope, &error);
-          let _ = error_stream(scope, output, error);
+          let _ = error_stream(scope, *output, error);
         }
       });
       Ok(object)
@@ -1137,8 +1182,9 @@ fn open_value_stream(
       },
     );
   });
-  let object =
-    unsafe { yuzuko_core::op::wrap_instance(scope, ReadableStream { id }) };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(scope, ReadableStream { id: Pin::new(id) })
+  };
   (id, v8::Global::new(scope, object))
 }
 
@@ -1155,8 +1201,9 @@ pub fn stream_from_bytes(
 }
 
 fn wrap_stream(scope: &mut v8::PinScope, id: u64) -> v8::Global<v8::Object> {
-  let object =
-    unsafe { yuzuko_core::op::wrap_instance(scope, ReadableStream { id }) };
+  let object = unsafe {
+    yuzuko_core::op::wrap_instance(scope, ReadableStream { id: Pin::new(id) })
+  };
   v8::Global::new(scope, object)
 }
 
@@ -1248,7 +1295,7 @@ fn start_body_read(
     slot.borrow_mut().insert(
       job,
       BodyRead {
-        reader: reader.id,
+        reader: *reader.id,
         output: Vec::new(),
         resolver: v8::Global::new(scope, resolver),
       },
@@ -1406,6 +1453,7 @@ pub fn consume_buffered(
     state.close_requested = true;
     state.queue.drain(..).collect::<Vec<_>>()
   });
+  gc::finished_readable(id);
   let mut output = Vec::new();
   for chunk in chunks {
     let value = v8::Local::new(scope, &chunk.value);
@@ -1435,7 +1483,7 @@ impl ReadableStreamDefaultReader {
 
   #[promise]
   fn read(&self, scope: &mut v8::PinScope) -> Js {
-    reader_read(scope, self.id)
+    reader_read(scope, *self.id)
   }
 
   #[promise]
@@ -1460,7 +1508,7 @@ impl ReadableStreamDefaultReader {
   }
 
   fn release_lock(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    release_reader(scope, self.id)
+    release_reader(scope, *self.id)
   }
 
   #[promise]
@@ -1497,7 +1545,7 @@ impl ReadableStreamDefaultController {
     // so a pending read rejects instead of waiting.
     let serialize_failed = |scope: &mut v8::PinScope, error: OpError| {
       let value = error_value(scope, &error);
-      let _ = error_stream(scope, self.stream, value);
+      let _ = error_stream(scope, *self.stream, value);
       OpError::thrown(scope, value)
     };
     let transfer = match enqueue_transfers(scope, options) {
@@ -1518,11 +1566,11 @@ impl ReadableStreamDefaultController {
     } else {
       chunk
     };
-    enqueue_chunk(scope, self.stream, chunk, None)
+    enqueue_chunk(scope, *self.stream, chunk, None)
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    close_stream(scope, self.stream)
+    close_stream(scope, *self.stream)
   }
 
   fn error(
@@ -1531,12 +1579,12 @@ impl ReadableStreamDefaultController {
     error: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
     let error = error.unwrap_or_else(|| v8::undefined(scope).into());
-    error_stream(scope, self.stream, error)
+    error_stream(scope, *self.stream, error)
   }
 
   #[getter]
   fn desired_size(&self) -> Option<f64> {
-    desired_size(self.stream)
+    desired_size(*self.stream)
   }
 }
 
@@ -1561,6 +1609,7 @@ impl WritableStream {
     sink: Option<v8::Local<v8::Value>>,
     strategy: Option<v8::Local<v8::Value>>,
   ) -> Result<Self, OpError> {
+    gc::schedule(scope);
     let (high_water, size_fn) = read_strategy(scope, strategy, DEFAULT_HWM)?;
     if sink_type_present(scope, sink)? {
       return Err(OpError::range("The stream type is invalid"));
@@ -1611,7 +1660,7 @@ impl WritableStream {
       let value = v8::undefined(scope).into();
       let _ = watch_promise(scope, value, Token::StartWrite(id));
     }
-    Ok(Self { id })
+    Ok(Self { id: Pin::new(id) })
   }
 
   #[getter]
@@ -1625,7 +1674,7 @@ impl WritableStream {
   }
 
   fn get_writer(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let writer = acquire_writer(scope, self.id)?;
+    let writer = acquire_writer(scope, *self.id)?;
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, writer) };
     Ok(Js::new(scope, object))
   }
@@ -1636,21 +1685,21 @@ impl WritableStream {
     scope: &mut v8::PinScope,
     reason: Option<v8::Local<v8::Value>>,
   ) -> Js {
-    if writable_locked(self.id) {
+    if writable_locked(*self.id) {
       let error = type_error(scope, "The stream is locked");
       return rejected(scope, error);
     }
     let reason = reason.unwrap_or_else(|| v8::undefined(scope).into());
-    abort_write(scope, self.id, reason)
+    abort_write(scope, *self.id, reason)
   }
 
   #[promise]
   fn close(&self, scope: &mut v8::PinScope) -> Js {
-    if writable_locked(self.id) {
+    if writable_locked(*self.id) {
       let error = type_error(scope, "The stream is locked");
       return rejected(scope, error);
     }
-    close_write(scope, self.id)
+    close_write(scope, *self.id)
   }
 }
 
@@ -1681,8 +1730,8 @@ impl WritableStreamDefaultWriter {
     chunk: Option<v8::Local<v8::Value>>,
   ) -> Js {
     let chunk = chunk.unwrap_or_else(|| v8::undefined(scope).into());
-    match require_writer(self.id) {
-      Ok(stream) => write_chunk(scope, stream, chunk, Some(self.id)),
+    match require_writer(*self.id) {
+      Ok(stream) => write_chunk(scope, stream, chunk, Some(*self.id)),
       Err(error) => {
         let thrown = error_value(scope, &error);
         rejected(scope, thrown)
@@ -1692,7 +1741,7 @@ impl WritableStreamDefaultWriter {
 
   #[promise]
   fn close(&self, scope: &mut v8::PinScope) -> Js {
-    match require_writer(self.id) {
+    match require_writer(*self.id) {
       Ok(stream) => close_write(scope, stream),
       Err(error) => {
         let thrown = error_value(scope, &error);
@@ -1708,7 +1757,7 @@ impl WritableStreamDefaultWriter {
     reason: Option<v8::Local<v8::Value>>,
   ) -> Js {
     let reason = reason.unwrap_or_else(|| v8::undefined(scope).into());
-    match require_writer(self.id) {
+    match require_writer(*self.id) {
       Ok(stream) => abort_write(scope, stream, reason),
       Err(error) => {
         let thrown = error_value(scope, &error);
@@ -1718,19 +1767,19 @@ impl WritableStreamDefaultWriter {
   }
 
   fn release_lock(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    release_writer(scope, self.id)
+    release_writer(scope, *self.id)
   }
 
   #[promise]
   #[getter]
   fn closed(&self, scope: &mut v8::PinScope) -> Js {
-    promise_field(scope, self.id, true)
+    promise_field(scope, *self.id, true)
   }
 
   #[promise]
   #[getter]
   fn ready(&self, scope: &mut v8::PinScope) -> Js {
-    promise_field(scope, self.id, false)
+    promise_field(scope, *self.id, false)
   }
 
   #[getter]
@@ -1790,7 +1839,7 @@ impl WritableStreamDefaultController {
     error: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
     let error = error.unwrap_or_else(|| v8::undefined(scope).into());
-    error_write(scope, self.stream, error)
+    error_write(scope, *self.stream, error)
   }
 }
 
@@ -1798,7 +1847,7 @@ impl WritableStreamDefaultController {
 impl TransformStreamDefaultController {
   #[getter]
   fn desired_size(&self) -> Option<f64> {
-    desired_size(self.readable)
+    desired_size(*self.readable)
   }
 
   fn enqueue(
@@ -1807,7 +1856,7 @@ impl TransformStreamDefaultController {
     chunk: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
     let chunk = chunk.unwrap_or_else(|| v8::undefined(scope).into());
-    transform_enqueue(scope, self.writable, chunk)
+    transform_enqueue(scope, *self.writable, chunk)
   }
 
   fn error(
@@ -1816,12 +1865,12 @@ impl TransformStreamDefaultController {
     reason: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
     let reason = reason.unwrap_or_else(|| v8::undefined(scope).into());
-    transform_error(scope, self.writable, reason);
+    transform_error(scope, *self.writable, reason);
     Ok(())
   }
 
   fn terminate(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    transform_terminate(scope, self.writable);
+    transform_terminate(scope, *self.writable);
     Ok(())
   }
 }
@@ -2066,6 +2115,7 @@ fn linked_pair(
   ),
   OpError,
 > {
+  gc::schedule(scope);
   let readable_id = next_id();
   READS.with(|slot| {
     slot.borrow_mut().insert(
@@ -2116,10 +2166,20 @@ fn linked_pair(
     );
   });
   let readable = unsafe {
-    yuzuko_core::op::wrap_instance(scope, ReadableStream { id: readable_id })
+    yuzuko_core::op::wrap_instance(
+      scope,
+      ReadableStream {
+        id: Pin::new(readable_id),
+      },
+    )
   };
   let writable = unsafe {
-    yuzuko_core::op::wrap_instance(scope, WritableStream { id: writable_id })
+    yuzuko_core::op::wrap_instance(
+      scope,
+      WritableStream {
+        id: Pin::new(writable_id),
+      },
+    )
   };
   Ok((
     yuzuko_core::op::traced(scope, readable),
@@ -2218,7 +2278,7 @@ fn acquire_reader(
     });
     settle_reader_closed(scope, id, false, error);
   }
-  Ok(ReadableStreamDefaultReader { id })
+  Ok(ReadableStreamDefaultReader { id: Pin::new(id) })
 }
 
 fn reader_read(scope: &mut v8::PinScope, reader: u64) -> Js {
@@ -2419,6 +2479,8 @@ fn close_stream(scope: &mut v8::PinScope, stream: u64) -> Result<(), OpError> {
   });
   if empty {
     finish_close(scope, stream);
+  } else {
+    gc::closing_readable(stream);
   }
   Ok(())
 }
@@ -2445,6 +2507,7 @@ fn finish_close(scope: &mut v8::PinScope, stream: u64) {
       None
     }
   });
+  gc::finished_readable(stream);
   if let Some(reader) = reader {
     // `closed` settles before queued reads, so its reactions run first.
     settle_reader_closed(scope, reader, true, None);
@@ -2487,6 +2550,7 @@ fn error_stream(
       None
     }
   });
+  gc::finished_readable(stream);
   if let Some(reader) = reader {
     // Reject `closed` before read requests. Reactions then run in that order.
     settle_reader_closed(scope, reader, false, Some(stored.clone()));
@@ -2875,7 +2939,7 @@ fn acquire_writer(
       state.writer = Some(id);
     }
   });
-  Ok(WritableStreamDefaultWriter { id })
+  Ok(WritableStreamDefaultWriter { id: Pin::new(id) })
 }
 
 fn require_writer(writer: u64) -> Result<u64, OpError> {
@@ -3226,6 +3290,7 @@ fn finish_close_write(scope: &mut v8::PinScope, stream: u64) {
   let Some((writer, close_resolver, abort_wait)) = taken else {
     return;
   };
+  gc::finished_writable(stream, false);
   let value = v8::undefined(scope).into();
   if let Some(resolver) = close_resolver {
     resolve_resolver(scope, resolver, value);
@@ -3761,6 +3826,7 @@ fn become_errored(
     }
     (state.writer, resolvers)
   });
+  gc::finished_writable(stream, true);
   let inflight = INFLIGHT.with(|slot| {
     let mut flights = slot.borrow_mut();
     let ids = flights
@@ -4138,7 +4204,9 @@ fn readable_controller<'s>(
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
-        ReadableStreamDefaultController { stream },
+        ReadableStreamDefaultController {
+          stream: Pin::new(stream),
+        },
       )
     };
     controller.into()
@@ -4153,7 +4221,9 @@ fn writable_controller<'s>(
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
-        WritableStreamDefaultController { stream },
+        WritableStreamDefaultController {
+          stream: Pin::new(stream),
+        },
       )
     };
     controller.into()
@@ -4182,7 +4252,10 @@ fn transform_controller<'s>(
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
-        TransformStreamDefaultController { readable, writable },
+        TransformStreamDefaultController {
+          readable: Pin::new(readable),
+          writable: Pin::new(writable),
+        },
       )
     };
     controller.into()
@@ -6683,7 +6756,7 @@ fn stream_id(
       .ok_or_else(|| {
         OpError::type_("The provided value is not a ReadableStream")
       })?;
-  Ok(host.get().id)
+  Ok(*host.get().id)
 }
 
 fn writable_id(
@@ -6698,7 +6771,7 @@ fn writable_id(
       .ok_or_else(|| {
         OpError::type_("The provided value is not a WritableStream")
       })?;
-  Ok(host.get().id)
+  Ok(*host.get().id)
 }
 
 fn internalized<'s>(
@@ -7347,7 +7420,7 @@ fn pipe_with_flags<'s>(
   let writer = match acquire_writer(scope, writable) {
     Ok(writer) => writer,
     Err(error) => {
-      let _ = release_reader(scope, reader.id);
+      let _ = release_reader(scope, *reader.id);
       let thrown = error_value(scope, &error);
       return rejected(scope, thrown);
     }
@@ -7361,8 +7434,8 @@ fn pipe_with_flags<'s>(
       Pipe {
         readable,
         writable,
-        reader: reader.id,
-        writer: writer.id,
+        reader: *reader.id,
+        writer: *writer.id,
         prevent_close: flags.0,
         prevent_abort: flags.1,
         prevent_cancel: flags.2,
@@ -8252,7 +8325,7 @@ fn pipe_to_callback(
 ) {
   let this = args.this();
   let id = unsafe { yuzuko_core::op::host_ref::<ReadableStream>(scope, this) }
-    .map(|host| host.get().id);
+    .map(|host| *host.get().id);
   let Some(id) = id else {
     let error = type_error(scope, "pipeTo called on a non-ReadableStream");
     let promise = rejected(scope, error);
@@ -8281,7 +8354,7 @@ fn pipe_through_callback(
 ) {
   let this = args.this();
   let id = unsafe { yuzuko_core::op::host_ref::<ReadableStream>(scope, this) }
-    .map(|host| host.get().id);
+    .map(|host| *host.get().id);
   let Some(id) = id else {
     yuzuko_core::op::OpException::throw(
       OpError::type_("pipeThrough called on a non-ReadableStream"),
@@ -8373,7 +8446,7 @@ struct IterGate {
 }
 
 struct ReadableStreamAsyncIterator {
-  reader: u64,
+  reader: Pin,
   prevent_cancel: bool,
 }
 
@@ -8393,8 +8466,8 @@ impl ReadableStreamAsyncIterator {
         gate.reading = true;
       }
     });
-    let worker = iter_bind_reader(scope, iter_next_worker, self.reader)?;
-    Ok(iter_chain(scope, self.reader, worker))
+    let worker = iter_bind_reader(scope, iter_next_worker, *self.reader)?;
+    Ok(iter_chain(scope, *self.reader, worker))
   }
 
   #[rename("return")]
@@ -8411,12 +8484,12 @@ impl ReadableStreamAsyncIterator {
         .get(&self.reader)
         .is_some_and(|gate| gate.reading)
     });
-    if reading || iter_finished(self.reader) {
+    if reading || iter_finished(*self.reader) {
       let worker =
-        iter_bind_reason(scope, iter_return_worker, self.reader, reason)?;
-      return Ok(iter_chain(scope, self.reader, worker));
+        iter_bind_reason(scope, iter_return_worker, *self.reader, reason)?;
+      return Ok(iter_chain(scope, *self.reader, worker));
     }
-    iter_return_now(scope, self.reader, self.prevent_cancel, reason)
+    iter_return_now(scope, *self.reader, self.prevent_cancel, reason)
   }
 }
 
@@ -8691,7 +8764,7 @@ fn stream_async_iterator(
 ) {
   let this = args.this();
   let id = unsafe { yuzuko_core::op::host_ref::<ReadableStream>(scope, this) }
-    .map(|host| host.get().id);
+    .map(|host| *host.get().id);
   let Some(id) = id else {
     yuzuko_core::op::OpException::throw(
       OpError::type_("The provided value is not a ReadableStream"),
@@ -8717,7 +8790,7 @@ fn stream_async_iterator(
   let ongoing = resolved_promise(scope);
   ITERS.with(|slot| {
     slot.borrow_mut().insert(
-      reader.id,
+      *reader.id,
       IterGate {
         ongoing,
         finished: false,
@@ -8730,7 +8803,7 @@ fn stream_async_iterator(
     yuzuko_core::op::wrap_instance(
       scope,
       ReadableStreamAsyncIterator {
-        reader: reader.id,
+        reader: Pin::new(*reader.id),
         prevent_cancel,
       },
     )

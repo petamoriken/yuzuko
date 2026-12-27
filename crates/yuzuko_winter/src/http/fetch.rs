@@ -1908,8 +1908,11 @@ fn abort_reason_value<'s>(
 
 fn arm_http_body(stream: u64, body: crate::http::HttpBody) {
   let retained = body.clone();
+  // A download in progress keeps its stream, because a pending read may have
+  // nothing else that does.
+  let pin = crate::stream::Pin::new(stream);
   let listen = yuzuko_core::listen(move |scope| {
-    pump_http_body(scope, stream, retained);
+    pump_http_body(scope, *pin, retained);
   });
   let slot = Arc::new(Mutex::new(Some(listen)));
   let wake = Arc::clone(&slot);
@@ -1936,8 +1939,8 @@ impl PausedBody {
     let Some(body) = self.body.take() else {
       return;
     };
-    let stream = self.stream;
-    yuzuko_core::enqueue(move |scope| pump_http_body(scope, stream, body));
+    let stream = crate::stream::Pin::new(self.stream);
+    yuzuko_core::enqueue(move |scope| pump_http_body(scope, *stream, body));
   }
 }
 

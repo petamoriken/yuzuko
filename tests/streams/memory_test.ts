@@ -13,6 +13,24 @@ async function collected(ref: WeakRef<object>): Promise<boolean> {
   return false;
 }
 
+// Runs `create`, then makes more streams so the runtime sweeps the dead ones.
+async function freed(create: () => Promise<object> | object): Promise<boolean> {
+  const ref = new WeakRef(await create());
+  for (let round = 0; round < 4; round++) {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    gc();
+    for (let i = 0; i < 2000; i++) {
+      new ReadableStream();
+    }
+    gc();
+  }
+  return await collected(ref);
+}
+
+async function sweep(): Promise<void> {
+  await freed(() => ({}));
+}
+
 async function serve(
   body: Uint8Array<ArrayBuffer>,
   run: (url: string) => Promise<void>,
@@ -59,4 +77,185 @@ Yuzuko.test("aborting a paused response body finishes the request", async () => 
     }
     throw new Error("no resource entry");
   });
+});
+
+// What a stream holds is collected only when its state is freed.
+const finished: Record<string, () => Promise<object> | object> = {
+  "a closed stream with an unread chunk"() {
+    const chunk = {};
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    return chunk;
+  },
+  async "a stream read to its end through a locked reader"() {
+    const error = new Error();
+    const reader = new ReadableStream({
+      pull(controller) {
+        controller.error(error);
+      },
+    }).getReader();
+    await reader.read().catch(() => {});
+    return error;
+  },
+  async "a canceled stream whose source refers to it"() {
+    const marker = {};
+    const stream: ReadableStream = new ReadableStream({
+      pull() {
+        return [stream, marker] as unknown as void;
+      },
+    });
+    await stream.cancel();
+    return marker;
+  },
+  async "an errored byte stream"() {
+    const error = new Error();
+    const stream = new ReadableStream({
+      type: "bytes",
+      start(controller) {
+        controller.error(error);
+      },
+    });
+    await stream.getReader().read().catch(() => {});
+    return error;
+  },
+  async "an errored writable stream"() {
+    const error = new Error();
+    const writer = new WritableStream({
+      write() {
+        throw error;
+      },
+    }).getWriter();
+    await writer.write(1).catch(() => {});
+    return error;
+  },
+  async "a failed pipe through a transform"() {
+    const error = new Error();
+    const source = new ReadableStream({
+      start(controller) {
+        controller.enqueue(1);
+      },
+    });
+    const output = source.pipeThrough(
+      new TransformStream({
+        transform() {
+          throw error;
+        },
+      }),
+    );
+    await output.getReader().read().catch(() => {});
+    return error;
+  },
+};
+
+for (const [name, create] of Object.entries(finished)) {
+  Yuzuko.test(`${name} is freed`, async () => {
+    if (!await freed(create)) {
+      throw new Error("still alive");
+    }
+  });
+}
+
+Yuzuko.test("a reader alone keeps a pending read", async () => {
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => resume = resolve);
+  const reader = new ReadableStream({
+    async pull(controller) {
+      await gate;
+      controller.enqueue("chunk");
+    },
+  }).getReader();
+  const read = reader.read();
+  await sweep();
+  resume();
+  if ((await read).value !== "chunk") {
+    throw new Error("chunk");
+  }
+});
+
+Yuzuko.test("a controller alone keeps a read with a dropped reader", async () => {
+  let source!: ReadableStreamDefaultController<string>;
+  const seen: unknown[] = [];
+  (() => {
+    const reader = new ReadableStream<string>({
+      start(controller) {
+        source = controller;
+      },
+    }).getReader();
+    reader.read().then((result) => seen.push(result.value));
+    reader.closed.then(() => seen.push("closed"));
+  })();
+  await sweep();
+  source.enqueue("chunk");
+  source.close();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  if (seen.join() !== "chunk,closed") {
+    throw new Error(seen.join());
+  }
+});
+
+Yuzuko.test("a transform, a tee, and a pipe outlive their dropped ends", async () => {
+  let transform!: TransformStreamDefaultController<number>;
+  let source!: ReadableStreamDefaultController<number>;
+  const seen: number[] = [];
+  const written: number[] = [];
+  const branch = (() => {
+    const { readable } = new TransformStream<number, number>({
+      start(controller) {
+        transform = controller;
+      },
+    });
+    readable.getReader().read().then((result) => seen.push(result.value!));
+    new ReadableStream<number>({
+      start(controller) {
+        source = controller;
+      },
+    }).pipeTo(
+      new WritableStream({
+        write(chunk) {
+          written.push(chunk);
+        },
+      }),
+    );
+    return new ReadableStream<number>({
+      start(controller) {
+        controller.enqueue(3);
+        controller.close();
+      },
+    }).tee()[1];
+  })();
+  await sweep();
+  transform.enqueue(1);
+  source.enqueue(2);
+  const third = (await branch.getReader().read()).value;
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  if (seen.join() !== "1" || written.join() !== "2" || third !== 3) {
+    throw new Error(`${seen} ${written} ${third}`);
+  }
+});
+
+Yuzuko.test("a released reader and a long-lived stream stay usable", async () => {
+  const stream = new ReadableStream<number>({
+    pull(controller) {
+      controller.enqueue(1);
+    },
+  });
+  const released = stream.getReader();
+  released.releaseLock();
+  for (let i = 0; i < 200; i++) {
+    stream.getReader().releaseLock();
+  }
+  await sweep();
+  await released.closed.then(
+    () => {
+      throw new Error("closed");
+    },
+    () => {},
+  );
+  if ((await stream.getReader().read()).value !== 1) {
+    throw new Error("value");
+  }
 });
