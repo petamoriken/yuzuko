@@ -220,31 +220,74 @@ fn port_listens(
   target.listens_for("message") || target.listens_for("messageerror")
 }
 
-/// A `message` or `messageerror` listener, or a started queue, keeps the port
-/// after script drops its reference. Otherwise the weak handle can collect it.
-fn refresh_keep(scope: &mut v8::PinScope, id: u64) {
-  let (closed, anchored, queued, has_keep, weak) = PORTS.with(|slot| {
+/// The peer's wrapper, when the two ports are entangled in this realm.
+fn local_peer<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let peer = PORTS.with(|slot| {
     let ports = slot.borrow();
-    let Some(state) = ports.get(&id) else {
-      return (true, false, false, false, None);
-    };
-    let queued =
-      state.started && (!state.queue.is_empty() || state.failures > 0);
-    (
-      state.closed,
-      state.anchored,
-      queued,
-      state.keep.is_some(),
-      state.wrapper.clone(),
-    )
-  });
+    let peer = ports.get(&id)?.peer?;
+    let state = ports.get(&peer)?;
+    (!state.closed && state.peer == Some(id)).then_some(peer)
+  })?;
+  port_local(scope, peer)
+}
+
+/// Lets the wrapper of `peer` keep `port` alive while `port` listens. Neither
+/// is rooted, so the pair is collected once script can reach neither.
+fn link_ports(
+  scope: &mut v8::PinScope,
+  peer: v8::Local<v8::Object>,
+  port: v8::Local<v8::Object>,
+  listening: bool,
+) {
+  let Some(name) = v8::String::new(scope, "yuzuko.messagePortPeer") else {
+    return;
+  };
+  let key = v8::Private::for_api(scope, Some(name));
+  let value: v8::Local<v8::Value> = if listening {
+    port.into()
+  } else {
+    v8::undefined(scope).into()
+  };
+  peer.set_private(scope, key, value);
+}
+
+/// A started queue keeps the port after script drops its reference. So does a
+/// `message` or `messageerror` listener: through the peer's wrapper when it is
+/// in this realm, and as a root while the peer is elsewhere.
+fn refresh_keep(scope: &mut v8::PinScope, id: u64) {
+  let (closed, anchored, queued, has_keep, has_peer, weak) =
+    PORTS.with(|slot| {
+      let ports = slot.borrow();
+      let Some(state) = ports.get(&id) else {
+        return (true, false, false, false, false, None);
+      };
+      let queued =
+        state.started && (!state.queue.is_empty() || state.failures > 0);
+      (
+        state.closed,
+        state.anchored,
+        queued,
+        state.keep.is_some(),
+        state.peer.is_some(),
+        state.wrapper.clone(),
+      )
+    });
   let local = weak.as_ref().and_then(|weak| {
     let view: &v8::PinScope<'_, '_, ()> = scope;
     weak.to_local(view)
   });
   let listening =
     !closed && local.is_some_and(|object| port_listens(scope, object));
-  let needs = anchored || listening || (!closed && queued);
+  let peer = local_peer(scope, id);
+  if let (Some(peer), Some(local)) = (peer, local) {
+    link_ports(scope, peer, local, listening);
+  }
+  // Without a peer nothing more can arrive.
+  let remote = has_peer && peer.is_none();
+  let needs = anchored || (listening && remote) || (!closed && queued);
   if needs && has_keep {
     return;
   }
@@ -506,6 +549,9 @@ fn move_port_cross(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
     state.queue.clear();
     Ok((Some(peer), state.started))
   })?;
+  if let Some(peer) = peer {
+    refresh_keep(scope, peer);
+  }
   PORT_MOVES.lock().expect("port moves").insert(
     old_id,
     PortMove {
@@ -593,6 +639,9 @@ fn install_moved_port(
     )
   };
   remember_port(scope, ticket.id, wrapper);
+  if let Some(peer) = ticket.peer {
+    refresh_keep(scope, peer);
+  }
   if ticket.started {
     start_port(scope, ticket.id);
   }
@@ -738,6 +787,7 @@ fn moved_port(scope: &mut v8::PinScope, old_id: u64) -> Result<u64, ()> {
       state.keep = Some(v8::Global::new(scope, wrapper));
     }
   });
+  refresh_keep(scope, peer);
   yuzuko_core::enqueue(move |scope| release_anchor(scope, new_id));
   MOVED_PORTS.with(|slot| slot.borrow_mut().insert(old_id, new_id));
   Ok(new_id)
@@ -869,7 +919,7 @@ impl MessagePort {
     start_port(scope, self.id);
   }
 
-  fn close(&self) {
+  fn close(&self, scope: &mut v8::PinScope) {
     let peer = PORTS.with(|slot| {
       let mut ports = slot.borrow_mut();
       let state = ports.get_mut(&self.id)?;
@@ -884,6 +934,13 @@ impl MessagePort {
           state.peer = None;
         }
       });
+      // Neither wrapper keeps the other from here.
+      let own = port_local(scope, self.id);
+      if let (Some(own), Some(other)) = (own, port_local(scope, peer)) {
+        link_ports(scope, own, other, false);
+        link_ports(scope, other, own, false);
+      }
+      refresh_keep(scope, peer);
     }
   }
 }

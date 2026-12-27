@@ -76,3 +76,33 @@ Yuzuko.test(
     }
   },
 );
+
+Yuzuko.test("a listening pair that nothing reaches is released", () => {
+  const before = Yuzuko.__test.messagePortCount();
+  for (let i = 0; i < 8; i++) {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => port2.postMessage(1);
+    port2.onmessage = () => port1.postMessage(1);
+  }
+  collect();
+  const after = Yuzuko.__test.messagePortCount();
+  if (after > before) {
+    throw new Error("left " + after + " from " + before);
+  }
+});
+
+Yuzuko.test("closing a port releases its listening peer", () => {
+  const before = Yuzuko.__test.messagePortCount();
+  const held: MessagePort[] = [];
+  for (let i = 0; i < 8; i++) {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {};
+    port2.close();
+    held.push(port2);
+  }
+  collect();
+  const after = Yuzuko.__test.messagePortCount();
+  if (after > before + held.length) {
+    throw new Error("left " + after + " from " + before);
+  }
+});

@@ -219,7 +219,7 @@ fn message_ports_are_collected() {
     file: "message/message_port_test.ts",
     flags: ALL,
     env: &[("YUZUKO_TEST_INPUT", "1")],
-    passed: 3,
+    passed: 5,
   });
 }
 
