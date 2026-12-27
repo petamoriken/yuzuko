@@ -622,3 +622,70 @@ Yuzuko.test("closed and ready still settle after sweeps", async () => {
     throw new Error(`${seen.length} settled`);
   }
 });
+
+// A stream stays while something can still settle what it waits on, even if
+// no JavaScript object of the stream is held.
+async function later(run: () => void): Promise<void> {
+  await sweep();
+  await sweep();
+  run();
+}
+
+Yuzuko.test("a pipe fed only through its controller finishes", async () => {
+  const seen: unknown[] = [];
+  let source!: ReadableStreamDefaultController;
+  const done = new ReadableStream({
+    start(controller) {
+      source = controller;
+    },
+  }).pipeTo(
+    new WritableStream({
+      write(chunk) {
+        seen.push(chunk);
+      },
+    }),
+  );
+  await later(() => {
+    source.enqueue("a");
+    source.close();
+  });
+  await done;
+  if (seen.join() !== "a") {
+    throw new Error(seen.join());
+  }
+});
+
+Yuzuko.test("queued writes finish when the sink's promise does", async () => {
+  const releases: (() => void)[] = [];
+  const writes = (() => {
+    const writer = new WritableStream({
+      write: () => new Promise<void>((resolve) => releases.push(resolve)),
+    }).getWriter();
+    return [writer.write("a"), writer.write("b"), writer.close()];
+  })();
+  let finished = false;
+  const all = Promise.all(writes).then(() => finished = true);
+  await later(() => releases[0]!());
+  while (releases.length < 2) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  await later(() => releases[1]!());
+  await all;
+  if (!finished) {
+    throw new Error("not finished");
+  }
+});
+
+Yuzuko.test("a transform write finishes once it is read", async () => {
+  const stream = new TransformStream();
+  const written = (() => {
+    const writer = stream.writable.getWriter();
+    return writer.write("a");
+  })();
+  await later(() => {});
+  const { value } = await stream.readable.getReader().read();
+  await written;
+  if (value !== "a") {
+    throw new Error(String(value));
+  }
+});

@@ -733,7 +733,7 @@ impl Response {
 
   fn take_body(&self, scope: &mut v8::PinScope) -> Result<StreamBody, OpError> {
     let mut stream_id = self.stream_id.get();
-    if let Some(error) = crate::stream::stream_error(stream_id) {
+    if let Some(error) = crate::stream::stream_error(scope, stream_id) {
       return Err(OpError::Thrown(Box::new(error)));
     }
     if stream_id == 0 {
@@ -748,7 +748,7 @@ impl Response {
       self.cache_stream(scope, object);
       stream_id = self.stream_id.get();
     }
-    if let Some(error) = crate::stream::stream_error(stream_id) {
+    if let Some(error) = crate::stream::stream_error(scope, stream_id) {
       return Err(OpError::Thrown(Box::new(error)));
     }
     if self.consumed.get() || crate::stream::is_disturbed(stream_id) {

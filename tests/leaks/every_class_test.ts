@@ -47,6 +47,50 @@ const failed = async (object: Any, ...promises: string[]) => {
 };
 const reader = () => new ReadableStream({ pull() {} });
 const bytes = () => new ReadableStream({ type: "bytes", pull() {} });
+const program = (context: Any) => {
+  const linked = context.createProgram();
+  for (
+    const [type, source] of [
+      [
+        context.VERTEX_SHADER,
+        "attribute vec4 p; void main() { gl_Position = p; }",
+      ],
+      [
+        context.FRAGMENT_SHADER,
+        "uniform lowp vec4 u; void main() { gl_FragColor = u; }",
+      ],
+    ]
+  ) {
+    const compiled = context.createShader(type);
+    context.shaderSource(compiled, source);
+    context.compileShader(compiled);
+    context.attachShader(linked, compiled);
+  }
+  context.linkProgram(linked);
+  return linked;
+};
+const image = async () => {
+  const canvas = new OffscreenCanvas(1, 1);
+  canvas.getContext("2d");
+  const data = await (await canvas.convertToBlob()).arrayBuffer();
+  const decoder = new ImageDecoder({ type: "image/png", data });
+  await decoder.tracks.ready;
+  return decoder;
+};
+const touch = () =>
+  new scope.Touch({ identifier: 0, target: new EventTarget() });
+const worklet = async () => {
+  const context = audio();
+  await context.audioWorklet.addModule(
+    URL.createObjectURL(
+      new Blob([
+        "registerProcessor('p', class extends AudioWorkletProcessor {"
+        + " process() {} });",
+      ], { type: "text/javascript" }),
+    ),
+  );
+  return new AudioWorkletNode(context, "p");
+};
 const event = (name: string): Create => () => new scope[name]("leak");
 
 const rows: Record<string, Create> = {
@@ -350,6 +394,276 @@ const rows: Record<string, Create> = {
     listener.close();
     return listener;
   },
+  AudioParamMap: async () => (await worklet()).parameters,
+  AudioPlaybackStats: () =>
+    (new AudioContext({ sinkId: { type: "none" } } as Any) as Any)
+      .playbackStats,
+  AudioWorkletNode: () => worklet(),
+  DataTransferItem: () => {
+    const transfer = new scope.DataTransfer();
+    return transfer.items.add("a", "text/plain");
+  },
+  DataTransferItemList: () => new scope.DataTransfer().items,
+  FileList: () => new scope.DataTransfer().files,
+  FontFaceSetLoadEvent: () => new scope.FontFaceSetLoadEvent("leak"),
+  GPUCompilationInfo: gpu((device) => shader(device).getCompilationInfo()),
+  GPUCompilationMessage: gpu(async (device) => {
+    device.pushErrorScope("validation");
+    const module = device.createShaderModule({ code: "nothing" });
+    device.popErrorScope();
+    return (await module.getCompilationInfo()).messages[0];
+  }),
+  GPUInternalError: () => new scope.GPUInternalError("a"),
+  GPUOutOfMemoryError: () => new scope.GPUOutOfMemoryError("a"),
+  GPUPipelineError: () =>
+    new scope.GPUPipelineError("a", { reason: "internal" }),
+  GPURenderPassEncoder: gpu((device) =>
+    device.createCommandEncoder().beginRenderPass({
+      colorAttachments: [{
+        view: texture(device).createView(),
+        loadOp: "clear",
+        storeOp: "store",
+      }],
+    })
+  ),
+  GPUUncapturedErrorEvent: () =>
+    new scope.GPUUncapturedErrorEvent("leak", {
+      error: new scope.GPUValidationError("a"),
+    }),
+  GPUValidationError: () => new scope.GPUValidationError("a"),
+  IdleDeadline: () => new Promise((resolve) => requestIdleCallback(resolve)),
+  ImageTrack: async () => (await image()).tracks[0],
+  ImageTrackList: async () => (await image()).tracks,
+  KeyboardLayoutMap: () => (navigator as Any).keyboard.getLayoutMap(),
+  MediaStream: () => new scope.MediaStream(),
+  MediaStreamAudioSourceNode: () => {
+    const context = new AudioContext({ sinkId: { type: "none" } } as Any);
+    const { stream } = context.createMediaStreamDestination();
+    return context.createMediaStreamSource(stream);
+  },
+  MediaStreamTrack: () =>
+    new AudioContext({ sinkId: { type: "none" } } as Any)
+      .createMediaStreamDestination().stream.getTracks()[0],
+  OfflineAudioCompletionEvent: () =>
+    new scope.OfflineAudioCompletionEvent("leak", {
+      renderedBuffer: audio().createBuffer(1, 16, 8000),
+    }),
+  // The buffer keeps an entry until it is cleared.
+  PerformanceMark: () => {
+    const mark = performance.mark("leak", { detail: {} });
+    performance.clearMarks();
+    return mark;
+  },
+  PerformanceMeasure: () => {
+    const measure = performance.measure("leak", { start: 0, detail: {} });
+    performance.clearMeasures();
+    return measure;
+  },
+  PerformanceObserverEntryList: () =>
+    new Promise((resolve) => {
+      const observer = new PerformanceObserver((list) => {
+        observer.disconnect();
+        resolve(list);
+      });
+      observer.observe({ entryTypes: ["mark"] });
+      performance.mark("leak");
+    }),
+  PromiseRejectionEvent: () =>
+    new scope.PromiseRejectionEvent("leak", { promise: Promise.resolve() }),
+  Touch: () => touch(),
+  TouchList: () => new scope.TouchEvent("leak", { touches: [touch()] }).touches,
+  WakeLockSentinel: () => (navigator as Any).wakeLock.request("screen"),
+  WebGLActiveInfo: webgl((context) =>
+    context.getActiveAttrib(program(context), 0)
+  ),
+  WebGLContextEvent: () => new scope.WebGLContextEvent("leak"),
+  WebGLShaderPrecisionFormat: webgl((context) =>
+    context.getShaderPrecisionFormat(
+      context.VERTEX_SHADER,
+      context.HIGH_FLOAT,
+    )
+  ),
+  WebGLSync: webgl((context) =>
+    context.fenceSync(context.SYNC_GPU_COMMANDS_COMPLETE, 0)
+  ),
+  WebGLUniformLocation: webgl((context) =>
+    context.getUniformLocation(program(context), "u")
+  ),
+  "Yuzuko.AccessibleNode": () => new yuzuko.AccessibleNode(),
+  "Yuzuko.ComputedAccessibleNode": async () => {
+    const window = new yuzuko.Window();
+    const node = new yuzuko.AccessibleNode();
+    window.surface.accessibleRoot?.appendChild(node);
+    const computed = await window.getComputedAccessibleNode(node);
+    window.close();
+    return computed;
+  },
+  "Yuzuko.Demuxer": async () =>
+    yuzuko.demux(
+      await yuzuko.readFile(
+        new URL("../fixtures/media/progressive.mp4", import.meta.url),
+      ),
+    ),
+  "Yuzuko.HttpRequest": async () => {
+    const server = yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
+    const answered = fetch(`http://127.0.0.1:${server.addr.port}/`);
+    const request = await server.accept();
+    await request.respond("a");
+    await (await answered).text();
+    server.close();
+    return request;
+  },
+  "Yuzuko.TcpConn": async () => {
+    const listener = yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+    const accepted = listener.accept();
+    const connection = await yuzuko.connectTcp(listener.addr);
+    (await accepted).close();
+    connection.close();
+    listener.close();
+    return connection;
+  },
+  "Yuzuko.WindowSurface": () => {
+    const window = new yuzuko.Window();
+    const { surface } = window;
+    window.close();
+    return surface;
+  },
+
+  // States in which the runtime holds more than the object itself.
+  "a reader with a pending read": () => {
+    const held = reader().getReader();
+    held.read().then(() => held);
+    return held;
+  },
+  "a byte reader with a pending read": () => {
+    const held = bytes().getReader({ mode: "byob" });
+    held.read(new Uint8Array(4)).then(() => held);
+    return held;
+  },
+  "a stream with a queued chunk": () => {
+    let chunk: Any;
+    const stream = new ReadableStream({
+      start(controller) {
+        chunk = {};
+        controller.enqueue(chunk);
+      },
+    });
+    chunk.stream = stream;
+    return stream;
+  },
+  "a closed stream with a queued chunk": () => {
+    let chunk: Any;
+    const stream = new ReadableStream({
+      start(controller) {
+        chunk = {};
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    chunk.stream = stream;
+    return stream;
+  },
+  "an errored stream": () => {
+    const reason: Any = {};
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.error(reason);
+      },
+    });
+    reason.stream = stream;
+    return stream;
+  },
+  "a released reader": () => {
+    const held = reader().getReader();
+    held.closed.catch(() => held);
+    held.releaseLock();
+    return held;
+  },
+  "a writer with a queued write": () => {
+    const held = new WritableStream({
+      write: () => new Promise(() => {}),
+    }).getWriter();
+    const chunk = { held };
+    held.write(chunk).then(() => held);
+    held.write(chunk).then(() => held);
+    held.close().then(() => held);
+    return held;
+  },
+  "a transform stream with a pending write": () => {
+    const held = new TransformStream();
+    const writer = held.writable.getWriter();
+    writer.write({ held }).then(() => held);
+    return held;
+  },
+  "a transferred stream": () => {
+    const source = reader();
+    return structuredClone(source, { transfer: [source] } as Any);
+  },
+  "a teed stream": () => {
+    const [left, right] = reader().tee();
+    (left as Any).other = right;
+    left.getReader().read().then(() => left);
+    return right;
+  },
+  "a piped stream": () => {
+    const source = reader();
+    const done = source.pipeTo(new WritableStream());
+    done.then(() => source);
+    return source;
+  },
+  "a configured WebGPU canvas": gpu((device) => {
+    const canvas = new OffscreenCanvas(4, 4) as Any;
+    const context = canvas.getContext("webgpu");
+    context.configure({ device, format: "rgba8unorm" });
+    context.getCurrentTexture().owner = canvas;
+    device.canvas = canvas;
+    return canvas;
+  }),
+  "a mapped GPUBuffer": gpu(async (device) => {
+    const mapped = device.createBuffer({
+      size: 16,
+      usage: 0x08,
+      mappedAtCreation: true,
+    });
+    (mapped.getMappedRange() as Any).buffer = mapped;
+    return mapped;
+  }),
+  "a decoder waiting for its data": () => {
+    const decoder = new ImageDecoder({ type: "image/png", data: reader() });
+    decoder.completed.then(() => decoder);
+    decoder.tracks.ready.then(() => decoder);
+    return decoder;
+  },
+  "a configured video decoder": () => {
+    const decoder = new VideoDecoder({ output() {}, error() {} });
+    decoder.configure({ codec: "vp09.00.10.08" });
+    decoder.flush().then(() => decoder);
+    return decoder;
+  },
+  "a child process status": async () => {
+    const child = yuzuko.spawn(yuzuko.execPath(), { args: ["help"] });
+    (child.status as Any).child = child;
+    await child.status;
+    return child;
+  },
+  "a child process output": async () => {
+    const child = yuzuko.spawn(yuzuko.execPath(), {
+      args: ["help"],
+      stdout: "collect",
+    });
+    const output = child.output();
+    (output as Any).child = child;
+    await output;
+    return child;
+  },
+  "a foreign library": () => {
+    const path = {
+      darwin: "libSystem.dylib",
+      linux: "libc.so.6",
+      windows: "kernel32.dll",
+    }[yuzuko.build.os as "darwin"];
+    return yuzuko.dlopen(path, {});
+  },
   "Yuzuko.Menu": () => new yuzuko.Menu([]),
   "Yuzuko.Window": () => {
     const window = new yuzuko.Window();
@@ -385,6 +699,8 @@ for (
 
 // Classes without a row, and why.
 const skipped: Record<string, string> = {
+  "not implemented": "GPUExternalTexture",
+  "only the host makes one": "MediaQueryListEvent",
   "one per realm, which keeps it":
     "CacheStorage Clipboard Crypto EventCounts FontFaceSet GPU Keyboard "
     + "Navigator Performance Screen SubtleCrypto WakeLock WGSLLanguageFeatures",
@@ -407,26 +723,11 @@ const skipped: Record<string, string> = {
     + "WEBGL_debug_renderer_info WEBGL_debug_shaders WEBGL_depth_texture "
     + "WEBGL_draw_buffers WEBGL_lose_context WEBGL_multi_draw "
     + "WebGLVertexArrayObjectOES",
-  "not covered yet":
-    "AudioParamMap AudioPlaybackStats AudioWorkletNode DOMRectList "
-    + "DataTransferItem DataTransferItemList FileList FontData "
-    + "FontFaceSetLoadEvent GPUCompilationInfo GPUCompilationMessage "
-    + "GPUExternalTexture GPUInternalError GPUOutOfMemoryError "
-    + "GPUPipelineError GPURenderPassEncoder GPUUncapturedErrorEvent "
-    + "GPUValidationError Gamepad GamepadButton GamepadEvent "
-    + "GamepadHapticActuator GamepadPose GamepadTouch IdleDeadline "
-    + "ImageTrack ImageTrackList KeyboardLayoutMap MediaQueryListEvent "
-    + "MediaStream MediaStreamAudioSourceNode MediaStreamTrack "
-    + "OfflineAudioCompletionEvent PerformanceEntry "
-    + "PerformanceEventTiming PerformanceMark PerformanceMeasure "
-    + "PerformanceNavigationTiming PerformanceObserverEntryList "
-    + "PerformanceResourceTiming PerformanceServerTiming "
-    + "PromiseRejectionEvent Touch TouchList WakeLockSentinel "
-    + "WebGLActiveInfo WebGLContextEvent WebGLShaderPrecisionFormat "
-    + "WebGLSync WebGLUniformLocation Yuzuko.AccessibleNode "
-    + "Yuzuko.ComputedAccessibleNode Yuzuko.Demuxer Yuzuko.HttpRequest "
-    + "Yuzuko.Library Yuzuko.TcpConn Yuzuko.TlsConn Yuzuko.Tray "
-    + "Yuzuko.WindowSurface",
+  "not covered yet": "DOMRectList FontData Gamepad GamepadButton GamepadEvent "
+    + "GamepadHapticActuator GamepadPose GamepadTouch PerformanceEntry "
+    + "PerformanceEventTiming PerformanceNavigationTiming "
+    + "PerformanceResourceTiming PerformanceServerTiming Yuzuko.Library "
+    + "Yuzuko.TlsConn Yuzuko.Tray",
 };
 
 // Rows that are still kept alive. Remove a name once it is fixed.

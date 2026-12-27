@@ -32,6 +32,10 @@ thread_local! {
   /// The JavaScript objects holding a pin, by id.
   static WRAPPERS: RefCell<IdMap<Vec<v8::Weak<v8::Object>>>> =
     RefCell::new(IdMap::default());
+  /// The reaction functions waiting to resume an id. They hold its values as
+  /// its wrappers do, but own no pin.
+  static REACTORS: RefCell<IdMap<Vec<v8::Weak<v8::Object>>>> =
+    RefCell::new(IdMap::default());
   /// The array holding the callbacks of each parked id.
   static PARKED: RefCell<IdMap<Rc<Parked>>> = RefCell::new(IdMap::default());
   static PARKED_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -98,6 +102,7 @@ pub(super) fn clear() {
   LIVE.set(0);
   CREATED.set(0);
   WRAPPERS.with(|slot| slot.borrow_mut().clear());
+  REACTORS.with(|slot| slot.borrow_mut().clear());
   PARKED.with(|slot| slot.borrow_mut().clear());
   PARKED_COUNT.set(0);
   SCHEDULED.set(false);
@@ -127,6 +132,16 @@ pub(super) fn register(
   WRAPPERS.with(|slot| slot.borrow_mut().entry(id).or_default().push(weak));
 }
 
+/// Records that `function` resumes `id` once a promise settles.
+pub(super) fn react(
+  scope: &mut v8::PinScope,
+  id: u64,
+  function: v8::Local<v8::Function>,
+) {
+  let weak = v8::Weak::new(scope, v8::Local::<v8::Object>::from(function));
+  REACTORS.with(|slot| slot.borrow_mut().entry(id).or_default().push(weak));
+}
+
 /// The callbacks of one group of linked ids.
 struct Parked {
   ids: Vec<u64>,
@@ -149,12 +164,11 @@ enum Slot {
   TransformCancel,
   Controller,
   ByobRequest,
-  ReaderClosed,
-  WriterClosed,
-  WriterReady,
+  /// One of the [`handles`], which restoring finds again.
+  Stored,
 }
 
-const SLOTS: [Slot; 16] = [
+const SLOTS: [Slot; 14] = [
   Slot::Pull,
   Slot::Cancel,
   Slot::ReadSize,
@@ -168,9 +182,7 @@ const SLOTS: [Slot; 16] = [
   Slot::TransformCancel,
   Slot::Controller,
   Slot::ByobRequest,
-  Slot::ReaderClosed,
-  Slot::WriterClosed,
-  Slot::WriterReady,
+  Slot::Stored,
 ];
 
 type Values<'s> = Vec<v8::Local<'s, v8::Value>>;
@@ -217,15 +229,14 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
   }) {
     return;
   }
-  let holders: Vec<v8::Local<v8::Object>> = WRAPPERS.with(|slot| {
-    let wrappers = slot.borrow();
-    ids
-      .iter()
-      .filter_map(|id| wrappers.get(id))
-      .flatten()
-      .filter_map(|weak| weak.to_local(scope))
-      .collect()
-  });
+  let mut holders = Vec::new();
+  for map in [&WRAPPERS, &REACTORS] {
+    map.with(|slot| {
+      let map = slot.borrow();
+      let weak = ids.iter().filter_map(|id| map.get(id)).flatten();
+      holders.extend(weak.filter_map(|weak| weak.to_local(scope)));
+    });
+  }
   let Some(key) = parked_key(scope) else {
     return;
   };
@@ -277,20 +288,7 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
         controller.set_strong(scope, false);
       }
     });
-    READERS.with(|slot| {
-      if let Some(state) = slot.borrow_mut().get_mut(&id) {
-        let closed = &mut state.closed;
-        park_promise(scope, &mut values, id, Slot::ReaderClosed, closed);
-      }
-    });
-    WRITERS.with(|slot| {
-      if let Some(state) = slot.borrow_mut().get_mut(&id) {
-        let closed = &mut state.closed;
-        park_promise(scope, &mut values, id, Slot::WriterClosed, closed);
-        let ready = &mut state.ready;
-        park_promise(scope, &mut values, id, Slot::WriterReady, ready);
-      }
-    });
+    handles(id, &mut |handle| handle.park(scope, &mut values, id));
     let mut request = byte_stream::take_byob_request(id);
     take_value(scope, &mut values, id, Slot::ByobRequest, &mut request);
   }
@@ -356,6 +354,9 @@ pub(super) fn revive(scope: &mut v8::PinScope, id: u64) {
       continue;
     };
     restore(scope, id, slot, value);
+  }
+  for &id in &parked.ids {
+    handles(id, &mut |handle| handle.unpark(scope));
   }
 }
 
@@ -426,24 +427,7 @@ fn restore<'s>(
         byte_stream::restore_byob_request(id, request);
       }
     }
-    Slot::ReaderClosed => {
-      READERS.with(|readers| {
-        if let Some(state) = readers.borrow_mut().get_mut(&id) {
-          state.closed.set_strong(scope, true);
-        }
-      });
-    }
-    Slot::WriterClosed | Slot::WriterReady => {
-      WRITERS.with(|writers| {
-        if let Some(state) = writers.borrow_mut().get_mut(&id) {
-          if let Slot::WriterClosed = slot {
-            state.closed.set_strong(scope, true);
-          } else {
-            state.ready.set_strong(scope, true);
-          }
-        }
-      });
-    }
+    Slot::Stored => {}
     Slot::Controller => {
       CONTROLLERS.with(|controllers| {
         if let Some(controller) = controllers.borrow_mut().get_mut(&id) {
@@ -467,11 +451,23 @@ enum Handle<T> {
 
 pub(super) type CachedController = Cached<v8::Value>;
 
+/// A queued chunk or a stored error, which often refers back to its stream.
+pub(super) type CachedValue = Cached<v8::Value>;
+
 /// The `closed` or `ready` promise of a reader or writer, which is its own
 /// resolver. A reaction on it often refers back to the reader or writer.
 pub(super) type CachedPromise = Cached<v8::PromiseResolver>;
 
 impl<T> Cached<T> {
+  /// A handle the caller owns, to use after the state is released.
+  pub(super) fn global(
+    &self,
+    scope: &mut v8::PinScope,
+  ) -> Option<v8::Global<T>> {
+    let value = self.local(scope)?;
+    Some(v8::Global::new(scope, value))
+  }
+
   pub(super) fn new(scope: &mut v8::PinScope, value: v8::Local<T>) -> Self {
     Self {
       handle: Handle::Strong(v8::Global::new(scope, value)),
@@ -504,6 +500,35 @@ impl<T> Cached<T> {
   }
 }
 
+/// The stored error of a stream, to use after the state is released.
+pub(super) fn stored(
+  scope: &mut v8::PinScope,
+  error: &Option<CachedValue>,
+) -> Option<v8::Global<v8::Value>> {
+  error.as_ref()?.global(scope)
+}
+
+impl CachedValue {
+  pub(super) fn keep(
+    scope: &mut v8::PinScope,
+    value: &v8::Global<v8::Value>,
+  ) -> Self {
+    let value = v8::Local::new(scope, value);
+    Self::new(scope, value)
+  }
+
+  /// The value, which only a collected stream has lost.
+  pub(super) fn value<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> v8::Local<'s, v8::Value> {
+    match self.local(scope) {
+      Some(value) => value,
+      None => v8::undefined(scope).into(),
+    }
+  }
+}
+
 impl CachedPromise {
   pub(super) fn promise<'s>(
     &self,
@@ -514,18 +539,118 @@ impl CachedPromise {
   }
 }
 
-/// Moves the promise in `cached` to the objects holding `id`.
-fn park_promise<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  values: &mut Values<'s>,
-  id: u64,
-  slot: Slot,
-  cached: &mut CachedPromise,
-) {
-  if let Some(resolver) = cached.local(scope) {
-    push_value(scope, values, id, slot, resolver.into());
-    cached.set_strong(scope, false);
+/// A handle that moves to the objects holding its id while the id is parked.
+trait Parkable {
+  fn park<'s>(
+    &mut self,
+    scope: &mut v8::PinScope<'s, '_>,
+    values: &mut Values<'s>,
+    id: u64,
+  );
+
+  fn unpark(&mut self, scope: &mut v8::PinScope);
+}
+
+impl<T> Parkable for Cached<T>
+where
+  for<'s> v8::Local<'s, T>: Into<v8::Local<'s, v8::Value>>,
+{
+  fn park<'s>(
+    &mut self,
+    scope: &mut v8::PinScope<'s, '_>,
+    values: &mut Values<'s>,
+    id: u64,
+  ) {
+    // A primitive cannot refer back, and stays.
+    if let Some(value) = self.local(scope) {
+      let value: v8::Local<v8::Value> = value.into();
+      if value.is_object() {
+        push_value(scope, values, id, Slot::Stored, value);
+        self.set_strong(scope, false);
+      }
+    }
   }
+
+  fn unpark(&mut self, scope: &mut v8::PinScope) {
+    self.set_strong(scope, true);
+  }
+}
+
+/// Calls `visit` with each value and promise that the state of `id` holds for
+/// JavaScript. Any of them can refer back to the stream.
+fn handles(id: u64, visit: &mut dyn FnMut(&mut dyn Parkable)) {
+  fn each<T: Parkable>(
+    value: &mut Option<T>,
+    visit: &mut dyn FnMut(&mut dyn Parkable),
+  ) {
+    if let Some(value) = value {
+      visit(value);
+    }
+  }
+  READS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      for chunk in &mut state.queue {
+        visit(&mut chunk.value);
+      }
+      each(&mut state.error, visit);
+    }
+  });
+  WRITES.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      for write in &mut state.queue {
+        visit(&mut write.chunk);
+        visit(&mut write.resolver);
+      }
+      each(&mut state.error, visit);
+      each(&mut state.close_resolver, visit);
+    }
+  });
+  READERS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      for request in state.requests.iter_mut().chain(&mut state.into_requests) {
+        visit(request);
+      }
+      visit(&mut state.closed);
+    }
+  });
+  WRITERS.with(|slot| {
+    if let Some(state) = slot.borrow_mut().get_mut(&id) {
+      visit(&mut state.closed);
+      visit(&mut state.ready);
+    }
+  });
+  INFLIGHT.with(|slot| {
+    if let Some(item) = slot.borrow_mut().get_mut(&id) {
+      visit(&mut item.resolver);
+    }
+  });
+  TRANSFORMS.with(|slot| {
+    if let Some(link) = slot.borrow_mut().get_mut(&id) {
+      each(&mut link.change, visit);
+    }
+  });
+  TEXT_GATES.with(|slot| {
+    if let Some(gate) = slot.borrow_mut().get_mut(&id) {
+      each(&mut gate.change, visit);
+    }
+  });
+  TRANSFORM_FORWARDS.with(|slot| {
+    if let Some(forward) = slot.borrow_mut().get_mut(&id) {
+      visit(&mut forward.resolver);
+    }
+  });
+  TRANSFORM_WAITS.with(|slot| {
+    if let Some(wait) = slot.borrow_mut().get_mut(&id) {
+      visit(&mut wait.chunk);
+      visit(&mut wait.resolver);
+    }
+  });
+  PIPES.with(|slot| {
+    if let Some(pipe) = slot.borrow_mut().get_mut(&id) {
+      visit(&mut pipe.resolver);
+      each(&mut pipe.latest_write, visit);
+    }
+  });
 }
 
 fn run(
@@ -608,6 +733,16 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
     });
     held
   });
+  let mut holding: IdSet = held.keys().copied().collect();
+  REACTORS.with(|slot| {
+    slot.borrow_mut().retain(|id, list| {
+      list.retain(|weak| weak.to_local(scope).is_some());
+      if !list.is_empty() {
+        holding.insert(*id);
+      }
+      !list.is_empty()
+    });
+  });
   PINS.with(|pins| {
     let pins = pins.borrow();
     graph.roots.extend(
@@ -647,38 +782,6 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
       }
     });
   });
-  let pending_tees: IdSet = TEE_WAITS.with(|slot| {
-    slot
-      .borrow()
-      .iter()
-      .filter(|(_, promise)| {
-        v8::Local::new(scope, *promise).state() == v8::PromiseState::Pending
-      })
-      .map(|(id, _)| *id)
-      .collect()
-  });
-  // A pending reaction or host job will come back to its id. A finished
-  // stream ignores its `pull`, whose promise may never settle, as that of a
-  // transform does not.
-  REACTIONS.with(|slot| {
-    READS.with(|reads| {
-      let reads = reads.borrow();
-      let finished = |id| {
-        reads
-          .get(id)
-          .is_some_and(|state| state.phase != Phase::Readable)
-      };
-      graph.roots.extend(
-        slot
-          .borrow()
-          .iter()
-          .filter(|(id, _)| !pending_tees.contains(id))
-          .map(|(_, token)| token)
-          .filter(|token| !matches!(token, Token::Pull(id) if finished(id)))
-          .map(Token::target),
-      );
-    });
-  });
   BODY_WAITS.with(|slot| graph.roots.extend(slot.borrow().keys()));
   BODY_READS.with(|slot| {
     for (job, read) in slot.borrow().iter() {
@@ -691,7 +794,6 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
       if pipe.settled {
         continue;
       }
-      graph.roots.push(*id);
       for other in [pipe.readable, pipe.writable, pipe.reader, pipe.writer] {
         graph.link(*id, other);
       }
@@ -735,7 +837,7 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
     }
   });
   byte_stream::link_tees(&mut graph);
-  (graph, held.into_keys().collect())
+  (graph, holding.into_iter().collect())
 }
 
 fn sweep(scope: &mut v8::PinScope) {
@@ -776,13 +878,9 @@ fn sweep(scope: &mut v8::PinScope) {
   drop(take_unreached(&PIPES, &reached));
   drop(take_unreached(&TRANSFORM_STARTS, &reached));
   REACTIONS.with(|slot| {
-    slot.borrow_mut().retain(|id, token| {
-      let keep = reached.contains(&token.target());
-      if !keep {
-        TEE_WAITS.with(|slot| slot.borrow_mut().remove(id));
-      }
-      keep
-    });
+    slot
+      .borrow_mut()
+      .retain(|_, token| reached.contains(&token.target()));
   });
   OWNING.with(|slot| slot.borrow_mut().retain(|id| reached.contains(id)));
   byte_stream::sweep(&reached);

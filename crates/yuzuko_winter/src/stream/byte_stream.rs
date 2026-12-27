@@ -429,7 +429,9 @@ pub(super) fn default_read(
   let promise = resolver.get_promise(scope);
   READERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
-      state.requests.push_back(v8::Global::new(scope, resolver));
+      state
+        .requests
+        .push_back(super::gc::CachedPromise::new(scope, resolver));
     }
   });
   call_pull_if_needed(scope, stream);
@@ -483,7 +485,7 @@ pub(super) fn acquire_byob(
       slot
         .borrow()
         .get(&stream)
-        .and_then(|state| state.error.clone())
+        .and_then(|state| super::gc::stored(scope, &state.error))
     });
     settle_reader_closed(scope, id, false, error);
   }
@@ -549,7 +551,9 @@ pub(super) fn finish_cancel_reads(scope: &mut v8::PinScope, stream: u64) {
     return;
   };
   for request in requests {
-    let resolver = v8::Local::new(scope, &request);
+    let Some(resolver) = request.local(scope) else {
+      continue;
+    };
     let resolver = yuzuko_core::op::root(scope, resolver);
     let result = read_result(scope, None, true);
     super::fulfill_resolver(scope, resolver, result);
@@ -571,7 +575,9 @@ pub(super) fn reject_into(
     return;
   };
   for request in requests {
-    let resolver = v8::Local::new(scope, &request);
+    let Some(resolver) = request.local(scope) else {
+      continue;
+    };
     let error = yuzuko_core::op::root(scope, error);
     resolver.reject(scope, error);
   }
@@ -807,7 +813,7 @@ fn stored_error<'s>(
     slot
       .borrow()
       .get(&stream)
-      .and_then(|state| state.error.clone())
+      .and_then(|state| super::gc::stored(scope, &state.error))
   });
   error
     .map(|error| v8::Local::new(scope, &error))
@@ -1381,7 +1387,7 @@ fn fulfill_default(
   view: v8::Local<v8::Value>,
   done: bool,
 ) {
-  let request = pop_request(stream);
+  let request = pop_request(scope, stream);
   let Some(request) = request else {
     return;
   };
@@ -1399,7 +1405,7 @@ fn fulfill_into(
   view: v8::Local<v8::Value>,
   done: bool,
 ) {
-  let request = pop_into(stream);
+  let request = pop_into(scope, stream);
   let Some(request) = request else {
     return;
   };
@@ -1410,14 +1416,17 @@ fn fulfill_into(
   super::fulfill_resolver(scope, resolver, result);
 }
 
-fn pop_into(stream: u64) -> Option<v8::Global<v8::PromiseResolver>> {
+fn pop_into(
+  scope: &mut v8::PinScope,
+  stream: u64,
+) -> Option<v8::Global<v8::PromiseResolver>> {
   let reader = READS
     .with(|slot| slot.borrow().get(&stream).and_then(|state| state.reader))?;
   READERS.with(|slot| {
     slot
       .borrow_mut()
       .get_mut(&reader)
-      .and_then(|state| state.into_requests.pop_front())
+      .and_then(|state| state.into_requests.pop_front()?.global(scope))
   })
 }
 
@@ -1837,7 +1846,7 @@ fn queue_into(scope: &mut v8::PinScope, stream: u64) -> Js {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
       state
         .into_requests
-        .push_back(v8::Global::new(scope, resolver));
+        .push_back(super::gc::CachedPromise::new(scope, resolver));
     }
   });
   Js::new(scope, promise)

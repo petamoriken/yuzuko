@@ -48,7 +48,7 @@ enum Phase {
 }
 
 struct Chunk {
-  value: v8::Global<v8::Value>,
+  value: gc::CachedValue,
   size: f64,
 }
 
@@ -57,7 +57,7 @@ struct ReadableState {
   queued: f64,
   high_water: f64,
   phase: Phase,
-  error: Option<v8::Global<v8::Value>>,
+  error: Option<gc::CachedValue>,
   reader: Option<u64>,
   close_requested: bool,
   disturbed: bool,
@@ -75,8 +75,8 @@ struct ReaderState {
   stream: u64,
   released: bool,
   byob: bool,
-  requests: VecDeque<v8::Global<v8::PromiseResolver>>,
-  into_requests: VecDeque<v8::Global<v8::PromiseResolver>>,
+  requests: VecDeque<gc::CachedPromise>,
+  into_requests: VecDeque<gc::CachedPromise>,
   closed: gc::CachedPromise,
   settled: bool,
 }
@@ -172,7 +172,7 @@ struct WritableState {
   high_water: f64,
   queued: f64,
   phase: Phase,
-  error: Option<v8::Global<v8::Value>>,
+  error: Option<gc::CachedValue>,
   writer: Option<u64>,
   started: bool,
   closing: bool,
@@ -181,7 +181,7 @@ struct WritableState {
   in_flight: u32,
   size_fn: Option<v8::Global<v8::Function>>,
   queue: VecDeque<QueuedWrite>,
-  close_resolver: Option<v8::Global<v8::PromiseResolver>>,
+  close_resolver: Option<gc::CachedPromise>,
   /// Rejected with the stored error once an `erroring` stream finishes.
   abort_wait: Option<v8::Global<v8::PromiseResolver>>,
   /// The promise returned by `abort`, shared by repeat calls.
@@ -203,7 +203,7 @@ struct WriterState {
 
 struct Inflight {
   stream: u64,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: gc::CachedPromise,
   size: f64,
 }
 
@@ -213,8 +213,8 @@ struct AbortFlight {
 }
 
 struct QueuedWrite {
-  chunk: v8::Global<v8::Value>,
-  resolver: v8::Global<v8::PromiseResolver>,
+  chunk: gc::CachedValue,
+  resolver: gc::CachedPromise,
   size: f64,
 }
 
@@ -223,8 +223,8 @@ struct QueuedWrite {
 struct TransformLink {
   readable: u64,
   backpressure: Option<bool>,
-  change_resolver: Option<v8::Global<v8::PromiseResolver>>,
-  change_promise: Option<v8::Global<v8::Promise>>,
+  /// The promise of the next backpressure change.
+  change: Option<gc::CachedPromise>,
   transform: Option<v8::Global<v8::Function>>,
   flush: Option<v8::Global<v8::Function>>,
   cancel: Option<v8::Global<v8::Function>>,
@@ -248,13 +248,13 @@ enum TransformFinish {
 
 struct TransformWait {
   writable: u64,
-  chunk: v8::Global<v8::Value>,
-  resolver: v8::Global<v8::PromiseResolver>,
+  chunk: gc::CachedValue,
+  resolver: gc::CachedPromise,
 }
 
 struct TransformForward {
   writable: u64,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: gc::CachedPromise,
   /// When set, a rejection errors both sides before the guard rejects.
   guard: bool,
 }
@@ -278,12 +278,12 @@ struct Pipe {
   prevent_close: bool,
   prevent_abort: bool,
   prevent_cancel: bool,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: gc::CachedPromise,
   settled: bool,
   shutting_down: bool,
   plan_started: bool,
   plan: PipePlan,
-  latest_write: Option<v8::Global<v8::Promise>>,
+  latest_write: Option<gc::Cached<v8::Promise>>,
   /// Real `AbortSignal`. Absent when `pipeTo` was called without one.
   signal: Option<v8::Global<v8::Object>>,
   abort_listener: Option<v8::Global<v8::Function>>,
@@ -424,10 +424,6 @@ thread_local! {
     RefCell::new(IdMap::default());
   static REACTIONS: RefCell<IdMap< Token>> =
     RefCell::new(IdMap::default());
-  /// The promise each tee reaction waits for. A tee waits for its source for
-  /// as long as neither is used, so only a settled one is a root.
-  static TEE_WAITS: RefCell<IdMap<v8::Global<v8::Promise>>> =
-    RefCell::new(IdMap::default());
   static INFLIGHT: RefCell<IdMap< Inflight>> =
     RefCell::new(IdMap::default());
   static TEES: RefCell<IdMap< Tee>> = RefCell::new(IdMap::default());
@@ -484,7 +480,6 @@ pub fn clear() {
   WRITES.with(|slot| slot.borrow_mut().clear());
   WRITERS.with(|slot| slot.borrow_mut().clear());
   REACTIONS.with(|slot| slot.borrow_mut().clear());
-  TEE_WAITS.with(|slot| slot.borrow_mut().clear());
   INFLIGHT.with(|slot| slot.borrow_mut().clear());
   TEES.with(|slot| slot.borrow_mut().clear());
   PIPES.with(|slot| slot.borrow_mut().clear());
@@ -939,13 +934,16 @@ pub(crate) fn error_byte_stream(
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
-pub(crate) fn stream_error(id: u64) -> Option<v8::Global<v8::Value>> {
+pub(crate) fn stream_error(
+  scope: &mut v8::PinScope,
+  id: u64,
+) -> Option<v8::Global<v8::Value>> {
   READS.with(|slot| {
     slot
       .borrow()
       .get(&id)
       .filter(|state| state.phase == Phase::Errored)
-      .and_then(|state| state.error.clone())
+      .and_then(|state| gc::stored(scope, &state.error))
   })
 }
 
@@ -1165,7 +1163,7 @@ pub fn read_stream_bytes(
 ) -> Result<StreamBody, OpError> {
   // `Request` and `Response` keep the id without going through the stream.
   gc::revive(scope, id);
-  if let Some(error) = stream_error(id) {
+  if let Some(error) = stream_error(scope, id) {
     return Err(OpError::Thrown(Box::new(error)));
   }
   let ready = READS.with(|slot| {
@@ -1372,7 +1370,7 @@ pub fn consume_buffered(
   gc::finished_readable(id);
   let mut output = Vec::new();
   for chunk in chunks {
-    let value = v8::Local::new(scope, &chunk.value);
+    let value = chunk.value.value(scope);
     let value = yuzuko_core::op::root(scope, value);
     // A closed body is copied without a read loop, so the Uint8Array
     // check has to happen here as well as in `body_on_read`.
@@ -2229,7 +2227,7 @@ fn acquire_reader(
       slot
         .borrow()
         .get(&stream)
-        .and_then(|state| state.error.clone())
+        .and_then(|state| gc::stored(scope, &state.error))
     });
     settle_reader_closed(scope, id, false, error);
   }
@@ -2276,7 +2274,7 @@ fn reader_read_with_pull(
         slot
           .borrow()
           .get(&stream)
-          .and_then(|state| state.error.clone())
+          .and_then(|state| gc::stored(scope, &state.error))
       });
       let error = error
         .map(|error| v8::Local::new(scope, &error))
@@ -2286,7 +2284,7 @@ fn reader_read_with_pull(
     _ => {}
   }
   if let Some(chunk) = dequeue(stream) {
-    let value = v8::Local::new(scope, &chunk.value);
+    let value = chunk.value.value(scope);
     let value = yuzuko_core::op::root(scope, value);
     finish_close_if_drained(scope, stream);
     if pull {
@@ -2299,7 +2297,9 @@ fn reader_read_with_pull(
   let promise = resolver.get_promise(scope);
   READERS.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&reader) {
-      state.requests.push_back(v8::Global::new(scope, resolver));
+      state
+        .requests
+        .push_back(gc::CachedPromise::new(scope, resolver));
     }
   });
   if pull {
@@ -2339,7 +2339,7 @@ fn enqueue_chunk(
   }
   // Pending reads are observed before `size()`. A read started inside
   // `size()` does not receive this chunk.
-  if let Some(request) = pop_request(stream) {
+  if let Some(request) = pop_request(scope, stream) {
     let resolver = v8::Local::new(scope, &request);
     let resolver = yuzuko_core::op::root(scope, resolver);
     let result = read_result(scope, Some(chunk), false);
@@ -2363,7 +2363,7 @@ fn enqueue_chunk(
     if let Some(state) = slot.borrow_mut().get_mut(&stream) {
       state.queued += size;
       state.queue.push_back(Chunk {
-        value: v8::Global::new(scope, chunk),
+        value: gc::CachedValue::new(scope, chunk),
         size,
       });
     }
@@ -2401,6 +2401,7 @@ fn chunk_size(
 }
 
 pub(super) fn pop_request(
+  scope: &mut v8::PinScope,
   stream: u64,
 ) -> Option<v8::Global<v8::PromiseResolver>> {
   let reader = READS
@@ -2409,7 +2410,7 @@ pub(super) fn pop_request(
     slot
       .borrow_mut()
       .get_mut(&reader)
-      .and_then(|state| state.requests.pop_front())
+      .and_then(|state| state.requests.pop_front()?.global(scope))
   })
 }
 
@@ -2466,7 +2467,7 @@ fn finish_close(scope: &mut v8::PinScope, stream: u64) {
   if let Some(reader) = reader {
     // `closed` settles before queued reads, so its reactions run first.
     settle_reader_closed(scope, reader, true, None);
-    while let Some(request) = pop_request(stream) {
+    while let Some(request) = pop_request(scope, stream) {
       let resolver = v8::Local::new(scope, &request);
       let resolver = yuzuko_core::op::root(scope, resolver);
       let result = read_result(scope, None, true);
@@ -2497,7 +2498,7 @@ fn error_stream(
         return None;
       }
       state.phase = Phase::Errored;
-      state.error = Some(stored.clone());
+      state.error = Some(gc::CachedValue::keep(scope, &stored));
       state.queue.clear();
       state.queued = 0.0;
       state.reader
@@ -2509,7 +2510,7 @@ fn error_stream(
   if let Some(reader) = reader {
     // Reject `closed` before read requests. Reactions then run in that order.
     settle_reader_closed(scope, reader, false, Some(stored.clone()));
-    while let Some(request) = pop_request(stream) {
+    while let Some(request) = pop_request(scope, stream) {
       let resolver = v8::Local::new(scope, &request);
       let resolver = yuzuko_core::op::root(scope, resolver);
       let error = v8::Local::new(scope, &stored);
@@ -2576,7 +2577,11 @@ fn cancel_stream(
     let mut states = slot.borrow_mut();
     let state = states.get_mut(&stream)?;
     state.disturbed = true;
-    Some((state.phase, state.error.clone(), state.cancel_fn.clone()))
+    Some((
+      state.phase,
+      gc::stored(scope, &state.error),
+      state.cancel_fn.clone(),
+    ))
   });
   let Some((phase, error, cancel)) = snapshot else {
     let thrown = type_error(scope, "The stream is closed");
@@ -2671,7 +2676,9 @@ fn release_reader(
     let error = type_error(scope, "Reader was released");
     let error = yuzuko_core::op::root(scope, error);
     for request in requests {
-      let resolver = v8::Local::new(scope, &request);
+      let Some(resolver) = request.local(scope) else {
+        continue;
+      };
       let resolver = yuzuko_core::op::root(scope, resolver);
       resolver.reject(scope, error);
     }
@@ -2687,7 +2694,9 @@ fn release_reader(
     let error = type_error(scope, "Reader was released");
     let error = yuzuko_core::op::root(scope, error);
     for request in into_requests {
-      let resolver = v8::Local::new(scope, &request);
+      let Some(resolver) = request.local(scope) else {
+        continue;
+      };
       let resolver = yuzuko_core::op::root(scope, resolver);
       resolver.reject(scope, error);
     }
@@ -2827,7 +2836,7 @@ fn acquire_writer(
       (
         state.phase,
         state.queued >= state.high_water,
-        state.error.clone(),
+        gc::stored(scope, &state.error),
       )
     })
   });
@@ -2980,10 +2989,9 @@ fn write_chunk(
   writer: Option<u64>,
 ) -> Js {
   let blocked = WRITES.with(|slot| {
-    slot
-      .borrow()
-      .get(&stream)
-      .map(|state| (state.phase, state.closing, state.error.clone()))
+    slot.borrow().get(&stream).map(|state| {
+      (state.phase, state.closing, gc::stored(scope, &state.error))
+    })
   });
   match blocked {
     Some((Phase::Readable, false, _)) => {}
@@ -3014,10 +3022,9 @@ fn write_chunk(
     return rejected(scope, error);
   }
   let after = WRITES.with(|slot| {
-    slot
-      .borrow()
-      .get(&stream)
-      .map(|state| (state.phase, state.closing, state.error.clone()))
+    slot.borrow().get(&stream).map(|state| {
+      (state.phase, state.closing, gc::stored(scope, &state.error))
+    })
   });
   match after {
     Some((Phase::Readable, false, _)) => {}
@@ -3048,8 +3055,8 @@ fn write_chunk(
       if let Some(state) = slot.borrow_mut().get_mut(&stream) {
         state.queued += size;
         state.queue.push_back(QueuedWrite {
-          chunk: v8::Global::new(scope, chunk),
-          resolver: v8::Global::new(scope, resolver),
+          chunk: gc::CachedValue::new(scope, chunk),
+          resolver: gc::CachedPromise::new(scope, resolver),
           size,
         });
       }
@@ -3110,7 +3117,7 @@ fn start_inflight(
       write_id,
       Inflight {
         stream,
-        resolver: v8::Global::new(scope, resolver),
+        resolver: gc::CachedPromise::new(scope, resolver),
         size,
       },
     );
@@ -3150,10 +3157,9 @@ fn start_inflight(
 
 fn close_write(scope: &mut v8::PinScope, stream: u64) -> Js {
   let blocked = WRITES.with(|slot| {
-    slot
-      .borrow()
-      .get(&stream)
-      .map(|state| (state.phase, state.closing, state.error.clone()))
+    slot.borrow().get(&stream).map(|state| {
+      (state.phase, state.closing, gc::stored(scope, &state.error))
+    })
   });
   match blocked {
     Some((Phase::Readable | Phase::Erroring, false, _)) => {}
@@ -3169,7 +3175,7 @@ fn close_write(scope: &mut v8::PinScope, stream: u64) -> Js {
     let state = states.get_mut(&stream)?;
     let writable = state.phase == Phase::Readable;
     state.closing = true;
-    state.close_resolver = Some(v8::Global::new(scope, resolver));
+    state.close_resolver = Some(gc::CachedPromise::new(scope, resolver));
     writable.then_some(state.writer).flatten()
   });
   if let Some(writer) = writer {
@@ -3527,7 +3533,7 @@ fn settle_abort(
   let stored = WRITES.with(|slot| {
     slot.borrow().get(&flight.stream).and_then(|state| {
       (state.phase == Phase::Erroring)
-        .then(|| state.error.clone())
+        .then(|| gc::stored(scope, &state.error))
         .flatten()
     })
   });
@@ -3563,7 +3569,7 @@ fn error_write(
       let mut states = slot.borrow_mut();
       let state = states.get_mut(&stream)?;
       state.phase = Phase::Erroring;
-      state.error = Some(stored.clone());
+      state.error = Some(gc::CachedValue::keep(scope, &stored));
       state.writer
     });
     if let Some(writer) = writer {
@@ -3650,7 +3656,7 @@ fn finish_erroring(scope: &mut v8::PinScope, stream: u64) {
     if state.phase != Phase::Erroring {
       return None;
     }
-    let error = state.error.clone()?;
+    let error = gc::stored(scope, &state.error)?;
     let wait = state.abort_wait.take();
     let reason = state.abort_reason.take();
     Some((error, wait, reason))
@@ -3754,7 +3760,7 @@ fn become_errored(
       return (None, Vec::new());
     };
     state.phase = Phase::Errored;
-    state.error = Some(stored.clone());
+    state.error = Some(gc::CachedValue::keep(scope, &stored));
     let mut resolvers = state
       .queue
       .drain(..)
@@ -3872,9 +3878,11 @@ fn pump_writes(scope: &mut v8::PinScope, id: u64) {
     maybe_finish_close(scope, id);
     return;
   };
-  let chunk = v8::Local::new(scope, &item.chunk);
+  let chunk = item.chunk.value(scope);
   let chunk = yuzuko_core::op::root(scope, chunk);
-  let resolver = v8::Local::new(scope, &item.resolver);
+  let Some(resolver) = item.resolver.local(scope) else {
+    return;
+  };
   let resolver = yuzuko_core::op::root(scope, resolver);
   start_inflight(scope, id, chunk, resolver, item.size, false);
 }
@@ -4027,24 +4035,52 @@ fn reject_ready(
   });
 }
 
+/// A resolver the caller owns, or one a stream holds.
+trait Resolver {
+  fn resolver<'s>(
+    self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::PromiseResolver>>;
+}
+
+impl Resolver for v8::Global<v8::PromiseResolver> {
+  fn resolver<'s>(
+    self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::PromiseResolver>> {
+    Some(v8::Local::new(scope, self))
+  }
+}
+
+impl Resolver for gc::CachedPromise {
+  fn resolver<'s>(
+    self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::PromiseResolver>> {
+    self.local(scope)
+  }
+}
+
 fn resolve_resolver(
   scope: &mut v8::PinScope,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: impl Resolver,
   value: v8::Local<v8::Value>,
 ) {
-  let resolver = v8::Local::new(scope, &resolver);
-  let resolver = yuzuko_core::op::root(scope, resolver);
-  resolver.resolve(scope, value);
+  if let Some(resolver) = resolver.resolver(scope) {
+    let resolver = yuzuko_core::op::root(scope, resolver);
+    resolver.resolve(scope, value);
+  }
 }
 
 fn reject_resolver(
   scope: &mut v8::PinScope,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: impl Resolver,
   error: v8::Local<v8::Value>,
 ) {
-  let resolver = v8::Local::new(scope, &resolver);
-  let resolver = yuzuko_core::op::root(scope, resolver);
-  resolver.reject(scope, error);
+  if let Some(resolver) = resolver.resolver(scope) {
+    let resolver = yuzuko_core::op::root(scope, resolver);
+    resolver.reject(scope, error);
+  }
 }
 
 fn sink_kind(stream: u64) -> Option<u8> {
@@ -4234,8 +4270,7 @@ fn arm_transform(
       TransformLink {
         readable,
         backpressure: None,
-        change_resolver: None,
-        change_promise: None,
+        change: None,
         transform,
         flush,
         cancel,
@@ -4283,13 +4318,11 @@ fn set_transform_backpressure(
   backpressure: bool,
 ) {
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   let previous = TRANSFORMS.with(|slot| {
     let mut links = slot.borrow_mut();
     let link = links.get_mut(&writable)?;
-    let previous = link.change_resolver.take();
-    link.change_resolver = Some(v8::Global::new(scope, resolver));
-    link.change_promise = Some(v8::Global::new(scope, promise));
+    let previous = link.change.take();
+    link.change = Some(gc::CachedPromise::new(scope, resolver));
     link.backpressure = Some(backpressure);
     previous
   });
@@ -4317,13 +4350,10 @@ fn transform_change_promise<'s>(
     slot
       .borrow()
       .get(&writable)
-      .and_then(|link| link.change_promise.clone())
+      .and_then(|link| link.change.as_ref()?.promise(scope))
   });
   match promise {
-    Some(promise) => {
-      let promise = v8::Local::new(scope, &promise);
-      promise.into()
-    }
+    Some(promise) => promise.into(),
     None => v8::undefined(scope).into(),
   }
 }
@@ -4353,7 +4383,7 @@ fn readable_stored_error<'s>(
     slot
       .borrow()
       .get(&readable)
-      .and_then(|state| state.error.clone())
+      .and_then(|state| gc::stored(scope, &state.error))
   })?;
   let error = v8::Local::new(scope, &error);
   Some(yuzuko_core::op::root(scope, error))
@@ -4367,7 +4397,7 @@ fn writable_stored_error<'s>(
     slot
       .borrow()
       .get(&writable)
-      .and_then(|state| state.error.clone())
+      .and_then(|state| gc::stored(scope, &state.error))
   })?;
   let error = v8::Local::new(scope, &error);
   Some(yuzuko_core::op::root(scope, error))
@@ -4483,8 +4513,8 @@ fn transform_write<'s>(
         id,
         TransformWait {
           writable,
-          chunk: v8::Global::new(scope, chunk),
-          resolver: v8::Global::new(scope, resolver),
+          chunk: gc::CachedValue::new(scope, chunk),
+          resolver: gc::CachedPromise::new(scope, resolver),
         },
       );
     });
@@ -4539,7 +4569,7 @@ fn guard_transform<'s>(
       id,
       TransformForward {
         writable,
-        resolver: v8::Global::new(scope, resolver),
+        resolver: gc::CachedPromise::new(scope, resolver),
         guard: true,
       },
     );
@@ -4550,9 +4580,13 @@ fn guard_transform<'s>(
 
 fn forward_to_resolver(
   scope: &mut v8::PinScope,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: impl Resolver,
   value: v8::Local<v8::Value>,
 ) {
+  let Some(resolver) = resolver.resolver(scope) else {
+    return;
+  };
+  let resolver = gc::CachedPromise::new(scope, resolver);
   let id = next_id();
   TRANSFORM_FORWARDS.with(|slot| {
     slot.borrow_mut().insert(
@@ -4811,7 +4845,7 @@ fn on_transform_release(scope: &mut v8::PinScope, id: u64) {
     reject_resolver(scope, wait.resolver, error);
     return;
   }
-  let chunk = v8::Local::new(scope, &wait.chunk);
+  let chunk = wait.chunk.value(scope);
   let chunk = yuzuko_core::op::root(scope, chunk);
   let kind = sink_kind(wait.writable);
   let performed = match kind {
@@ -5049,8 +5083,7 @@ fn transform_pull(scope: &mut v8::PinScope, readable: u64) {
 struct TextGate {
   readable: u64,
   backpressure: bool,
-  change_resolver: Option<v8::Global<v8::PromiseResolver>>,
-  change_promise: Option<v8::Global<v8::Promise>>,
+  change: Option<gc::CachedPromise>,
 }
 
 /// Text streams are transform streams with a readable high-water mark of 0.
@@ -5075,15 +5108,13 @@ fn arm_text_stream(
     }
   });
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   TEXT_GATES.with(|slot| {
     slot.borrow_mut().insert(
       writable_id,
       TextGate {
         readable: readable_id,
         backpressure: true,
-        change_resolver: Some(v8::Global::new(scope, resolver)),
-        change_promise: Some(v8::Global::new(scope, promise)),
+        change: Some(gc::CachedPromise::new(scope, resolver)),
       },
     );
   });
@@ -5118,13 +5149,10 @@ fn text_change_promise<'s>(
     slot
       .borrow()
       .get(&writable)
-      .and_then(|gate| gate.change_promise.clone())
+      .and_then(|gate| gate.change.as_ref()?.promise(scope))
   });
   match promise {
-    Some(promise) => {
-      let promise = v8::Local::new(scope, &promise);
-      promise.into()
-    }
+    Some(promise) => promise.into(),
     None => v8::undefined(scope).into(),
   }
 }
@@ -5144,13 +5172,11 @@ fn set_text_backpressure(
     return;
   }
   let resolver = v8::PromiseResolver::new(scope).unwrap();
-  let promise = resolver.get_promise(scope);
   let previous = TEXT_GATES.with(|slot| {
     let mut gates = slot.borrow_mut();
     let gate = gates.get_mut(&writable)?;
-    let previous = gate.change_resolver.take();
-    gate.change_resolver = Some(v8::Global::new(scope, resolver));
-    gate.change_promise = Some(v8::Global::new(scope, promise));
+    let previous = gate.change.take();
+    gate.change = Some(gc::CachedPromise::new(scope, resolver));
     gate.backpressure = backpressure;
     previous
   });
@@ -5217,8 +5243,8 @@ fn park_text<'s>(
       id,
       TransformWait {
         writable,
-        chunk: v8::Global::new(scope, chunk),
-        resolver: v8::Global::new(scope, resolver),
+        chunk: gc::CachedValue::new(scope, chunk),
+        resolver: gc::CachedPromise::new(scope, resolver),
       },
     );
   });
@@ -6448,10 +6474,7 @@ fn watch_promise(
 ) -> Js {
   let promise = promise_from(scope, value);
   let id = next_id();
-  if matches!(token, Token::TeeRead(_) | Token::TeeClosed(_)) {
-    let waited = v8::Global::new(scope, promise);
-    TEE_WAITS.with(|slot| slot.borrow_mut().insert(id, waited));
-  }
+  let target = token.target();
   REACTIONS.with(|slot| {
     slot.borrow_mut().insert(id, token);
   });
@@ -6463,6 +6486,8 @@ fn watch_promise(
     return Js::new(scope, promise);
   };
   let reject = yuzuko_core::op::root(scope, reject);
+  gc::react(scope, target, fulfill);
+  gc::react(scope, target, reject);
   promise.then2(scope, fulfill, reject);
   Js::new(scope, promise)
 }
@@ -6535,7 +6560,9 @@ fn settle_reaction(
     return;
   };
   let token = REACTIONS.with(|slot| slot.borrow_mut().remove(&(id as u64)));
-  TEE_WAITS.with(|slot| slot.borrow_mut().remove(&(id as u64)));
+  if let Some(token) = &token {
+    gc::revive(scope, token.target());
+  }
   let Some(token) = token else {
     return;
   };
@@ -7383,7 +7410,7 @@ fn pipe_with_flags<'s>(
         prevent_close: flags.0,
         prevent_abort: flags.1,
         prevent_cancel: flags.2,
-        resolver: v8::Global::new(scope, resolver),
+        resolver: gc::CachedPromise::new(scope, resolver),
         settled: false,
         shutting_down: false,
         plan_started: false,
@@ -7449,7 +7476,7 @@ fn shutdown_ready_source(scope: &mut v8::PinScope, id: u64) -> bool {
     slot
       .borrow()
       .get(&readable)
-      .map(|state| (state.phase, state.error.clone()))
+      .map(|state| (state.phase, gc::stored(scope, &state.error)))
   });
   match source {
     Some((Phase::Errored, error)) => {
@@ -7514,8 +7541,10 @@ fn abandon_pipe(
   };
   let _ = release_reader(scope, pipe.reader);
   let _ = release_writer(scope, pipe.writer);
-  reject_resolver(scope, pipe.resolver.clone(), error);
-  let resolver = v8::Local::new(scope, &pipe.resolver);
+  let Some(resolver) = pipe.resolver.local(scope) else {
+    return rejected(scope, error);
+  };
+  resolver.reject(scope, error);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)
 }
@@ -7706,7 +7735,7 @@ fn pipe_on_read(
   let promise = promise_from(scope, promise);
   PIPES.with(|slot| {
     if let Some(pipe) = slot.borrow_mut().get_mut(&id) {
-      pipe.latest_write = Some(v8::Global::new(scope, promise));
+      pipe.latest_write = Some(gc::Cached::new(scope, promise));
     }
   });
   let value: v8::Local<v8::Value> = promise.into();
@@ -8084,7 +8113,7 @@ fn close_for_pipe(scope: &mut v8::PinScope, stream: u64) -> Js {
       (
         state.phase,
         state.closing || state.close_started,
-        state.error.clone(),
+        gc::stored(scope, &state.error),
       )
     })
   });
@@ -8116,7 +8145,7 @@ fn cancel_for_pipe(
         slot
           .borrow()
           .get(&stream)
-          .and_then(|state| state.error.clone())
+          .and_then(|state| gc::stored(scope, &state.error))
       });
       let error = error
         .map(|error| v8::Local::new(scope, &error))
@@ -8164,7 +8193,7 @@ fn pipe_settle(
     }
     pipe.settled = true;
     Some((
-      pipe.resolver.clone(),
+      pipe.resolver.global(scope),
       pipe.reader,
       pipe.writer,
       pipe.signal.clone(),
@@ -8172,6 +8201,9 @@ fn pipe_settle(
     ))
   });
   let Some((resolver, reader, writer, signal, listener)) = pipe else {
+    return;
+  };
+  let Some(resolver) = resolver else {
     return;
   };
   if let (Some(signal), Some(listener)) = (signal, listener) {
@@ -8642,7 +8674,7 @@ fn iter_return_now(
         slot
           .borrow()
           .get(&stream)
-          .and_then(|state| state.error.clone())
+          .and_then(|state| gc::stored(scope, &state.error))
       })
     });
     iter_mark_finished(scope, reader);
