@@ -279,15 +279,8 @@ pub(super) fn construct(
       },
     );
   });
-  let controller = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      ReadableByteStreamController { stream: id },
-    )
-  };
   if let Some(start) = start {
-    let controller: v8::Local<v8::Value> = controller.into();
-    let controller = yuzuko_core::op::root(scope, controller);
+    let controller = byte_controller(scope, id);
     match call_method(scope, &start, &[controller]) {
       Ok(value) => {
         let _ = watch_promise(scope, value, Token::StartRead(id));
@@ -895,14 +888,7 @@ fn call_pull_if_needed(scope: &mut v8::PinScope, id: u64) {
     run_resume(id);
     return;
   };
-  let controller = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      ReadableByteStreamController { stream: id },
-    )
-  };
-  let controller: v8::Local<v8::Value> = controller.into();
-  let controller = yuzuko_core::op::root(scope, controller);
+  let controller = byte_controller(scope, id);
   match call_method(scope, &pull, &[controller]) {
     Ok(value) => {
       let _ = watch_promise(scope, value, Token::Pull(id));
@@ -2611,6 +2597,21 @@ fn read_min<'s>(
     ));
   }
   Ok(min)
+}
+
+fn byte_controller<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  stream: u64,
+) -> v8::Local<'s, v8::Value> {
+  super::cached_controller(scope, stream, |scope| {
+    let controller = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        ReadableByteStreamController { stream },
+      )
+    };
+    controller.into()
+  })
 }
 
 pub(super) struct ReadableByteStreamController {

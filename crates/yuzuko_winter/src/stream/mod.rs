@@ -391,6 +391,12 @@ thread_local! {
   static OWNING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
   static FUNCTION_BIND: RefCell<Option<v8::Global<v8::Function>>> =
     const { RefCell::new(None) };
+  /// The `on_fulfill` and `on_reject` functions that each reaction binds.
+  static SETTLERS: RefCell<Option<[v8::Global<v8::Function>; 2]>> =
+    const { RefCell::new(None) };
+  /// Stream id to the controller its underlying callbacks receive.
+  static CONTROLLERS: RefCell<HashMap<u64, v8::Global<v8::Value>>> =
+    RefCell::new(HashMap::new());
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -405,6 +411,8 @@ pub(crate) fn register_transfer_hooks() {
 
 pub fn clear() {
   FUNCTION_BIND.with(|slot| *slot.borrow_mut() = None);
+  SETTLERS.with(|slot| *slot.borrow_mut() = None);
+  CONTROLLERS.with(|slot| slot.borrow_mut().clear());
   READS.with(|slot| slot.borrow_mut().clear());
   READERS.with(|slot| slot.borrow_mut().clear());
   WRITES.with(|slot| slot.borrow_mut().clear());
@@ -695,15 +703,8 @@ impl ReadableStream {
         },
       );
     });
-    let controller = unsafe {
-      yuzuko_core::op::wrap_instance(
-        scope,
-        ReadableStreamDefaultController { stream: id },
-      )
-    };
     if let Some(start) = start {
-      let controller: v8::Local<v8::Value> = controller.into();
-      let controller = yuzuko_core::op::root(scope, controller);
+      let controller = readable_controller(scope, id);
       match call_method(scope, &start, &[controller]) {
         Ok(value) => {
           let _ = watch_promise(scope, value, Token::StartRead(id));
@@ -1566,15 +1567,8 @@ impl WritableStream {
         },
       );
     });
-    let controller = unsafe {
-      yuzuko_core::op::wrap_instance(
-        scope,
-        WritableStreamDefaultController { stream: id },
-      )
-    };
     if let Some(start) = start {
-      let controller: v8::Local<v8::Value> = controller.into();
-      let controller = yuzuko_core::op::root(scope, controller);
+      let controller = writable_controller(scope, id);
       match call_method(scope, &start, &[controller]) {
         Ok(value) => {
           let _ = watch_promise(scope, value, Token::StartWrite(id));
@@ -2744,14 +2738,7 @@ fn pull_if_needed(scope: &mut v8::PinScope, id: u64) {
   let Some(pull) = pull else {
     return;
   };
-  let controller = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      ReadableStreamDefaultController { stream: id },
-    )
-  };
-  let controller: v8::Local<v8::Value> = controller.into();
-  let controller = yuzuko_core::op::root(scope, controller);
+  let controller = readable_controller(scope, id);
   match call_method(scope, &pull, &[controller]) {
     Ok(value) => {
       let _ = watch_promise(scope, value, Token::Pull(id));
@@ -4103,18 +4090,57 @@ fn js_sink<'s>(
   }
 }
 
+/// Returns the one controller of stream `id`, creating it with `create` on
+/// first use.
+fn cached_controller<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+  create: impl FnOnce(&mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value>,
+) -> v8::Local<'s, v8::Value> {
+  let cached = CONTROLLERS.with(|slot| {
+    slot
+      .borrow()
+      .get(&id)
+      .map(|controller| v8::Local::new(scope, controller))
+  });
+  if let Some(controller) = cached {
+    return controller;
+  }
+  let controller = create(scope);
+  let controller = yuzuko_core::op::root(scope, controller);
+  let global = v8::Global::new(scope, controller);
+  CONTROLLERS.with(|slot| slot.borrow_mut().insert(id, global));
+  controller
+}
+
+fn readable_controller<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  stream: u64,
+) -> v8::Local<'s, v8::Value> {
+  cached_controller(scope, stream, |scope| {
+    let controller = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        ReadableStreamDefaultController { stream },
+      )
+    };
+    controller.into()
+  })
+}
+
 fn writable_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   stream: u64,
 ) -> v8::Local<'s, v8::Value> {
-  let controller = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      WritableStreamDefaultController { stream },
-    )
-  };
-  let controller: v8::Local<v8::Value> = controller.into();
-  yuzuko_core::op::root(scope, controller)
+  cached_controller(scope, stream, |scope| {
+    let controller = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        WritableStreamDefaultController { stream },
+      )
+    };
+    controller.into()
+  })
 }
 
 fn transform_sink<'s>(
@@ -4135,14 +4161,15 @@ fn transform_controller<'s>(
   readable: u64,
   writable: u64,
 ) -> v8::Local<'s, v8::Value> {
-  let controller = unsafe {
-    yuzuko_core::op::wrap_instance(
-      scope,
-      TransformStreamDefaultController { readable, writable },
-    )
-  };
-  let controller: v8::Local<v8::Value> = controller.into();
-  yuzuko_core::op::root(scope, controller)
+  cached_controller(scope, readable, |scope| {
+    let controller = unsafe {
+      yuzuko_core::op::wrap_instance(
+        scope,
+        TransformStreamDefaultController { readable, writable },
+      )
+    };
+    controller.into()
+  })
 }
 
 fn arm_transform(
@@ -6286,6 +6313,17 @@ fn capture_function_bind(scope: &mut v8::PinScope) {
   };
   let bind = v8::Global::new(scope, bind);
   FUNCTION_BIND.with(|slot| *slot.borrow_mut() = Some(bind));
+  let (Some(fulfill), Some(reject)) = (
+    v8::Function::new(scope, on_fulfill),
+    v8::Function::new(scope, on_reject),
+  ) else {
+    return;
+  };
+  let settlers = [
+    v8::Global::new(scope, fulfill),
+    v8::Global::new(scope, reject),
+  ];
+  SETTLERS.with(|slot| *slot.borrow_mut() = Some(settlers));
 }
 
 fn noop_function(
@@ -6380,11 +6418,11 @@ fn watch_promise(
   REACTIONS.with(|slot| {
     slot.borrow_mut().insert(id, token);
   });
-  let Some(fulfill) = bind_settle(scope, on_fulfill, id) else {
+  let Some(fulfill) = bind_settle(scope, 0, id) else {
     return Js::new(scope, promise);
   };
   let fulfill = yuzuko_core::op::root(scope, fulfill);
-  let Some(reject) = bind_settle(scope, on_reject, id) else {
+  let Some(reject) = bind_settle(scope, 1, id) else {
     return Js::new(scope, promise);
   };
   let reject = yuzuko_core::op::root(scope, reject);
@@ -6406,12 +6444,16 @@ fn promise_from<'s>(
 
 fn bind_settle<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  callback: impl v8::MapFnTo<v8::FunctionCallback>,
+  settler: usize,
   id: u64,
 ) -> Option<v8::Local<'s, v8::Function>> {
+  let function = SETTLERS.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|settlers| v8::Local::new(scope, &settlers[settler]))
+  })?;
   // `terminate()` can make the next V8 call throw. Shutdown must not abort.
-  let function = v8::Function::new(scope, callback)?;
-  let function = yuzuko_core::op::root(scope, function);
   let bind = FUNCTION_BIND.with(|slot| {
     slot
       .borrow()
@@ -6729,6 +6771,11 @@ fn arm_then_shadow(
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return false;
   };
+  // With no `then` anywhere there is nothing to hide. Adding and deleting one
+  // would leave the object in dictionary mode. A proxy would observe `has`.
+  if !object.is_proxy() && !object.has(scope, key.into()).unwrap_or(true) {
+    return false;
+  }
   if object.has_own_property(scope, key.into()).unwrap_or(true) {
     return false;
   }

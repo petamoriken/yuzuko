@@ -3,7 +3,7 @@
 
 pub(crate) mod pattern;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
 
 use yuzuko_core::SequenceIterator;
@@ -229,7 +229,8 @@ impl Url {
     }
     let params = UrlSearchParams {
       pairs: RefCell::new(Vec::new()),
-      shared: RefCell::new(Some(Rc::clone(&self.shared))),
+      parsed: RefCell::new(None),
+      shared: Some(Rc::clone(&self.shared)),
     };
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, params) };
     *self.params.borrow_mut() = Some(traced(scope, object));
@@ -249,7 +250,9 @@ impl Url {
 
 pub struct UrlSearchParams {
   pairs: RefCell<Vec<(String, String)>>,
-  shared: RefCell<Option<Rc<RefCell<url::Url>>>>,
+  /// The query `pairs` was parsed from, when `shared` is present.
+  parsed: RefCell<Option<String>>,
+  shared: Option<Rc<RefCell<url::Url>>>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for UrlSearchParams {
@@ -307,18 +310,18 @@ impl UrlSearchParams {
   fn get(&self, name: String) -> Option<String> {
     self
       .pairs()
-      .into_iter()
+      .iter()
       .find(|(key, _)| key == &name)
-      .map(|(_, value)| value)
+      .map(|(_, value)| value.clone())
   }
 
   #[rename("getAll")]
   fn get_all(&self, name: String) -> Vec<String> {
     self
       .pairs()
-      .into_iter()
+      .iter()
       .filter(|(key, _)| key == &name)
-      .map(|(_, value)| value)
+      .map(|(_, value)| value.clone())
       .collect()
   }
 
@@ -373,7 +376,8 @@ impl UrlSearchParams {
       return;
     };
     let receiver = this_arg.unwrap_or_else(|| v8::undefined(scope).into());
-    let pairs = self.pairs();
+    // The callback may mutate these params, so do not hold the borrow.
+    let pairs = self.pairs().clone();
     for (name, value) in pairs {
       let Some(name) = v8::String::new(scope, &name) else {
         return;
@@ -424,14 +428,16 @@ impl UrlSearchParams {
   fn empty() -> Self {
     Self {
       pairs: RefCell::new(Vec::new()),
-      shared: RefCell::new(None),
+      parsed: RefCell::new(None),
+      shared: None,
     }
   }
 
   fn from_pairs(pairs: Vec<(String, String)>) -> Self {
     Self {
       pairs: RefCell::new(pairs),
-      shared: RefCell::new(None),
+      parsed: RefCell::new(None),
+      shared: None,
     }
   }
 
@@ -439,27 +445,28 @@ impl UrlSearchParams {
     serialize_pairs(&self.pairs())
   }
 
-  fn pairs(&self) -> Vec<(String, String)> {
-    if let Some(shared) = self.shared.borrow().clone() {
-      parse_pairs(shared.borrow().query().unwrap_or(""))
-    } else {
-      self.pairs.borrow().clone()
+  /// The current list. A URL's query is parsed again only after it changed.
+  fn pairs(&self) -> Ref<'_, Vec<(String, String)>> {
+    if let Some(shared) = &self.shared {
+      let url = shared.borrow();
+      let query = url.query().unwrap_or("");
+      let mut parsed = self.parsed.borrow_mut();
+      if parsed.as_deref() != Some(query) {
+        *self.pairs.borrow_mut() = parse_pairs(query);
+        *parsed = Some(query.to_string());
+      }
     }
+    self.pairs.borrow()
   }
 
   fn mutate(&self, body: impl FnOnce(&mut Vec<(String, String)>)) {
-    if let Some(shared) = self.shared.borrow().clone() {
-      let mut pairs = parse_pairs(shared.borrow().query().unwrap_or(""));
-      body(&mut pairs);
-      let query = serialize_pairs(&pairs);
+    drop(self.pairs());
+    body(&mut self.pairs.borrow_mut());
+    if let Some(shared) = &self.shared {
+      let query = serialize_pairs(&self.pairs.borrow());
       let mut url = shared.borrow_mut();
-      if query.is_empty() {
-        url.set_query(None);
-      } else {
-        url.set_query(Some(&query));
-      }
-    } else {
-      body(&mut self.pairs.borrow_mut());
+      url.set_query((!query.is_empty()).then_some(query.as_str()));
+      *self.parsed.borrow_mut() = Some(url.query().unwrap_or("").to_string());
     }
   }
 }
