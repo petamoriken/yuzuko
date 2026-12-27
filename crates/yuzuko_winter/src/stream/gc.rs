@@ -672,6 +672,8 @@ fn handles(id: u64, visit: &mut dyn FnMut(&mut dyn Parkable)) {
     if let Some(pipe) = slot.borrow_mut().get_mut(&id) {
       visit(&mut pipe.resolver);
       each(&mut pipe.latest_write, visit);
+      each(&mut pipe.signal, visit);
+      each(&mut pipe.abort_listener, visit);
     }
   });
 }

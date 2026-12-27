@@ -720,3 +720,31 @@ Yuzuko.test("a long pipe does not grow", async () => {
     throw new Error(`grew by ${late - early} bytes`);
   }
 });
+
+// The signal is all that can still end this pipe.
+Yuzuko.test("an unheld pipe still follows its signal", async () => {
+  const controller = new AbortController();
+  const done: string[] = [];
+  let finished!: () => void;
+  const canceled = new Promise<void>((resolve) => finished = resolve);
+  (() => {
+    new ReadableStream({
+      cancel(reason) {
+        done.push(`cancel ${reason}`);
+        finished();
+      },
+    }).pipeTo(
+      new WritableStream({
+        abort(reason) {
+          done.push(`abort ${reason}`);
+        },
+      }),
+      { signal: controller.signal },
+    ).catch(() => {});
+  })();
+  await later(() => controller.abort("stop"));
+  await canceled;
+  if (done.join() !== "abort stop,cancel stop") {
+    throw new Error(done.join());
+  }
+});

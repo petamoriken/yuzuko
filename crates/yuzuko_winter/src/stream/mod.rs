@@ -285,8 +285,8 @@ struct Pipe {
   plan: PipePlan,
   latest_write: Option<gc::Cached<v8::Promise>>,
   /// Real `AbortSignal`. Absent when `pipeTo` was called without one.
-  signal: Option<v8::Global<v8::Object>>,
-  abort_listener: Option<v8::Global<v8::Function>>,
+  signal: Option<gc::Cached<v8::Object>>,
+  abort_listener: Option<gc::Cached<v8::Function>>,
   /// Outstanding abort and cancel actions for `PipePlan::Signal`.
   signal_left: u8,
   signal_error: Option<v8::Global<v8::Value>>,
@@ -7499,10 +7499,17 @@ fn pipe_with_flags<'s>(
       }
       Ok(None) => match add_abort_listener(scope, signal, id) {
         Ok(listener) => {
+          // The signal alone can still end the pipe, so its listener holds the
+          // pipe's values as a pending reaction does.
+          let holder = gc::reactor(scope, id);
+          let name = v8::String::new(scope, "yuzuko.pipeSignal");
+          let key = v8::Private::for_api(scope, name);
+          let local = v8::Local::new(scope, &listener);
+          local.set_private(scope, key, holder.into());
           PIPES.with(|slot| {
             if let Some(pipe) = slot.borrow_mut().get_mut(&id) {
-              pipe.signal = Some(v8::Global::new(scope, signal));
-              pipe.abort_listener = Some(listener);
+              pipe.signal = Some(gc::Cached::new(scope, signal));
+              pipe.abort_listener = Some(gc::Cached::new(scope, local));
             }
           });
           watch_pipe_closed(scope, id);
@@ -8263,8 +8270,11 @@ fn pipe_settle(
       pipe.resolver.global(scope),
       pipe.reader,
       pipe.writer,
-      pipe.signal.clone(),
-      pipe.abort_listener.clone(),
+      pipe.signal.as_ref().and_then(|signal| signal.global(scope)),
+      pipe
+        .abort_listener
+        .as_ref()
+        .and_then(|listener| listener.global(scope)),
     ))
   });
   let Some((resolver, reader, writer, signal, listener)) = pipe else {
@@ -8344,12 +8354,16 @@ fn pipe_abort_listener(
     return;
   };
   let id = id as u64;
-  let signal = PIPES
-    .with(|slot| slot.borrow().get(&id).and_then(|pipe| pipe.signal.clone()));
+  gc::revive(scope, id);
+  let signal = PIPES.with(|slot| {
+    slot
+      .borrow()
+      .get(&id)
+      .and_then(|pipe| pipe.signal.as_ref()?.local(scope))
+  });
   let Some(signal) = signal else {
     return;
   };
-  let signal = v8::Local::new(scope, &signal);
   let reason = match yuzuko_core::dictionary_member(scope, signal, "reason") {
     Ok(Some(reason)) => reason,
     Ok(None) => v8::undefined(scope).into(),
