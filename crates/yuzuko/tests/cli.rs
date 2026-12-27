@@ -1055,8 +1055,9 @@ fn console_inspects_host_instances() {
     dom_exception.contains("NotFoundError: boom"),
     "{dom_exception}"
   );
+  // `name` and `message` come from the prototype, which this one has not.
   let dom_null = section(&stdout, "dom-null");
-  assert!(dom_null.contains("NotFoundError: boom"), "{dom_null}");
+  assert!(dom_null.contains("console_instances.js"), "{dom_null}");
   let error_impostor = section(&stdout, "error-impostor");
   assert!(error_impostor.starts_with("Error {"), "{error_impostor}");
   assert!(!error_impostor.contains(" at "), "{error_impostor}");

@@ -472,7 +472,14 @@ const rows: Record<string, Create> = {
     new scope.PromiseRejectionEvent("leak", { promise: Promise.resolve() }),
   Touch: () => touch(),
   TouchList: () => new scope.TouchEvent("leak", { touches: [touch()] }).touches,
-  WakeLockSentinel: () => (navigator as Any).wakeLock.request("screen"),
+  // A headless host may refuse the lock, and then there is nothing to collect.
+  WakeLockSentinel: () =>
+    (navigator as Any).wakeLock.request("screen").catch((error: Error) => {
+      if (error.name === "NotAllowedError") {
+        return null;
+      }
+      throw error;
+    }),
   WebGLActiveInfo: webgl((context) =>
     context.getActiveAttrib(program(context), 0)
   ),
