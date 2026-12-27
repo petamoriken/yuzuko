@@ -214,9 +214,9 @@ pub fn fire(scope: &mut v8::PinScope, mut timer: Timer) {
   host::with_mut(|state| {
     state.firing_timers.remove(&timer.id);
     state.timer_nesting = outer;
-    let current = state.timer_generation.get(&timer.id).copied().unwrap_or(0);
+    let cleared = state.cleared_timers.remove(&timer.id);
     if let Some(repeat_ms) = timer.repeat_ms
-      && current == timer.generation
+      && !cleared
     {
       // Each repeat is scheduled from the previous one's task.
       let delay = clamp_delay(repeat_ms, timer.nesting);
@@ -260,7 +260,9 @@ fn clear_timer(
   host::with_mut(|state| {
     state.timers.retain(|timer| timer.id != id);
     state.timer_unref.remove(&id);
-    *state.timer_generation.entry(id).or_insert(0) += 1;
+    if state.firing_timers.contains(&id) {
+      state.cleared_timers.insert(id);
+    }
   });
 }
 
@@ -314,7 +316,6 @@ pub fn schedule_host(
     let id = -allocate_id(state, -1);
     state.timers.push(Timer {
       id,
-      generation: 0,
       when: Instant::now() + delay,
       repeat_ms: None,
       callback: TimerCallback::Host(Box::new(finish)),
@@ -352,9 +353,6 @@ pub fn cancel_host(id: i32) {
 /// surviving audio context keeps its pump.
 pub(crate) fn clear_all() {
   host::with_mut(|state| {
-    for timer in &state.timers {
-      *state.timer_generation.entry(timer.id).or_insert(0) += 1;
-    }
     state.timers.clear();
     state.timer_unref.clear();
     state.firing_timers.clear();
@@ -365,8 +363,7 @@ pub(crate) fn clear_all() {
 
 /// Drops timers scheduled by a module this reload evaluates again.
 ///
-/// Host timers stay. Bumping the generation stops an in-flight interval from
-/// scheduling another turn after its callback was removed.
+/// Host timers stay.
 pub(crate) fn clear_reloaded() {
   host::with_mut(|state| {
     let urls = state
@@ -379,21 +376,17 @@ pub(crate) fn clear_reloaded() {
           .collect::<std::collections::HashSet<_>>()
       })
       .unwrap_or_default();
-    let mut removed = Vec::new();
+    let unref = &mut state.timer_unref;
     state.timers.retain(|timer| {
       let drop_timer = timer
         .owner
         .as_ref()
         .is_some_and(|owner| urls.contains(owner));
       if drop_timer {
-        removed.push(timer.id);
+        unref.remove(&timer.id);
       }
       !drop_timer
     });
-    for id in removed {
-      state.timer_unref.remove(&id);
-      *state.timer_generation.entry(id).or_insert(0) += 1;
-    }
   });
 }
 
@@ -405,10 +398,8 @@ pub fn schedule_rejection_flush() {
     }
     state.rejection_notify_queued = true;
     let id = allocate_id(state, 1);
-    let generation = state.timer_generation.get(&id).copied().unwrap_or(0);
     state.timers.push(Timer {
       id,
-      generation,
       when: Instant::now(),
       repeat_ms: None,
       callback: TimerCallback::FlushRejections,
@@ -478,10 +469,8 @@ fn enqueue_function(
   let continuation = capture_continuation(scope);
   host::with_mut(|state| {
     let id = allocate_id(state, 1);
-    let generation = state.timer_generation.get(&id).copied().unwrap_or(0);
     state.timers.push(Timer {
       id,
-      generation,
       when: Instant::now() + duration_from_ms(delay_ms),
       repeat_ms: None,
       callback: TimerCallback::Function(v8::Global::new(scope, function)),
@@ -517,10 +506,8 @@ fn schedule(
   let continuation = capture_continuation(scope);
   let id = host::with_mut(|state| {
     let id = allocate_id(state, 1);
-    let generation = state.timer_generation.get(&id).copied().unwrap_or(0);
     state.timers.push(Timer {
       id,
-      generation,
       when: Instant::now() + duration_from_ms(delay),
       repeat_ms: repeat.then_some(requested),
       callback,

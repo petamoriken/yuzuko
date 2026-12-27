@@ -295,6 +295,16 @@ fn abort_memory() {
 }
 
 #[test]
+fn release() {
+  run(Suite {
+    file: "runtime/release_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 3,
+  });
+}
+
+#[test]
 #[cfg(feature = "fetch")]
 fn stream_memory() {
   run(Suite {

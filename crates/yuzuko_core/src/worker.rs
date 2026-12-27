@@ -494,6 +494,39 @@ fn enqueue_inbound(agent: u64, inbound: Inbound) {
   slot.queue.poke();
 }
 
+/// Whether `worker` can deliver nothing more to `parent`: its thread has ended
+/// or it was stopped, and none of its events wait in the parent's inbox.
+pub fn worker_finished(parent: u64, worker: u64) -> bool {
+  let agents = agents();
+  let Some(map) = agents.as_ref() else {
+    return true;
+  };
+  let ended = map.get(&worker).is_none_or(|agent| {
+    !agent.alive.load(Ordering::SeqCst)
+      || agent
+        .thread
+        .lock()
+        .expect("worker thread")
+        .as_ref()
+        .is_some_and(std::thread::JoinHandle::is_finished)
+  });
+  ended
+    && map.get(&parent).is_none_or(|parent| {
+      !parent
+        .inbox
+        .lock()
+        .expect("worker inbox")
+        .iter()
+        .any(|item| {
+          matches!(
+            item,
+            Inbound::Script { worker: from, .. }
+              | Inbound::Failed { worker: from, .. } if *from == worker
+          )
+        })
+    })
+}
+
 pub fn take_inbox(agent: u64) -> Vec<Inbound> {
   let slot = {
     let agents = agents();

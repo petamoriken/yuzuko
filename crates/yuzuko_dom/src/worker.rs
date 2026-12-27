@@ -1,6 +1,6 @@
 //! Dedicated `Worker`, `WorkerGlobalScope`, and `DedicatedWorkerGlobalScope`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use yuzuko_core::op::{Js, OpError, OpException};
@@ -9,7 +9,7 @@ use yuzuko_core::{
   eval_classic_in_worker, is_dedicated_worker, load_worker_source,
   module_source_url, note_script_site, parent_agent, post_inbound,
   resolve_specifier, rust_string, spawn_worker, take_inbox, terminate_worker,
-  worker_is_module, worker_location, worker_name,
+  worker_finished, worker_is_module, worker_location, worker_name,
 };
 use yuzuko_macros::op;
 
@@ -23,8 +23,25 @@ use crate::message::{
 };
 
 thread_local! {
+  /// Wrappers of the workers that can still deliver an event.
   static OWNED: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
     RefCell::new(HashMap::new());
+  /// Set while a batch taken from the inbox is being delivered.
+  static DELIVERING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Releases workers that have ended. A batch already taken from the inbox is
+/// not visible to `worker_finished`, so this does nothing during delivery.
+fn release_finished() {
+  if DELIVERING.get() {
+    return;
+  }
+  let parent = agent_id();
+  OWNED.with(|slot| {
+    slot
+      .borrow_mut()
+      .retain(|worker, _| !worker_finished(parent, *worker));
+  });
 }
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
@@ -87,6 +104,7 @@ pub(crate) fn drain(scope: &mut v8::PinScope) {
   // `onmessage` before the next event already in this batch.
   let id = agent_id();
   let items = take_inbox(id);
+  let delivering = DELIVERING.replace(true);
   for item in items {
     // `close()` has already taken this batch out of the inbox. Tasks after
     // the one that closed are discarded. The running script can still post.
@@ -119,6 +137,8 @@ pub(crate) fn drain(scope: &mut v8::PinScope) {
     }
     scope.perform_microtask_checkpoint();
   }
+  DELIVERING.set(delivering);
+  release_finished();
 }
 
 fn deliver_script(
@@ -832,6 +852,7 @@ impl Worker {
 
   #[construct_hook]
   fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
+    release_finished();
     OWNED.with(|slot| {
       slot
         .borrow_mut()
@@ -868,6 +889,8 @@ impl Worker {
 
   fn terminate(&self) {
     terminate_worker(self.id);
+    // Its queued events were discarded with it.
+    OWNED.with(|slot| slot.borrow_mut().remove(&self.id));
   }
 }
 

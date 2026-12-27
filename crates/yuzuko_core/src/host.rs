@@ -73,7 +73,6 @@ pub(crate) struct DeferredImport {
 
 pub struct Timer {
   pub id: i32,
-  pub generation: u32,
   pub when: Instant,
   pub repeat_ms: Option<f64>,
   pub callback: TimerCallback,
@@ -139,7 +138,9 @@ pub struct HostState {
   pub in_test: bool,
   pub test_error: Option<String>,
   pub timers: Vec<Timer>,
-  pub timer_generation: HashMap<i32, u32>,
+  /// Ids cleared while their own callback was on the stack, so that an
+  /// interval is not scheduled again.
+  pub cleared_timers: HashSet<i32>,
   pub next_timer_id: i32,
   /// Timer nesting level of the running task, or 0 outside a timer task.
   pub timer_nesting: u32,
@@ -227,7 +228,7 @@ impl HostState {
       in_test: false,
       test_error: None,
       timers: Vec::new(),
-      timer_generation: HashMap::new(),
+      cleared_timers: HashSet::new(),
       next_timer_id: 0,
       timer_nesting: 0,
       timer_ran_last: false,

@@ -158,7 +158,7 @@ pub use worker::{
   run_worker_frame_hook, set_blob_script_loader, set_classic_worker_source,
   set_inbound_handler, set_worker_frame_hook, set_worker_owner, spawn_worker,
   take_inbox, take_script_site, terminate_worker, worker_closing,
-  worker_is_module, worker_location, worker_name,
+  worker_finished, worker_is_module, worker_location, worker_name,
 };
 
 #[cfg(test)]
