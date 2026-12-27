@@ -36,7 +36,9 @@ use super::{IdMap, IdSet};
 thread_local! {
   static BYTES: RefCell<IdMap< ByteController>> = RefCell::new(IdMap::default());
   static TEES: RefCell<IdMap< ByteTee>> = RefCell::new(IdMap::default());
-  static RESUMES: RefCell<IdMap< Resume>> = RefCell::new(IdMap::default());
+  static RESUMES: RefCell<IdMap<Resume>> = RefCell::new(IdMap::default());
+  /// Stops the producer of a push stream that is canceled or errored.
+  static STOPS: RefCell<IdMap<Resume>> = RefCell::new(IdMap::default());
 }
 
 struct QueueChunk {
@@ -112,6 +114,8 @@ pub(super) fn clear() {
   // Dropping a resume lets its owner stop the producer.
   let resumes = RESUMES.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
   drop(resumes);
+  let stops = STOPS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+  drop(stops);
 }
 
 /// Registers `resume` for a push stream whose producer paused. It runs the
@@ -123,6 +127,18 @@ pub(super) fn resume_on_pull(id: u64, resume: Resume) {
 pub(super) fn forget_resume(id: u64) {
   let resume = RESUMES.with(|slot| slot.borrow_mut().remove(&id));
   drop(resume);
+}
+
+/// Registers `stop` for a push stream whose producer is waiting for data.
+pub(super) fn stop_on_cancel(id: u64, stop: Resume) {
+  STOPS.with(|slot| slot.borrow_mut().insert(id, stop));
+}
+
+pub(super) fn run_stop(id: u64) {
+  let stop = STOPS.with(|slot| slot.borrow_mut().remove(&id));
+  if let Some(stop) = stop {
+    stop();
+  }
 }
 
 /// Runs the resume registered for `id`, if any. The map is not borrowed

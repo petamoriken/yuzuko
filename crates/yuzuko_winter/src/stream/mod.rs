@@ -908,6 +908,13 @@ pub(crate) fn resume_byte_stream(id: u64, resume: impl FnOnce() + 'static) {
   byte_stream::resume_on_pull(id, Box::new(resume));
 }
 
+/// Runs `stop` once, when the push byte stream `id` is canceled or errored.
+/// Replaces an earlier registration.
+#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+pub(crate) fn stop_byte_stream(id: u64, stop: impl FnOnce() + 'static) {
+  byte_stream::stop_on_cancel(id, Box::new(stop));
+}
+
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn finish_byte_stream(scope: &mut v8::PinScope, id: u64) {
   if byte_stream::is_byte(id) {
@@ -926,6 +933,7 @@ pub(crate) fn error_byte_stream(
   // A paused producer sees the errored stream when it resumes, and stops.
   // Nothing else would run it, because an errored stream never pulls.
   byte_stream::run_resume(id);
+  byte_stream::run_stop(id);
   if byte_stream::is_byte(id) {
     byte_stream::fail(scope, id, error);
     return;
@@ -2615,6 +2623,7 @@ fn cancel_stream(
   byte_stream::prepare_cancel(stream);
   finish_close(scope, stream);
   byte_stream::run_resume(stream);
+  byte_stream::run_stop(stream);
   byte_stream::finish_cancel_reads(scope, stream);
   if let Some(writable) = transform_writable(stream) {
     return transform_source_cancel(scope, writable, reason);

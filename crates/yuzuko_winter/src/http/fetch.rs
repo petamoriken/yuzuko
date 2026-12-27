@@ -1916,6 +1916,15 @@ fn arm_http_body(stream: u64, body: crate::http::HttpBody) {
   });
   let slot = Arc::new(Mutex::new(Some(listen)));
   let wake = Arc::clone(&slot);
+  // A silent server sends nothing that would wake the pump, so a cancel does.
+  let stopped = Arc::clone(&slot);
+  let stopping = body.clone();
+  crate::stream::stop_byte_stream(stream, move || {
+    stopping.stop();
+    if let Some(listen) = stopped.lock().expect("http body wake").take() {
+      listen.notify();
+    }
+  });
   body.listen(Arc::new(move || {
     if let Some(listen) = wake.lock().expect("http body wake").take() {
       listen.notify();

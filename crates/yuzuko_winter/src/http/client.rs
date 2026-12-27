@@ -1411,10 +1411,12 @@ async fn deliver_raw(
   if null_body {
     return Ok(());
   }
-  if let Err(error) =
-    forward_raw_body(stream, &transport, rest, body.clone(), decoder, &cancel)
-      .await
-  {
+  // A read of a silent server does not watch `cancel`.
+  let forwarded = tokio::select! {
+    forwarded = forward_raw_body(stream, &transport, rest, body.clone(), decoder, &cancel) => forwarded,
+    () = wait_cancel(Arc::clone(&cancel)) => Ok(()),
+  };
+  if let Err(error) = forwarded {
     let HttpFailure::Abort = error else {
       body.emit(BodyNote::Failed(failure_message(&error)));
       return Ok(());
