@@ -85,11 +85,14 @@ const WINDOWS_ID: &str = "Windows cannot set a user or group id.";
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
+/// A spawned child and the abort algorithm its signal holds weakly.
+type AbortWatch = (Weak<Shared>, v8::Global<v8::Function>);
+
 thread_local! {
   static PENDING: RefCell<HashMap<u64, Pending>> =
     RefCell::new(HashMap::new());
   static OPEN: RefCell<HashMap<u64, Weak<Shared>>> = RefCell::new(HashMap::new());
-  static ABORTS: RefCell<HashMap<u64, (Weak<Shared>, v8::Global<v8::Function>)>> =
+  static ABORTS: RefCell<HashMap<u64, AbortWatch>> =
     RefCell::new(HashMap::new());
 }
 
