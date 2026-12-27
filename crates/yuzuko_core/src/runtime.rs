@@ -1016,8 +1016,6 @@ pub(crate) fn run_worker_isolate(
   let mut isolate = v8::Isolate::new(isolate_params());
   let token = crate::event_loop::platform::isolate_token(&isolate);
   crate::event_loop::platform::bind_isolate(token, Arc::clone(&queue));
-  let handle = isolate.thread_safe_handle();
-  crate::worker::set_isolate_handle(id, handle);
   configure_isolate(&mut isolate);
   {
     v8::scope!(let scope, &mut isolate);
@@ -1025,6 +1023,9 @@ pub(crate) fn run_worker_isolate(
     let scope = &mut v8::ContextScope::new(scope, context);
     let _lease = crate::telemetry::ScopeLease::enter(scope);
     install_realm(scope, false);
+    // Published after the realm is installed, so that `terminate()` cannot
+    // abort the host's own scripts. The check below sees an earlier one.
+    crate::worker::set_isolate_handle(id, scope.thread_safe_handle());
     if let Some(parent) = &script.parent {
       crate::telemetry::publish_context(scope, parent);
     }
