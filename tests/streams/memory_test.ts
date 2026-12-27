@@ -60,6 +60,21 @@ Yuzuko.test("a finished fetch releases its abort signal", async () => {
   });
 });
 
+Yuzuko.test("an unread response releases its abort signal", async () => {
+  await serve(new Uint8Array(1024 * 1024), async (url) => {
+    const released = await freed(async () => {
+      const controller = new AbortController();
+      await fetch(url, { signal: controller.signal });
+      // Lets the pump fill the queue and pause.
+      await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      return controller.signal;
+    });
+    if (!released) {
+      throw new Error("the signal is still alive");
+    }
+  });
+});
+
 Yuzuko.test("aborting a paused response body finishes the request", async () => {
   // The server's largest body, which is also what the pump queues before it
   // waits for a read.

@@ -1947,6 +1947,11 @@ impl PausedBody {
 impl Drop for PausedBody {
   fn drop(&mut self) {
     if let Some(body) = self.body.take() {
+      // Nothing can read this response any more. There is no scope to report
+      // its timing from, so the pending entry is only released.
+      let pending =
+        PENDING_RESOURCES.try_with(|slot| slot.borrow_mut().remove(&body.id()));
+      drop(pending);
       body.stop();
     }
   }

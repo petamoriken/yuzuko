@@ -290,7 +290,7 @@ fn stream_memory() {
     file: "streams/memory_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 12,
+    passed: 13,
   });
 }
 
