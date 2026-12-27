@@ -296,12 +296,23 @@ fn abort_memory() {
 
 #[test]
 #[cfg(feature = "audio")]
+fn audio_running_context() {
+  run(Suite {
+    file: "audio/running_context_test.ts",
+    flags: &["-A"],
+    env: &[],
+    passed: 4,
+  });
+}
+
+#[test]
+#[cfg(feature = "audio")]
 fn audio_memory() {
   run(Suite {
     file: "audio/memory_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 6,
+    passed: 12,
   });
 }
 

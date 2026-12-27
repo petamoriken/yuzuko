@@ -487,7 +487,7 @@ struct ListenerRecord {
   position: [u64; 3],
   forward: [u64; 3],
   up: [u64; 3],
-  object: v8::Global<v8::Object>,
+  object: Child,
 }
 
 enum ConnTarget {
@@ -627,6 +627,25 @@ struct OfflineChunk {
   resolver: v8::Global<v8::PromiseResolver>,
 }
 
+/// A JavaScript object the context wrapper holds, which also holds the
+/// context. It is kept here until that wrapper exists.
+enum Child {
+  Pending(v8::Global<v8::Object>),
+  Held(v8::Weak<v8::Object>),
+}
+
+impl Child {
+  fn local<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::Object>> {
+    match self {
+      Self::Pending(object) => Some(v8::Local::new(scope, object)),
+      Self::Held(object) => object.to_local(scope),
+    }
+  }
+}
+
 struct ContextRecord {
   sample_rate: f64,
   quantum: u32,
@@ -647,10 +666,12 @@ struct ContextRecord {
   /// A pump task is queued or on the stack.
   offline_pump: bool,
   destination: u64,
-  destination_object: v8::Global<v8::Object>,
+  destination_object: Child,
   suspends: Vec<SuspendPoint>,
   render_called: bool,
-  object: Option<v8::Global<v8::Object>>,
+  /// The context wrapper. Its nodes, params and pending promises hold it, so
+  /// it is collected only when nothing can use the context any more.
+  object: Option<v8::Weak<v8::Object>>,
   worklet: Option<WorkletRecord>,
   // Realtime `currentTime` stays 0 until a source starts or a worklet node
   // is created, and then until the output is open. While running it
@@ -660,7 +681,7 @@ struct ContextRecord {
   clock: MediaClock,
   /// Wall time spent `"running"`, published at most once a second.
   stats: PlaybackStats,
-  stats_object: Option<v8::Global<v8::Object>>,
+  stats_object: Option<v8::Weak<v8::Object>>,
   // Bumped on suspend and close so a listen dropped with the device cannot
   // schedule another quantum.
   generation: u64,
@@ -700,6 +721,8 @@ struct WaveRecord {
 thread_local! {
   static NEXT: Cell<u64> = const { Cell::new(1) };
   static DRIVING: Cell<u64> = const { Cell::new(0) };
+  /// Set while `yuzuko test` empties the event loop.
+  static QUIET: Cell<bool> = const { Cell::new(false) };
   /// Contexts whose playback-stats task flag a queued microtask will clear.
   static STATS_RELEASE: RefCell<VecDeque<u64>> =
     const { RefCell::new(VecDeque::new()) };
@@ -750,6 +773,7 @@ pub fn clear() {
   MODULE_URL.with(|slot| slot.borrow_mut().clear());
   LINKING.with(|slot| slot.set(0));
   DRIVING.with(|slot| slot.set(0));
+  QUIET.set(false);
   STATS_RELEASE.with(|slot| slot.borrow_mut().clear());
 }
 
@@ -907,6 +931,56 @@ fn drop_released_buffers() {
   let ids = RELEASED_BUFFERS.with(|ids| std::mem::take(&mut *ids.borrow_mut()));
   for id in ids {
     let record = BUFFERS.with(|buffers| buffers.borrow_mut().remove(&id));
+    drop(record);
+  }
+}
+
+/// Removes the contexts whose wrapper was collected, and releases the nodes a
+/// closed context no longer plays.
+pub fn sweep_contexts(scope: &mut v8::PinScope) {
+  let mut dead = Vec::new();
+  let mut closed = HashSet::new();
+  CONTEXTS.with(|contexts| {
+    for (id, context) in contexts.borrow().iter() {
+      let collected = context
+        .object
+        .as_ref()
+        .is_some_and(|object| object.to_local(scope).is_none());
+      if collected {
+        dead.push(*id);
+      } else if context.state == RunState::Closed {
+        closed.insert(*id);
+      }
+    }
+  });
+  NODES.with(|nodes| {
+    for node in nodes.borrow_mut().values_mut() {
+      if closed.contains(&node.context) && !node.pending_ended {
+        node.object = None;
+      }
+    }
+  });
+  for id in dead {
+    playback::stop(id);
+    let nodes: HashSet<u64> = NODES.with(|nodes| {
+      nodes
+        .borrow()
+        .iter()
+        .filter(|(_, node)| node.context == id)
+        .map(|(node, _)| *node)
+        .collect()
+    });
+    remove_nodes(&nodes);
+    PARAMS.with(|params| {
+      params.borrow_mut().retain(|_, param| param.context != id);
+    });
+    WAVES.with(|waves| {
+      waves.borrow_mut().retain(|_, wave| wave.context != id);
+    });
+    let listener =
+      LISTENERS.with(|listeners| listeners.borrow_mut().remove(&id));
+    drop(listener);
+    let record = CONTEXTS.with(|contexts| contexts.borrow_mut().remove(&id));
     drop(record);
   }
 }
@@ -1099,24 +1173,17 @@ pub fn set_node_object(
     let mut nodes = nodes.borrow_mut();
     let node = nodes.get_mut(&id)?;
     node.wrapper = Some(wrapper);
-    if matches!(node.kind, Kind::Destination | Kind::Worklet { .. }) {
+    if matches!(node.kind, Kind::Worklet { .. }) {
       node.object = Some(v8::Global::new(scope, object));
     }
-    Some(param_ids(&node.kind))
+    Some((node.context, param_ids(&node.kind)))
   });
-  // The node wrapper takes over its params, so that `gain` keeps returning
-  // the same object for as long as the node wrapper lives.
-  for param in params.unwrap_or_default() {
-    let held =
-      PARAMS.with(|params| params.borrow_mut().get_mut(&param)?.object.take());
-    if let Some(held) = held
-      && let Some(name) =
-        v8::String::new(scope, &format!("yuzuko.audioParam.{param}"))
-    {
-      let key = v8::Private::for_api(scope, Some(name));
-      let held = v8::Local::new(scope, held);
-      object.set_private(scope, key, held.into());
-    }
+  let Some((context, params)) = params else {
+    return;
+  };
+  keep_context(scope, context, object);
+  for param in params {
+    hand_over_param(scope, context, object, param);
   }
 }
 
@@ -2108,7 +2175,7 @@ pub fn register_context(
         suspended_render: false,
         offline_pump: false,
         destination,
-        destination_object,
+        destination_object: Child::Pending(destination_object),
         suspends: Vec::new(),
         render_called: false,
         object: None,
@@ -2143,19 +2210,34 @@ pub fn set_context_object(
   id: u64,
   object: v8::Local<v8::Object>,
 ) {
+  let weak = v8::Weak::new(scope, object);
   CONTEXTS.with(|contexts| {
     if let Some(context) = contexts.borrow_mut().get_mut(&id) {
-      context.object = Some(v8::Global::new(scope, object));
+      context.object = Some(weak);
     }
   });
+  let destination = CONTEXTS.with(|contexts| {
+    let contexts = contexts.borrow();
+    contexts.get(&id)?.destination_object.local(scope)
+  });
+  if let Some(destination) = destination {
+    adopt(scope, id, "yuzuko.audioDestination", destination);
+    let weak = v8::Weak::new(scope, destination);
+    CONTEXTS.with(|contexts| {
+      if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+        context.destination_object = Child::Held(weak);
+      }
+    });
+  }
+  adopt_listener(scope, id);
 }
 
-pub fn context_object(id: u64) -> Option<v8::Global<v8::Object>> {
+pub fn context_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
   CONTEXTS.with(|contexts| {
-    contexts
-      .borrow()
-      .get(&id)
-      .and_then(|context| context.object.clone())
+    contexts.borrow().get(&id)?.object.as_ref()?.to_local(scope)
   })
 }
 
@@ -2216,19 +2298,30 @@ pub fn output_latency(id: u64) -> f64 {
   playback::output_latency(id)
 }
 
-pub fn playback_stats_object(id: u64) -> Option<v8::Global<v8::Object>> {
+pub fn playback_stats_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
   CONTEXTS.with(|contexts| {
     contexts
       .borrow()
-      .get(&id)
-      .and_then(|context| context.stats_object.clone())
+      .get(&id)?
+      .stats_object
+      .as_ref()?
+      .to_local(scope)
   })
 }
 
-pub fn store_playback_stats(id: u64, object: v8::Global<v8::Object>) {
+pub fn store_playback_stats(
+  scope: &mut v8::PinScope,
+  id: u64,
+  object: v8::Local<v8::Object>,
+) {
+  adopt(scope, id, "yuzuko.audioPlaybackStats", object);
+  let weak = v8::Weak::new(scope, object);
   CONTEXTS.with(|contexts| {
     if let Some(context) = contexts.borrow_mut().get_mut(&id) {
-      context.stats_object = Some(object);
+      context.stats_object = Some(weak);
     }
   });
 }
@@ -2311,13 +2404,65 @@ fn release_playback_task(
   });
 }
 
-pub fn destination_object(id: u64) -> Option<v8::Global<v8::Object>> {
+pub fn destination_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
   CONTEXTS.with(|contexts| {
-    contexts
-      .borrow()
-      .get(&id)
-      .map(|context| context.destination_object.clone())
+    contexts.borrow().get(&id)?.destination_object.local(scope)
   })
+}
+
+/// Makes `object` keep the context `id` alive.
+pub fn keep_context(
+  scope: &mut v8::PinScope,
+  id: u64,
+  object: v8::Local<v8::Object>,
+) {
+  let Some(context) = context_object(scope, id) else {
+    return;
+  };
+  if let Some(name) = v8::String::new(scope, "yuzuko.audioContext") {
+    let key = v8::Private::for_api(scope, Some(name));
+    object.set_private(scope, key, context.into());
+  }
+}
+
+/// Makes the context `id` and `child` keep each other alive.
+fn adopt(
+  scope: &mut v8::PinScope,
+  id: u64,
+  name: &str,
+  child: v8::Local<v8::Object>,
+) {
+  keep_context(scope, id, child);
+  if let Some(context) = context_object(scope, id)
+    && let Some(name) = v8::String::new(scope, name)
+  {
+    let key = v8::Private::for_api(scope, Some(name));
+    context.set_private(scope, key, child.into());
+  }
+}
+
+/// Moves the wrapper of `param` to `holder`, so that `gain` keeps returning
+/// the same object for as long as the holder lives.
+fn hand_over_param(
+  scope: &mut v8::PinScope,
+  context: u64,
+  holder: v8::Local<v8::Object>,
+  param: u64,
+) {
+  let held =
+    PARAMS.with(|params| params.borrow_mut().get_mut(&param)?.object.take());
+  if let Some(held) = held
+    && let Some(name) =
+      v8::String::new(scope, &format!("yuzuko.audioParam.{param}"))
+  {
+    let key = v8::Private::for_api(scope, Some(name));
+    let held = v8::Local::new(scope, held);
+    holder.set_private(scope, key, held.into());
+    keep_context(scope, context, held);
+  }
 }
 
 pub struct NodeInfo {
@@ -3284,14 +3429,7 @@ fn transition(
 }
 
 fn fire_state(scope: &mut v8::PinScope, id: u64) {
-  let object = CONTEXTS.with(|contexts| {
-    contexts
-      .borrow()
-      .get(&id)
-      .and_then(|context| context.object.clone())
-  });
-  if let Some(object) = object {
-    let object = v8::Local::new(scope, object);
+  if let Some(object) = context_object(scope, id) {
     yuzuko_dom::dispatch_trusted_event(scope, object, "statechange");
   }
 }
@@ -3769,6 +3907,35 @@ pub fn resume_after_reload(scope: &mut v8::PinScope) {
   }
 }
 
+/// Stops realtime rendering while `quiet`, and continues it afterwards.
+/// `yuzuko test` uses this so that a running context does not keep a finished
+/// test waiting.
+pub fn set_quiet(scope: &mut v8::PinScope, quiet: bool) {
+  if QUIET.replace(quiet) == quiet {
+    return;
+  }
+  let ids: Vec<u64> = CONTEXTS.with(|contexts| {
+    contexts
+      .borrow()
+      .iter()
+      .filter(|(_, context)| context.realtime)
+      .map(|(id, _)| *id)
+      .collect()
+  });
+  for id in ids {
+    // Drops the timer and the device listen.
+    playback::disarm(id);
+    CONTEXTS.with(|contexts| {
+      if let Some(context) = contexts.borrow_mut().get_mut(&id) {
+        context.pump_queued = false;
+      }
+    });
+    if !quiet {
+      schedule_pump(scope, id);
+    }
+  }
+}
+
 fn schedule_pump(scope: &mut v8::PinScope, id: u64) {
   let generation = CONTEXTS.with(|contexts| {
     let mut contexts = contexts.borrow_mut();
@@ -3777,6 +3944,7 @@ fn schedule_pump(scope: &mut v8::PinScope, id: u64) {
       || context.state != RunState::Running
       || !context.clock_started
       || context.pump_queued
+      || QUIET.get()
     {
       return None;
     }
@@ -3813,6 +3981,10 @@ fn release_pump(id: u64, generation: u64) {
 }
 
 fn pump(scope: &mut v8::PinScope, id: u64, generation: u64) {
+  if QUIET.get() {
+    release_pump(id, generation);
+    return;
+  }
   playback::report_underruns();
   // A single quantum is about 3 ms of audio. Filling the ring one job at a
   // time, with the REPL asleep between jobs, plays that slice and then
@@ -7381,19 +7553,37 @@ pub fn store_listener(
         position,
         forward,
         up,
-        object,
+        object: Child::Pending(object),
       },
     );
   });
 }
 
-pub fn listener_object(context: u64) -> Option<v8::Global<v8::Object>> {
+pub fn listener_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  context: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
+  LISTENERS
+    .with(|listeners| listeners.borrow().get(&context)?.object.local(scope))
+}
+
+/// Hands the listener and its params to the context wrapper.
+fn adopt_listener(scope: &mut v8::PinScope, context: u64) {
+  let Some(listener) = listener_object(scope, context) else {
+    return;
+  };
+  adopt(scope, context, "yuzuko.audioListener", listener);
+  if let Some((position, forward, up)) = listener_params(context) {
+    for param in position.into_iter().chain(forward).chain(up) {
+      hand_over_param(scope, context, listener, param);
+    }
+  }
+  let weak = v8::Weak::new(scope, listener);
   LISTENERS.with(|listeners| {
-    listeners
-      .borrow()
-      .get(&context)
-      .map(|listener| listener.object.clone())
-  })
+    if let Some(record) = listeners.borrow_mut().get_mut(&context) {
+      record.object = Child::Held(weak);
+    }
+  });
 }
 
 fn listener_params(context: u64) -> Option<([u64; 3], [u64; 3], [u64; 3])> {

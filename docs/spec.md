@@ -6290,6 +6290,8 @@ The summary line is `ok | <passed> passed | <failed> failed | <ignored> ignored`
 
 `Yuzuko.exit` during evaluation or from a test function stops the run with that status, and the summary line is not printed.
 
+A running realtime `AudioContext` keeps rendering while a test function runs and while its promise is pending. It does not keep the test from finishing: the runner stops rendering between tests and continues when the next test starts. An `ended` event or a worklet message that is still to come arrives during a later test.
+
 There is no op or resource sanitizer. Those track a host-call layer this runtime does not have. The runner does fail a test that leaves a timer it started, or that produces an unhandled rejection after the test function settles.
 
 `Yuzuko.build` is described in Process. `os` in the example above is `"darwin"`, `"linux"`, or `"windows"`.

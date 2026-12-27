@@ -5,6 +5,7 @@ use std::sync::Mutex;
 pub type Extension =
   &'static (dyn for<'s, 'i> Fn(&mut v8::PinScope<'s, 'i>) + Sync);
 
+static QUIESCES: Mutex<Vec<Quiesce>> = Mutex::new(Vec::new());
 static EXTENSIONS: Mutex<Vec<Extension>> = Mutex::new(Vec::new());
 static CLEANUPS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
 static RELOADS: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
@@ -15,6 +16,23 @@ pub type ReloadScope =
   &'static (dyn for<'s, 'i> Fn(&mut v8::PinScope<'s, 'i>) + Sync);
 pub type ReloadSettled =
   &'static (dyn for<'s, 'i> Fn(&mut v8::PinScope<'s, 'i>, bool) + Sync);
+
+pub type Quiesce =
+  &'static (dyn for<'s, 'i> Fn(&mut v8::PinScope<'s, 'i>, bool) + Sync);
+
+/// Runs when `yuzuko test` waits for the event loop to empty, with `true`,
+/// and before the next test, with `false`. Work that would otherwise repeat
+/// without end, such as audio playback, stops in between.
+pub fn on_quiesce(hook: Quiesce) {
+  QUIESCES.lock().expect("quiesce hooks").push(hook);
+}
+
+pub fn quiesce(scope: &mut v8::PinScope, quiet: bool) {
+  let hooks = QUIESCES.lock().expect("quiesce hooks").clone();
+  for hook in hooks {
+    hook(scope, quiet);
+  }
+}
 
 pub fn add_extension(extension: Extension) {
   EXTENSIONS.lock().expect("extensions").push(extension);

@@ -644,8 +644,8 @@ impl AudioNode {
   #[getter]
   fn context(&self, scope: &mut v8::PinScope) -> Js {
     engine::node_info(self.id)
-      .and_then(|info| engine::context_object(info.context))
-      .map(|object| object_js(scope, object))
+      .and_then(|info| engine::context_object(scope, info.context))
+      .map(|object| Js::new(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
@@ -1585,8 +1585,8 @@ unsafe impl v8::cppgc::GarbageCollected for BaseAudioContext {
 impl BaseAudioContext {
   #[getter]
   fn destination(&self, scope: &mut v8::PinScope) -> Js {
-    engine::destination_object(self.id)
-      .map(|object| object_js(scope, object))
+    engine::destination_object(scope, self.id)
+      .map(|object| Js::new(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
@@ -1614,15 +1614,15 @@ impl BaseAudioContext {
 
   #[getter]
   fn listener(&self, scope: &mut v8::PinScope) -> Js {
-    engine::listener_object(self.id)
-      .map(|object| object_js(scope, object))
+    engine::listener_object(scope, self.id)
+      .map(|object| Js::new(scope, object))
       .unwrap_or_else(|| Js::null(scope))
   }
 
   #[getter]
   fn audio_worklet(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    if let Some(object) = worklet_object(self.id) {
-      return Ok(object_js(scope, object));
+    if let Some(object) = worklet_object(scope, self.id) {
+      return Ok(Js::new(scope, object));
     }
     engine::ensure_worklet(scope, self.id).map_err(op_fault)?;
     let object = unsafe {
@@ -1634,9 +1634,8 @@ impl BaseAudioContext {
         },
       )
     };
-    let global = v8::Global::new(scope, object);
-    store_worklet(self.id, global.clone());
-    Ok(object_js(scope, global))
+    store_worklet(scope, self.id, object);
+    Ok(Js::new(scope, object))
   }
 
   #[promise]
@@ -2091,6 +2090,7 @@ impl AudioContext {
       }
     }
     let quantum = engine::quantum_for(rate, hint, true).map_err(op_fault)?;
+    engine::sweep_contexts(scope);
     let id = engine::alloc();
     let (destination, destination_object) =
       make_destination(scope, id, 2, true);
@@ -2141,8 +2141,8 @@ impl AudioContext {
 
   #[getter]
   fn playback_stats(&self, scope: &mut v8::PinScope) -> Js {
-    if let Some(object) = engine::playback_stats_object(self.base.id) {
-      return object_js(scope, object);
+    if let Some(object) = engine::playback_stats_object(scope, self.base.id) {
+      return Js::new(scope, object);
     }
     let object = unsafe {
       yuzuko_core::op::wrap_instance(
@@ -2152,9 +2152,8 @@ impl AudioContext {
         },
       )
     };
-    let global = v8::Global::new(scope, object);
-    engine::store_playback_stats(self.base.id, global.clone());
-    object_js(scope, global)
+    engine::store_playback_stats(scope, self.base.id, object);
+    Js::new(scope, object)
   }
 
   #[promise]
@@ -2460,8 +2459,7 @@ pub(crate) fn settle_offline_chunk(
     };
     let event_object = unsafe { yuzuko_core::op::wrap_instance(scope, event) };
     yuzuko_dom::define_is_trusted(scope, event_object);
-    if let Some(target) = engine::context_object(context) {
-      let target = v8::Local::new(scope, target);
+    if let Some(target) = engine::context_object(scope, context) {
       let _ = yuzuko_dom::dispatch(scope, target, event_object);
     }
   }
@@ -2540,6 +2538,7 @@ impl OfflineAudioContext {
       (channels, Some(length), rate, RenderHint::Default)
     };
     let quantum = engine::quantum_for(rate, hint, false).map_err(op_fault)?;
+    engine::sweep_contexts(scope);
     let id = engine::alloc();
     let (destination, destination_object) =
       make_destination(scope, id, channels, false);
@@ -2687,7 +2686,7 @@ struct Job {
 
 thread_local! {
   static JOBS: RefCell<HashMap<u64, Job>> = RefCell::new(HashMap::new());
-  static WORKLETS: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
+  static WORKLETS: RefCell<HashMap<u64, v8::Weak<v8::Object>>> =
     RefCell::new(HashMap::new());
 }
 
@@ -2696,14 +2695,32 @@ pub fn clear() {
   WORKLETS.with(|worklets| worklets.borrow_mut().clear());
 }
 
-fn store_worklet(id: u64, object: v8::Global<v8::Object>) {
+/// The context holds its `AudioWorklet`, which holds the context.
+fn store_worklet(
+  scope: &mut v8::PinScope,
+  id: u64,
+  object: v8::Local<v8::Object>,
+) {
+  engine::keep_context(scope, id, object);
+  if let Some(context) = engine::context_object(scope, id)
+    && let Some(name) = v8::String::new(scope, "yuzuko.audioWorklet")
+  {
+    let key = v8::Private::for_api(scope, Some(name));
+    context.set_private(scope, key, object.into());
+  }
+  let weak = v8::Weak::new(scope, object);
   WORKLETS.with(|worklets| {
-    worklets.borrow_mut().insert(id, object);
+    let mut worklets = worklets.borrow_mut();
+    worklets.retain(|_, object| object.to_local(scope).is_some());
+    worklets.insert(id, weak);
   });
 }
 
-fn worklet_object(id: u64) -> Option<v8::Global<v8::Object>> {
-  WORKLETS.with(|worklets| worklets.borrow().get(&id).cloned())
+fn worklet_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
+  WORKLETS.with(|worklets| worklets.borrow().get(&id)?.to_local(scope))
 }
 
 #[op(inherit = EventTarget)]

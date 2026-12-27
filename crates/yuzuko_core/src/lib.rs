@@ -87,7 +87,8 @@ pub use event_loop::timers::{
   schedule_callback, schedule_host, unref_host_timer,
 };
 pub use extensions::{
-  add_extension, on_realm_drop, on_reload, on_reload_scope, on_reload_settled,
+  add_extension, on_quiesce, on_realm_drop, on_reload, on_reload_scope,
+  on_reload_settled,
 };
 #[cfg(feature = "fs")]
 pub use fs::set_process_bundle_root;

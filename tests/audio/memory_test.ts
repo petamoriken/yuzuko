@@ -56,6 +56,25 @@ function assert(condition: boolean, message: string): void {
   }
 }
 
+Yuzuko.test("a dropped AudioContext with a source keeps playing", async () => {
+  const ended = (() => {
+    const context = new AudioContext({ sinkId: { type: "none" } });
+    const source = context.createConstantSource();
+    source.connect(context.destination);
+    const ended = new Promise<void>((resolve) =>
+      source.onended = () => resolve()
+    );
+    source.start();
+    source.stop(context.currentTime + 0.2);
+    return ended;
+  })();
+  for (let round = 0; round < 3; round++) {
+    await turn();
+    offline();
+  }
+  await ended;
+});
+
 Yuzuko.test("an unused AudioBuffer is freed", async () => {
   const context = offline();
   assert(
@@ -161,4 +180,62 @@ Yuzuko.test("a node keeps returning its params", async () => {
   (gain.gain as AudioParam & { tag?: number }).tag = 7;
   await sweep(context);
   assert((gain.gain as AudioParam & { tag?: number }).tag === 7, "tag");
+});
+
+// Creating a context also releases the ones nothing can reach.
+const unused: Record<string, () => object> = {
+  "an unused OfflineAudioContext": () => offline(),
+  "a context that its own objects refer back to"() {
+    const context = offline() as OfflineAudioContext & { tag?: unknown };
+    const gain = context.createGain();
+    gain.connect(context.destination);
+    Object.assign(context.destination, { context_: context, gain });
+    Object.assign(context.listener, { context_: context });
+    Object.assign(context.listener.positionX, { context_: context });
+    Object.assign(gain.gain, { context_: context });
+    return context;
+  },
+  "a silent AudioContext"() {
+    const context = new AudioContext({ sinkId: { type: "none" } });
+    context.createGain().connect(context.destination);
+    return context;
+  },
+  "a closed AudioContext"() {
+    const context = new AudioContext({ sinkId: { type: "none" } });
+    const source = context.createOscillator();
+    source.connect(context.destination);
+    source.start();
+    context.close();
+    return context;
+  },
+};
+
+for (const [name, create] of Object.entries(unused)) {
+  Yuzuko.test(`${name} is freed`, async () => {
+    const context = offline();
+    const refs = Array.from({ length: 4 }, () => new WeakRef(create()));
+    for (let round = 0; round < 3 && alive(refs) > 1; round++) {
+      await turn();
+      // Releases the nodes of closed contexts, then their wrappers go.
+      offline();
+      await sweep(context);
+    }
+    assert(alive(refs) <= 1, "still alive");
+  });
+}
+
+Yuzuko.test("a context is kept by what still uses it", async () => {
+  const rendering = offline().startRendering();
+  const node = offline().createGain();
+  const param = offline().createGain().gain;
+  const destination = offline().destination;
+  for (let round = 0; round < 3; round++) {
+    await turn();
+    offline();
+    await turn();
+  }
+  assert((await rendering).length === 256, "rendering");
+  assert(node.context.sampleRate === RATE, "node");
+  param.setValueAtTime(0.5, 0);
+  assert(destination.context.destination === destination, "destination");
 });

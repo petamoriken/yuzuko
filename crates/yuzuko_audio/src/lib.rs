@@ -22,6 +22,7 @@ pub fn register() {
     yuzuko_core::on_realm_drop(shutdown);
     yuzuko_core::on_reload_scope(&reload);
     yuzuko_core::on_reload_settled(&retain);
+    yuzuko_core::on_quiesce(&engine::set_quiet);
   });
 }
 
@@ -111,8 +112,7 @@ fn shutdown() {
 fn reload(scope: &mut v8::PinScope) {
   if yuzuko_core::reload_targets_modules() {
     for id in engine::context_ids() {
-      if let Some(object) = engine::context_object(id) {
-        let object = v8::Local::new(scope, object);
+      if let Some(object) = engine::context_object(scope, id) {
         yuzuko_dom::drop_reloaded_listeners(scope, object);
       }
     }

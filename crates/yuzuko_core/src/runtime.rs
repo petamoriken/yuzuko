@@ -1319,7 +1319,7 @@ fn run_test_file(
       let module = v8::Local::new(scope, module);
       let value = instantiate_and_evaluate(scope, module)?;
       settle(scope, value)?;
-      pump(scope)?;
+      drain(scope)?;
       report_unhandled()?;
       let tests = host::with_mut(|state| std::mem::take(&mut state.tests));
       let only_seen = tests.iter().any(|test| test.only);
@@ -1377,6 +1377,7 @@ fn execute_test(
   let _ =
     test_context.create_data_property(scope, step_name.into(), step.into());
   crate::navigator::bind_test_context(scope, test_context);
+  crate::extensions::quiesce(scope, false);
   let result = {
     v8::tc_scope!(let tc, scope);
     match function.call(tc, receiver.into(), &[test_context.into()]) {
@@ -1391,7 +1392,7 @@ fn execute_test(
   let outcome = (|| {
     let result = v8::Local::new(scope, result?);
     settle(scope, result)?;
-    pump(scope)?;
+    drain(scope)?;
     if host::queue().pending_delayed() > delayed_before
       || crate::event_loop::timers::count() > timers_before
     {
@@ -1408,6 +1409,13 @@ fn execute_test(
   })();
   host::with_mut(|state| state.in_test = false);
   outcome
+}
+
+/// Runs what a test left in the event loop. Repeating host work stops until
+/// the next test, so that the loop can empty.
+fn drain(scope: &mut v8::PinScope<'_, '_>) -> Result<(), RuntimeError> {
+  crate::extensions::quiesce(scope, true);
+  pump(scope)
 }
 
 fn settle(
