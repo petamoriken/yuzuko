@@ -171,6 +171,8 @@ pub struct HostState {
   pub url_href: Option<v8::Global<v8::Function>>,
   /// `AbortSignal.prototype.aborted` getter, captured before user code.
   pub abort_aborted: Option<v8::Global<v8::Function>>,
+  /// Adds an abort algorithm to a signal, installed by the DOM.
+  pub abort_algorithm: Option<v8::Global<v8::Function>>,
   /// `AbortSignal.prototype.reason` getter, captured before user code.
   pub abort_reason: Option<v8::Global<v8::Function>>,
   /// Directory of the entry module. `file:` fetch may not leave it.
@@ -241,6 +243,7 @@ impl HostState {
       ordinary_has_instance: None,
       url_href: None,
       abort_aborted: None,
+      abort_algorithm: None,
       abort_reason: None,
       entry_dir: None,
       entry_url: None,

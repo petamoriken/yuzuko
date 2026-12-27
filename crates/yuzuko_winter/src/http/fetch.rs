@@ -31,6 +31,8 @@ struct AbortWatch {
   stream: Cell<u64>,
   reason: RefCell<Option<v8::Global<v8::Value>>>,
   signal: v8::Global<v8::Object>,
+  /// Keeps the signal's weak abort algorithm alive while the watch lasts.
+  algorithm: Option<v8::Global<v8::Function>>,
 }
 
 /// Owns one `ABORT_FLAGS` entry, which keeps the signal alive. It moves with
@@ -1777,14 +1779,17 @@ fn watch_abort(
     });
     return Ok(());
   }
-  let add = object
-    .get(
-      scope,
-      v8::String::new(scope, "addEventListener").unwrap().into(),
-    )
-    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
-  let Some(add) = add else {
-    return Ok(());
+  let add = if branded {
+    None
+  } else {
+    let key = v8::String::new(scope, "addEventListener").unwrap();
+    let add = object
+      .get(scope, key.into())
+      .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
+    if add.is_none() {
+      return Ok(());
+    }
+    add
   };
   let id = NEXT_ABORT.fetch_add(1, Ordering::Relaxed);
   request.abort = Some(AbortGuard(id));
@@ -1796,6 +1801,7 @@ fn watch_abort(
         stream: Cell::new(0),
         reason: RefCell::new(None),
         signal: v8::Global::new(scope, object),
+        algorithm: None,
       },
     );
   });
@@ -1807,8 +1813,18 @@ fn watch_abort(
     &[v8::undefined(scope).into(), id_value],
   )
   .map_err(op_to_reject)?;
-  let name = v8::String::new(scope, "abort").unwrap();
-  let _ = add.call(scope, object.into(), &[name.into(), bound.into()]);
+  if let Some(add) = add {
+    let name = v8::String::new(scope, "abort").unwrap();
+    let _ = add.call(scope, object.into(), &[name.into(), bound.into()]);
+  } else {
+    let algorithm = v8::Global::new(scope, bound);
+    ABORT_FLAGS.with(|slot| {
+      if let Some(watch) = slot.borrow_mut().get_mut(&id) {
+        watch.algorithm = Some(algorithm);
+      }
+    });
+    yuzuko_core::brand::add_abort_algorithm(scope, object, bound);
+  }
   Ok(())
 }
 

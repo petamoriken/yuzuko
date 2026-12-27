@@ -68,6 +68,8 @@ pub struct WebSocketStream {
   write_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   close_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   pending: RefCell<VecDeque<Pending>>,
+  /// Keeps the signal's weak abort algorithm alive with this stream.
+  abort_algorithm: RefCell<Option<v8::TracedReference<v8::Function>>>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for WebSocketStream {
@@ -80,6 +82,7 @@ unsafe impl v8::cppgc::GarbageCollected for WebSocketStream {
     trace_slot(&self.write_controller, visitor);
     trace_slot(&self.write_resolver, visitor);
     trace_slot(&self.close_resolver, visitor);
+    trace_slot(&self.abort_algorithm, visitor);
   }
 
   fn get_name(&self) -> &'static std::ffi::CStr {
@@ -137,6 +140,7 @@ impl WebSocketStream {
       write_resolver: RefCell::new(None),
       close_resolver: RefCell::new(None),
       pending: RefCell::new(VecDeque::new()),
+      abort_algorithm: RefCell::new(None),
     })
   }
 
@@ -386,7 +390,7 @@ fn listen_abort(
   id: u64,
   signal: v8::Local<v8::Object>,
 ) {
-  let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+  let Some(stream) = live_object(scope, id) else {
     return;
   };
   let data = v8::Number::new(scope, id as f64);
@@ -396,14 +400,12 @@ fn listen_abort(
   else {
     return;
   };
-  host.get().base.add_callback(
-    scope,
-    "abort",
-    function.into(),
-    false,
-    true,
-    false,
-  );
+  let Some(stream) = (unsafe { host_ref::<WebSocketStream>(scope, stream) })
+  else {
+    return;
+  };
+  *stream.get().abort_algorithm.borrow_mut() = Some(traced(scope, function));
+  abort::add_algorithm(scope, signal, function.into(), None);
 }
 
 fn on_abort(

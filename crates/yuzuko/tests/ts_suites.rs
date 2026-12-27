@@ -285,6 +285,17 @@ fn streams() {
 
 #[test]
 #[cfg(feature = "fetch")]
+fn abort_memory() {
+  run(Suite {
+    file: "abort/memory_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 7,
+  });
+}
+
+#[test]
+#[cfg(feature = "fetch")]
 fn stream_memory() {
   run(Suite {
     file: "streams/memory_test.ts",

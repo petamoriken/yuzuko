@@ -466,7 +466,7 @@ pub(crate) fn add_listener(
       return Ok(());
     }
   }
-  attach(
+  let added = attach(
     scope,
     target,
     type_name,
@@ -475,12 +475,11 @@ pub(crate) fn add_listener(
     options.once,
     options.passive,
   )?;
-  if let Some(signal) = options.signal {
+  if let Some(id) = added
+    && let Some(signal) = options.signal
+  {
     let signal = v8::Local::new(scope, signal);
-    let remover = remover(scope, target, type_name, callback, options.capture);
-    if let Some(remover) = remover {
-      attach(scope, signal, "abort", remover.into(), false, true, false)?;
-    }
+    abort::add_algorithm(scope, signal, target, Some(id));
   }
   Ok(())
 }
@@ -634,8 +633,9 @@ fn attach(
   capture: bool,
   once: bool,
   passive: bool,
-) -> Result<(), OpError> {
+) -> Result<Option<u64>, OpError> {
   if let Some(host) = unsafe { host_ref::<EventTarget>(scope, target) } {
+    let mut added = None;
     let duplicate = host
       .get()
       .listener_index(scope, type_name, callback, capture)
@@ -644,6 +644,7 @@ fn attach(
       let callback = traced(scope, callback);
       let id = host.get().next_id.get();
       host.get().next_id.set(id + 1);
+      added = Some(id);
       let owner = yuzuko_core::caller_module_url(scope);
       host.get().listeners.borrow_mut().push(Listener {
         id,
@@ -661,13 +662,15 @@ fn attach(
     if type_name == "message" || type_name == "messageerror" {
       crate::message::note_port_listeners(scope, target);
     }
-    return Ok(());
+    return Ok(added);
   }
   if util::is_global(scope, target) {
     if !realm_contains(scope, type_name, callback, capture) {
-      realm_push(scope, type_name, callback, capture, once, passive);
+      return Ok(Some(realm_push(
+        scope, type_name, callback, capture, once, passive,
+      )));
     }
-    return Ok(());
+    return Ok(None);
   }
   Err(OpError::type_("illegal invocation"))
 }
@@ -886,61 +889,39 @@ fn capture_flag(
   false
 }
 
-fn remover<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  target: v8::Local<'_, v8::Object>,
-  type_name: &str,
-  callback: v8::Local<'_, v8::Value>,
-  capture: bool,
-) -> Option<v8::Local<'s, v8::Function>> {
-  let data = v8::Object::new(scope);
-  let _ = data.create_data_property(
-    scope,
-    key(scope, "target").into(),
-    target.into(),
-  );
-  let _ = data.create_data_property(
-    scope,
-    key(scope, "type").into(),
-    key(scope, type_name).into(),
-  );
-  let _ =
-    data.create_data_property(scope, key(scope, "callback").into(), callback);
-  let _ = data.create_data_property(
-    scope,
-    key(scope, "capture").into(),
-    v8::Boolean::new(scope, capture).into(),
-  );
-  v8::Function::builder(signal_abort_remove)
-    .data(data.into())
-    .build(scope)
+/// Whether `target` still has the listener `id`.
+pub(crate) fn has_listener(
+  scope: &mut v8::PinScope,
+  target: v8::Local<v8::Object>,
+  id: u64,
+) -> bool {
+  still_present(scope, target, id)
 }
 
-fn signal_abort_remove(
+/// Removes the listener `id` of `target`, as an abort signal does.
+pub(crate) fn remove_listener_id(
   scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut _ret: v8::ReturnValue,
+  target: v8::Local<v8::Object>,
+  id: u64,
 ) {
-  let Ok(data) = v8::Local::<v8::Object>::try_from(args.data()) else {
-    return;
-  };
-  let Some(target) = data
-    .get(scope, key(scope, "target").into())
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return;
-  };
-  let type_name = data
-    .get(scope, key(scope, "type").into())
-    .map(|value| util::string_or_empty(scope, value))
-    .unwrap_or_default();
-  let Some(callback) = data.get(scope, key(scope, "callback").into()) else {
-    return;
-  };
-  let capture = data
-    .get(scope, key(scope, "capture").into())
-    .is_some_and(|value| value.is_true());
-  let _ = remove_listener(scope, target, &type_name, callback, capture);
+  if let Some(host) = unsafe { host_ref::<EventTarget>(scope, target) } {
+    let removed = {
+      let mut listeners = host.get().listeners.borrow_mut();
+      let index = listeners.iter().position(|listener| listener.id == id);
+      index.map(|index| listeners.remove(index).type_name)
+    };
+    match removed.as_deref() {
+      Some("abort") => abort::sync_observers(scope, target),
+      Some("message" | "messageerror") => {
+        crate::message::note_port_listeners(scope, target);
+      }
+      _ => {}
+    }
+  } else if util::is_global(scope, target) {
+    REALM.with(|listeners| {
+      listeners.borrow_mut().retain(|listener| listener.id != id);
+    });
+  }
 }
 
 struct RealmListener {
@@ -1064,6 +1045,7 @@ pub(crate) fn clear() {
     });
     return;
   }
+  abort::clear();
   REALM.with(|listeners| listeners.borrow_mut().clear());
   REALM_HANDLERS.with(|handlers| handlers.borrow_mut().clear());
   NEXT_REALM_ID.with(|id| id.set(1));
@@ -1161,7 +1143,7 @@ fn realm_push(
   capture: bool,
   once: bool,
   passive: bool,
-) {
+) -> u64 {
   let id = NEXT_REALM_ID.with(|next| {
     let id = next.get();
     next.set(id + 1);
@@ -1179,6 +1161,7 @@ fn realm_push(
       owner,
     });
   });
+  id
 }
 
 fn realm_contains(

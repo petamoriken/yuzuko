@@ -13,6 +13,24 @@ use crate::event::target::{self, EventTarget};
 use crate::event::{Event, define_is_trusted};
 use crate::util::key;
 
+/// The fewest abort algorithms worth pruning.
+const MIN_PRUNE: usize = 8;
+
+thread_local! {
+  /// `WeakRef` and `WeakRef.prototype.deref`, captured before user code.
+  static WEAK_REF: RefCell<Option<[v8::Global<v8::Function>; 2]>> =
+    const { RefCell::new(None) };
+}
+
+/// One of the signal's abort algorithms. It holds its subject weakly, so that
+/// a long-lived signal keeps neither a target nor a host operation alive.
+struct Algorithm {
+  /// A `WeakRef` to the listener's target, or to a function to call.
+  subject: v8::TracedReference<v8::Object>,
+  /// The listener to remove from the target. `None` calls the subject.
+  listener: Option<u64>,
+}
+
 pub struct AbortSignal {
   pub(crate) base: EventTarget,
   aborted: Cell<bool>,
@@ -34,6 +52,10 @@ pub struct AbortSignal {
   /// those listeners exist and the composite can still abort. An aborted
   /// composite is removed, including from sources that did not abort.
   observed: RefCell<Vec<v8::cppgc::Member<HostObject<AbortSignal>>>>,
+  /// Run in order when the signal aborts, before the `abort` event.
+  algorithms: RefCell<Vec<Algorithm>>,
+  /// Entries that are no longer needed are dropped at this length.
+  prune_at: Cell<usize>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for AbortSignal {
@@ -65,6 +87,11 @@ unsafe impl v8::cppgc::GarbageCollected for AbortSignal {
         visitor.trace(dependent);
       }
     }
+    if let Ok(algorithms) = self.algorithms.try_borrow() {
+      for algorithm in algorithms.iter() {
+        visitor.trace(&algorithm.subject);
+      }
+    }
     if let Ok(observed) = self.observed.try_borrow() {
       for dependent in observed.iter() {
         visitor.trace(dependent);
@@ -88,6 +115,8 @@ impl AbortSignal {
       source_signals: RefCell::new(Vec::new()),
       dependent_signals: RefCell::new(Vec::new()),
       observed: RefCell::new(Vec::new()),
+      algorithms: RefCell::new(Vec::new()),
+      prune_at: Cell::new(MIN_PRUNE),
     }
   }
 
@@ -242,7 +271,165 @@ impl AbortController {
   }
 }
 
+/// Adds an abort algorithm to `signal`. With `listener`, it removes that
+/// listener from `subject`. Without it, it calls `subject` with the signal as
+/// the receiver, for as long as something else keeps the function alive.
+pub(crate) fn add_algorithm(
+  scope: &mut v8::PinScope,
+  signal: v8::Local<v8::Object>,
+  subject: v8::Local<v8::Object>,
+  listener: Option<u64>,
+) {
+  if unsafe { host_ref::<AbortSignal>(scope, signal) }.is_none() {
+    return;
+  }
+  prune_algorithms(scope, signal);
+  let Some(constructor) = weak_ref(scope, 0) else {
+    return;
+  };
+  let Some(subject) = constructor.new_instance(scope, &[subject.into()]) else {
+    return;
+  };
+  let subject = traced(scope, subject);
+  if let Some(host) = unsafe { host_ref::<AbortSignal>(scope, signal) } {
+    host
+      .get()
+      .algorithms
+      .borrow_mut()
+      .push(Algorithm { subject, listener });
+  }
+  sync_observers(scope, signal);
+}
+
+fn weak_ref<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  index: usize,
+) -> Option<v8::Local<'s, v8::Function>> {
+  WEAK_REF.with(|slot| {
+    slot
+      .borrow()
+      .as_ref()
+      .map(|functions| v8::Local::new(scope, &functions[index]))
+  })
+}
+
+fn deref<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  weak: v8::Local<v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+  let function = weak_ref(scope, 1)?;
+  let value = function.call(scope, weak.into(), &[])?;
+  v8::Local::<v8::Object>::try_from(value).ok()
+}
+
+/// Drops algorithms whose subject was collected or whose listener is gone.
+/// Running it when the list doubles keeps the list within twice what it needs.
+fn prune_algorithms(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
+  let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+    return;
+  };
+  let signal = host.get();
+  let len = signal.algorithms.borrow().len();
+  if len < signal.prune_at.get() {
+    return;
+  }
+  // The list stays in the signal while V8 is entered, so that it is traced.
+  let mut keep = Vec::with_capacity(len);
+  for index in 0..len {
+    let (subject, listener) = {
+      let algorithms = signal.algorithms.borrow();
+      let algorithm = &algorithms[index];
+      (traced_local(scope, &algorithm.subject), algorithm.listener)
+    };
+    let subject = subject.and_then(|weak| deref(scope, weak));
+    keep.push(match (subject, listener) {
+      (Some(target), Some(id)) => target::has_listener(scope, target, id),
+      (Some(_), None) => true,
+      (None, _) => false,
+    });
+  }
+  let mut keep = keep.into_iter();
+  let mut algorithms = signal.algorithms.borrow_mut();
+  algorithms.retain(|_| keep.next().unwrap_or(true));
+  signal.prune_at.set((algorithms.len() * 2).max(MIN_PRUNE));
+}
+
+fn run_algorithms(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
+  let algorithms = {
+    let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+      return;
+    };
+    let list = &host.get().algorithms;
+    let locals = list
+      .borrow()
+      .iter()
+      .filter_map(|algorithm| {
+        Some((traced_local(scope, &algorithm.subject)?, algorithm.listener))
+      })
+      .collect::<Vec<_>>();
+    // Each local keeps its `WeakRef` alive from here.
+    list.borrow_mut().clear();
+    locals
+  };
+  for (weak, listener) in algorithms {
+    let Some(subject) = deref(scope, weak) else {
+      continue;
+    };
+    match listener {
+      Some(id) => target::remove_listener_id(scope, subject, id),
+      None => {
+        if let Ok(function) = v8::Local::<v8::Function>::try_from(subject) {
+          v8::tc_scope!(let tc, scope);
+          let _ = function.call(tc, signal.into(), &[]);
+        }
+      }
+    }
+  }
+}
+
+/// The host hook behind [`yuzuko_core::brand::add_abort_algorithm`].
+fn add_host_algorithm(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut _ret: v8::ReturnValue,
+) {
+  if let Ok(signal) = v8::Local::<v8::Object>::try_from(args.get(0))
+    && let Ok(function) = v8::Local::<v8::Object>::try_from(args.get(1))
+  {
+    add_algorithm(scope, signal, function, None);
+  }
+}
+
+fn capture_weak_ref(scope: &mut v8::PinScope) {
+  let global = scope.get_current_context().global(scope);
+  let constructor = global
+    .get(scope, key(scope, "WeakRef").into())
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
+  let deref = constructor
+    .and_then(|constructor| {
+      constructor.get(scope, key(scope, "prototype").into())
+    })
+    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    .and_then(|prototype| prototype.get(scope, key(scope, "deref").into()))
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok());
+  if let (Some(constructor), Some(deref)) = (constructor, deref) {
+    let functions = [
+      v8::Global::new(scope, constructor),
+      v8::Global::new(scope, deref),
+    ];
+    WEAK_REF.with(|slot| *slot.borrow_mut() = Some(functions));
+  }
+}
+
+pub(crate) fn clear() {
+  WEAK_REF.with(|slot| *slot.borrow_mut() = None);
+}
+
 pub(crate) fn install(scope: &mut v8::PinScope) {
+  capture_weak_ref(scope);
+  if let Some(function) = v8::Function::new(scope, add_host_algorithm) {
+    yuzuko_core::brand::set_abort_algorithm_hook(scope, function);
+  }
   AbortSignal::install(scope);
   yuzuko_core::brand::register::<AbortSignal>("AbortSignal");
   AbortController::install(scope);
@@ -290,9 +477,11 @@ pub(crate) fn abort_signal(
     unlink(scope, dependent);
   }
   unlink(scope, signal);
+  run_algorithms(scope, signal);
   dispatch_abort(scope, signal);
   for dependent in &dependents {
     let dependent = v8::Local::new(scope, dependent);
+    run_algorithms(scope, dependent);
     dispatch_abort(scope, dependent);
   }
 }
@@ -308,7 +497,8 @@ pub(crate) fn sync_observers(
     return;
   }
   let (wanted, dependent, sources) = {
-    let wanted = host.get().base.listens_for("abort");
+    let wanted = host.get().base.listens_for("abort")
+      || !host.get().algorithms.borrow().is_empty();
     let Some(dependent) = (unsafe { host_gc::<AbortSignal>(scope, signal) })
     else {
       return;

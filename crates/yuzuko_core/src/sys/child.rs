@@ -89,7 +89,7 @@ thread_local! {
   static PENDING: RefCell<HashMap<u64, Pending>> =
     RefCell::new(HashMap::new());
   static OPEN: RefCell<HashMap<u64, Weak<Shared>>> = RefCell::new(HashMap::new());
-  static ABORTS: RefCell<HashMap<u64, Weak<Shared>>> =
+  static ABORTS: RefCell<HashMap<u64, (Weak<Shared>, v8::Global<v8::Function>)>> =
     RefCell::new(HashMap::new());
 }
 
@@ -545,15 +545,15 @@ fn spawn_op<'s>(
     return Err(OpError::type_(SPAWN_FAIL));
   }
   if let Some(signal) = request.signal.as_ref() {
-    ABORTS.with(|table| {
-      table.borrow_mut().insert(id, Arc::downgrade(&shared));
-    });
-    if let Err(error) = listen_abort(scope, signal, id) {
-      ABORTS.with(|table| {
-        table.borrow_mut().remove(&id);
-      });
-      signal_live(&shared);
-      return Err(error);
+    match listen_abort(scope, signal, id) {
+      Ok(algorithm) => ABORTS.with(|table| {
+        let watch = (Arc::downgrade(&shared), algorithm);
+        table.borrow_mut().insert(id, watch);
+      }),
+      Err(error) => {
+        signal_live(&shared);
+        return Err(error);
+      }
     }
   }
   // Safety: `Child::install` cached this realm's `Child` template.
@@ -1418,11 +1418,13 @@ fn kill_child(
   Ok(())
 }
 
+/// Returns the algorithm. The signal holds it weakly, so it runs only while
+/// the caller keeps it.
 fn listen_abort(
   scope: &mut v8::PinScope,
   signal: &v8::Global<v8::Object>,
   id: u64,
-) -> Result<(), OpError> {
+) -> Result<v8::Global<v8::Function>, OpError> {
   let Ok(bits) = usize::try_from(id) else {
     return Err(OpError::type_(SIGNAL_ABORT));
   };
@@ -1435,47 +1437,10 @@ fn listen_abort(
   else {
     return Err(OpError::type_(SIGNAL_ABORT));
   };
-  let Some(key) = v8::String::new(scope, "addEventListener") else {
+  if !crate::brand::add_abort_algorithm(scope, object, function) {
     return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  let Some(method) = object.get(scope, key.into()) else {
-    return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  let Ok(method) = v8::Local::<v8::Function>::try_from(method) else {
-    return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  let Some(event) = v8::String::new(scope, "abort") else {
-    return Err(OpError::type_(SIGNAL_ABORT));
-  };
-  enum Outcome {
-    Called,
-    Throw(v8::Global<v8::Value>),
-    Missing,
   }
-  let outcome = {
-    v8::tc_scope!(let tc, scope);
-    let object = v8::Local::new(tc, object);
-    let method = v8::Local::new(tc, method);
-    let function = v8::Local::new(tc, function);
-    let event = v8::Local::new(tc, event);
-    match method.call(tc, object.into(), &[event.into(), function.into()]) {
-      Some(_) => Outcome::Called,
-      None => {
-        if let Some(exception) = tc.exception() {
-          Outcome::Throw(v8::Global::new(tc, exception))
-        } else {
-          Outcome::Missing
-        }
-      }
-    }
-  };
-  match outcome {
-    Outcome::Called => Ok(()),
-    Outcome::Throw(exception) => {
-      Err(OpError::thrown(scope, v8::Local::new(scope, exception)))
-    }
-    Outcome::Missing => Err(OpError::type_(SIGNAL_ABORT)),
-  }
+  Ok(v8::Global::new(scope, function))
 }
 
 fn abort_child(
@@ -1488,8 +1453,12 @@ fn abort_child(
     return;
   };
   let id = external.value() as usize as u64;
-  let shared =
-    ABORTS.with(|table| table.borrow().get(&id).and_then(Weak::upgrade));
+  let shared = ABORTS.with(|table| {
+    table
+      .borrow()
+      .get(&id)
+      .and_then(|(shared, _)| shared.upgrade())
+  });
   if let Some(shared) = shared {
     signal_live(&shared);
   }

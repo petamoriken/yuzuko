@@ -174,6 +174,33 @@ pub fn signal_aborted(
   result.is_boolean() && result.is_true()
 }
 
+pub fn set_abort_algorithm_hook(
+  scope: &mut v8::PinScope,
+  function: v8::Local<v8::Function>,
+) {
+  let function = v8::Global::new(scope, function);
+  crate::host::with_mut(|state| state.abort_algorithm = Some(function));
+}
+
+/// Calls `algorithm` when `signal` aborts, with the signal as the receiver.
+/// The signal holds it weakly: it runs only while the caller keeps it alive,
+/// and there is nothing to remove afterwards.
+pub fn add_abort_algorithm(
+  scope: &mut v8::PinScope,
+  signal: v8::Local<v8::Object>,
+  algorithm: v8::Local<v8::Function>,
+) -> bool {
+  let Some(hook) = crate::host::with(|state| state.abort_algorithm.clone())
+  else {
+    return false;
+  };
+  let hook = v8::Local::new(scope, hook);
+  let receiver = v8::undefined(scope).into();
+  hook
+    .call(scope, receiver, &[signal.into(), algorithm.into()])
+    .is_some()
+}
+
 /// The captured `AbortSignal.prototype.reason` getter.
 pub fn signal_reason<'s>(
   scope: &mut v8::PinScope<'s, '_>,
