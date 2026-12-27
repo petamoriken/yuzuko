@@ -81,7 +81,7 @@ fn canvas_metrics() {
 #[test]
 #[cfg(all(feature = "child", feature = "fs"))]
 fn child() {
-  simple("child/child_test.ts", 12);
+  simple("child/child_test.ts", 13);
 }
 
 #[test]

@@ -5386,7 +5386,9 @@ The returned `Child` has `pid`, the process id as a number, including after the 
 
 `stdin` is a `WritableStream` when standard input is `"piped"`, and `null` otherwise. `stdout` and `stderr` are each a `ReadableStream` when that stream is `"piped"`, and `null` otherwise. Each read of one of those getters returns the same stream.
 
-A pull reads at most 16384 bytes. Piped streams have no byte cap. A chunk that is not a buffer source errors the writable stream with `TypeError` `The data must be a BufferSource.` A write that returns no bytes errors it with `TypeError` `The write wrote no bytes.` Closing the writable stream closes standard input.
+A pull reads at most 16384 bytes. Piped streams have no byte cap. A chunk that is not a buffer source errors the writable stream with `TypeError` `The data must be a BufferSource.` A write that returns no bytes errors it with `TypeError` `The write wrote no bytes.` Closing or aborting the writable stream closes standard input.
+
+Canceling `stdout` or `stderr` closes the host end of that pipe, so a later write by the child fails. A read already waiting keeps the pipe open until it returns.
 
 The getters throw `TypeError` with `illegal invocation` when the receiver is not a `Child`. The receiver is recognized by its host brand. `Symbol.hasInstance` and the instance's prototype are not consulted. A host `Child` is still accepted when `Symbol.hasInstance` returns false and when its prototype is null. `Object.create(Child.prototype)` throws.
 

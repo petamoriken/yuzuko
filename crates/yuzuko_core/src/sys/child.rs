@@ -1036,7 +1036,7 @@ fn mark_eof<T>(slot: &Mutex<IoSlot<T>>) {
 fn restore_reader<T>(slot: &Mutex<IoSlot<T>>, pipe: T) {
   let mut slot = lock(slot);
   slot.busy = false;
-  slot.pipe = Some(pipe);
+  slot.pipe = (!slot.closed).then_some(pipe);
 }
 
 fn read_some(pipe: &mut impl Read, len: usize) -> Result<Option<Vec<u8>>, ()> {
@@ -1956,9 +1956,10 @@ fn install_streams(scope: &mut v8::PinScope) {
   let function =
     v8::Local::<v8::Function>::try_from(value).expect("child streams");
   let require = stream_callback(scope, require_child);
+  let close = stream_callback(scope, close_read);
   let receiver = v8::undefined(scope);
   if function
-    .call(scope, receiver.into(), &[require.into()])
+    .call(scope, receiver.into(), &[require.into(), close.into()])
     .is_none()
   {
     panic!("child streams");
@@ -1974,6 +1975,37 @@ fn stream_callback<'s>(
     .constructor_behavior(v8::ConstructorBehavior::Throw)
     .build(scope)
     .expect("child streams")
+}
+
+/// Closes the host end of a canceled `stdout` or `stderr`. The receiver is the
+/// `Child` that the stream's getter checked.
+fn close_read(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
+    return;
+  };
+  // The value is the child that the stream was made for.
+  let Some(child) = (unsafe { crate::op::host_ref::<Child>(scope, object) })
+  else {
+    return;
+  };
+  let shared = &child.get().shared;
+  if args.get(1).is_true() {
+    close_slot(&shared.stderr);
+  } else {
+    close_slot(&shared.stdout);
+  }
+}
+
+/// A read in flight holds the pipe, and drops it when it returns.
+fn close_slot<T>(slot: &Mutex<IoSlot<T>>) {
+  let mut slot = lock(slot);
+  slot.closed = true;
+  slot.eof = true;
+  slot.pipe = None;
 }
 
 /// The private stamped when `Child` is wrapped. A null prototype still matches.
@@ -2001,7 +2033,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// `requireChild` checks the host private. A `DataView` is a view whose typed
 /// array name is absent. A buffer is recognized by its captured `byteLength`
 /// getter. A pull reads at most 16384 bytes.
-const STREAMS: &str = r#"(function (requireChild) {
+const STREAMS: &str = r#"(function (requireChild, closeRead) {
   "use strict";
   const reflectApply = Reflect.apply;
   const objectCreate = Object.create;
@@ -2094,22 +2126,22 @@ const STREAMS: &str = r#"(function (requireChild) {
     return new Uint8ArrayCtor(buffer, offset + start, to - start);
   }
 
-  function readableSource(pull) {
+  function readableSource(pull, cancel) {
     const source = objectCreate(null);
     source.pull = pull;
+    source.cancel = cancel;
     return source;
   }
 
-  function writableSource(write, close) {
+  function writableSource(write, close, abort) {
     const source = objectCreate(null);
     source.write = write;
-    if (close !== undefined) {
-      source.close = close;
-    }
+    source.close = close;
+    source.abort = abort;
     return source;
   }
 
-  function installReadable(name, modeGet, read, streams) {
+  function installReadable(name, modeGet, read, streams, isStderr) {
     Object.defineProperty(proto, name, {
       enumerable: true,
       configurable: true,
@@ -2133,6 +2165,8 @@ const STREAMS: &str = r#"(function (requireChild) {
             return;
           }
           reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
+        }, function cancel() {
+          reflectApply(closeRead, undefined, [self, isStderr]);
         }));
         reflectApply(weakSet, streams, [self, stream]);
         return stream;
@@ -2140,8 +2174,8 @@ const STREAMS: &str = r#"(function (requireChild) {
     });
   }
 
-  installReadable("stdout", stdoutModeGet, readStdout, stdoutStreams);
-  installReadable("stderr", stderrModeGet, readStderr, stderrStreams);
+  installReadable("stdout", stdoutModeGet, readStdout, stdoutStreams, false);
+  installReadable("stderr", stderrModeGet, readStderr, stderrStreams, true);
 
   Object.defineProperty(proto, "stdin", {
     enumerable: true,
@@ -2169,6 +2203,11 @@ const STREAMS: &str = r#"(function (requireChild) {
         }
       }, function close() {
         reflectApply(closeStdin, self, []);
+      }, function abort() {
+        // `closeStdin` may have closed it already.
+        try {
+          reflectApply(closeStdin, self, []);
+        } catch {}
       }));
       reflectApply(weakSet, stdinStreams, [self, stream]);
       return stream;

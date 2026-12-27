@@ -1386,3 +1386,21 @@ Yuzuko.test("reads honor offsets, detachment, and the end of the pipe", async ()
     sharedChild.kill();
   }
 });
+
+Yuzuko.test({
+  name: "aborting and canceling child streams close the pipes",
+  ignore: Yuzuko.build.os === "windows",
+  async fn() {
+    const reader = Yuzuko.spawn("cat", { stdin: "piped", stdout: "null" });
+    await reader.stdin!.abort();
+    assert((await reader.status()).code === 0, "abort did not close stdin");
+
+    // `yes` writes until the pipe is closed under it.
+    const writer = Yuzuko.spawn("yes", { stdout: "piped" });
+    for await (const _ of writer.stdout!) {
+      break;
+    }
+    const status = await writer.status();
+    assert(status.code !== 0, "cancel did not close stdout");
+  },
+});
