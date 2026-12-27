@@ -296,3 +296,94 @@ Yuzuko.test("a released reader and a long-lived stream stay usable", async () =>
     throw new Error("value");
   }
 });
+
+// Never closed, so only the controller would still refer to the stream.
+const abandoned: Record<string, () => object> = {
+  "an abandoned stream with start"() {
+    const chunk = {};
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(chunk);
+      },
+    });
+    return chunk;
+  },
+  "an abandoned stream with pull"() {
+    const marker = {};
+    new ReadableStream({ pull: () => void marker });
+    return marker;
+  },
+  "an abandoned byte stream"() {
+    const marker = {};
+    new ReadableStream({ type: "bytes", pull: () => void marker });
+    return marker;
+  },
+  "an abandoned writable stream"() {
+    const marker = {};
+    new WritableStream({ write: () => void marker });
+    return marker;
+  },
+  "an abandoned transform stream"() {
+    const marker = {};
+    new TransformStream({ transform: () => void marker });
+    return marker;
+  },
+};
+
+for (const [name, create] of Object.entries(abandoned)) {
+  Yuzuko.test(`${name} is freed`, async () => {
+    if (!await freed(create)) {
+      throw new Error("still alive");
+    }
+  });
+}
+
+Yuzuko.test("a held controller keeps its stream's source", async () => {
+  type Tagged = ReadableStreamDefaultController<number> & { tag?: number };
+  let pulled: number | undefined;
+  const controller = await (async () => {
+    let held!: Tagged;
+    new ReadableStream<number>(
+      {
+        start(controller) {
+          held = controller;
+          held.tag = 7;
+        },
+        pull(controller) {
+          pulled = (controller as Tagged).tag;
+        },
+      },
+      { highWaterMark: 2 },
+    );
+    return held;
+  })();
+  await sweep();
+  controller.enqueue(1);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  if (pulled !== 7 || controller.desiredSize !== 1) {
+    throw new Error(`${pulled} ${controller.desiredSize}`);
+  }
+});
+
+Yuzuko.test("a held stream keeps its controller", async () => {
+  type Tagged = ReadableStreamDefaultController<number> & { tag?: number };
+  const seen: (number | undefined)[] = [];
+  const stream = new ReadableStream<number>(
+    {
+      start(controller) {
+        (controller as Tagged).tag = 7;
+      },
+      pull(controller) {
+        seen.push((controller as Tagged).tag);
+        controller.enqueue(1);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  await sweep();
+  await sweep();
+  await stream.getReader().read();
+  if (seen.join() !== "7") {
+    throw new Error(`${seen}`);
+  }
+});

@@ -86,13 +86,68 @@ pub(super) fn schedule(scope: &mut v8::PinScope) {
   scope.enqueue_microtask(function);
 }
 
+/// The one controller of a stream, which holds a [`Pin`] on it.
+///
+/// While something else holds the stream, the handle is strong, so that the
+/// source sees the same object each time. Once only the controller holds it,
+/// the handle is weak: script can still keep the controller, and with it the
+/// stream.
+pub(super) struct CachedController {
+  handle: Handle,
+  /// The writable side, which a transform controller pins too.
+  also: Option<u64>,
+}
+
+enum Handle {
+  Strong(v8::Global<v8::Value>),
+  Weak(v8::Weak<v8::Value>),
+}
+
+impl CachedController {
+  pub(super) fn new(
+    scope: &mut v8::PinScope,
+    controller: v8::Local<v8::Value>,
+    also: Option<u64>,
+  ) -> Self {
+    Self {
+      handle: Handle::Strong(v8::Global::new(scope, controller)),
+      also,
+    }
+  }
+
+  /// The controller, unless it was collected.
+  pub(super) fn local<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::Value>> {
+    match &self.handle {
+      Handle::Strong(controller) => Some(v8::Local::new(scope, controller)),
+      Handle::Weak(controller) => controller.to_local(scope),
+    }
+  }
+
+  fn set_strong(&mut self, scope: &mut v8::PinScope, strong: bool) {
+    if strong == matches!(self.handle, Handle::Strong(_)) {
+      return;
+    }
+    let Some(controller) = self.local(scope) else {
+      return;
+    };
+    self.handle = if strong {
+      Handle::Strong(v8::Global::new(scope, controller))
+    } else {
+      Handle::Weak(v8::Weak::new(scope, controller))
+    };
+  }
+}
+
 fn run(
-  _scope: &mut v8::PinScope,
+  scope: &mut v8::PinScope,
   _args: v8::FunctionCallbackArguments,
   _ret: v8::ReturnValue,
 ) {
   SCHEDULED.set(false);
-  sweep();
+  sweep(scope);
 }
 
 #[derive(Default)]
@@ -107,8 +162,8 @@ impl Graph {
     self.links.entry(b).or_default().push(a);
   }
 
-  fn reachable(mut self) -> IdSet {
-    let mut seen = IdSet::default();
+  /// Adds to `seen` what the roots lead to.
+  fn reach(&mut self, seen: &mut IdSet) {
     while let Some(id) = self.roots.pop() {
       if seen.insert(id)
         && let Some(next) = self.links.remove(&id)
@@ -116,7 +171,6 @@ impl Graph {
         self.roots.extend(next);
       }
     }
-    seen
   }
 }
 
@@ -136,13 +190,29 @@ pub(super) fn take_unreached<V>(
   })
 }
 
-fn graph() -> Graph {
+/// The links between ids, and the roots other than live controllers. The ids
+/// those pin are returned apart.
+fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
   let mut graph = Graph::default();
+  let mut controlled = IdMap::<u32>::default();
+  CONTROLLERS.with(|slot| {
+    for (id, controller) in slot.borrow().iter() {
+      if controller.local(scope).is_none() {
+        continue;
+      }
+      for pinned in [Some(*id), controller.also].into_iter().flatten() {
+        *controlled.entry(pinned).or_insert(0) += 1;
+      }
+    }
+  });
   PINS.with(|pins| {
     let pins = pins.borrow();
-    graph
-      .roots
-      .extend(pins.iter().filter(|(_, n)| **n > 0).map(|(id, _)| *id));
+    graph.roots.extend(
+      pins
+        .iter()
+        .filter(|(id, n)| **n > controlled.get(*id).copied().unwrap_or(0))
+        .map(|(id, _)| *id),
+    );
     // A stream that was never pinned has no owner that could release it.
     READS.with(|slot| {
       for (id, state) in slot.borrow().iter() {
@@ -250,12 +320,23 @@ fn graph() -> Graph {
     }
   });
   byte_stream::link_tees(&mut graph);
-  graph
+  (graph, controlled.into_keys().collect())
 }
 
-fn sweep() {
+fn sweep(scope: &mut v8::PinScope) {
   RELEASED.set(0);
-  let reached = graph().reachable();
+  let (mut graph, controlled) = graph(scope);
+  let mut reached = IdSet::default();
+  graph.reach(&mut reached);
+  CONTROLLERS.with(|slot| {
+    for (id, controller) in slot.borrow_mut().iter_mut() {
+      let held = reached.contains(id);
+      controller.set_strong(scope, held);
+    }
+  });
+  // A live controller still keeps the state it can act on.
+  graph.roots.extend(controlled);
+  graph.reach(&mut reached);
   drop(take_unreached(&READS, &reached));
   drop(take_unreached(&READERS, &reached));
   drop(take_unreached(&WRITES, &reached));

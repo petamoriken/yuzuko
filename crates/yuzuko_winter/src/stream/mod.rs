@@ -459,7 +459,7 @@ thread_local! {
   static SETTLERS: RefCell<Option<[v8::Global<v8::Function>; 2]>> =
     const { RefCell::new(None) };
   /// Stream id to the controller its underlying callbacks receive.
-  static CONTROLLERS: RefCell<IdMap< v8::Global<v8::Value>>> =
+  static CONTROLLERS: RefCell<IdMap<gc::CachedController>> =
     RefCell::new(IdMap::default());
 }
 
@@ -4178,21 +4178,22 @@ fn js_sink<'s>(
 fn cached_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   id: u64,
+  also: Option<u64>,
   create: impl FnOnce(&mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value>,
 ) -> v8::Local<'s, v8::Value> {
   let cached = CONTROLLERS.with(|slot| {
     slot
       .borrow()
       .get(&id)
-      .map(|controller| v8::Local::new(scope, controller))
+      .and_then(|controller| controller.local(scope))
   });
   if let Some(controller) = cached {
     return controller;
   }
   let controller = create(scope);
   let controller = yuzuko_core::op::root(scope, controller);
-  let global = v8::Global::new(scope, controller);
-  CONTROLLERS.with(|slot| slot.borrow_mut().insert(id, global));
+  let entry = gc::CachedController::new(scope, controller, also);
+  CONTROLLERS.with(|slot| slot.borrow_mut().insert(id, entry));
   controller
 }
 
@@ -4200,7 +4201,7 @@ fn readable_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   stream: u64,
 ) -> v8::Local<'s, v8::Value> {
-  cached_controller(scope, stream, |scope| {
+  cached_controller(scope, stream, None, |scope| {
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
@@ -4217,7 +4218,7 @@ fn writable_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   stream: u64,
 ) -> v8::Local<'s, v8::Value> {
-  cached_controller(scope, stream, |scope| {
+  cached_controller(scope, stream, None, |scope| {
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
@@ -4248,7 +4249,7 @@ fn transform_controller<'s>(
   readable: u64,
   writable: u64,
 ) -> v8::Local<'s, v8::Value> {
-  cached_controller(scope, readable, |scope| {
+  cached_controller(scope, readable, Some(writable), |scope| {
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,

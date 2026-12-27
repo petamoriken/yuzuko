@@ -2612,7 +2612,7 @@ fn byte_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   stream: u64,
 ) -> v8::Local<'s, v8::Value> {
-  super::cached_controller(scope, stream, |scope| {
+  super::cached_controller(scope, stream, None, |scope| {
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
