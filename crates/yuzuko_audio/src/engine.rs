@@ -601,7 +601,8 @@ struct WorkletRecord {
   context: v8::Global<v8::Context>,
   processors: HashMap<String, ProcessorRecord>,
   pending_port: Option<v8::Global<v8::Object>>,
-  port: v8::Global<v8::Object>,
+  /// The main thread's end, which the context wrapper holds.
+  port: Child,
   /// URLs `addModule` has already evaluated. A second load resolves without
   /// running the module again.
   loaded: HashSet<String>,
@@ -5256,7 +5257,12 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
   let context = v8::Context::new(scope, Default::default());
   context.set_security_token(token);
   let (main_port, worker_port) = yuzuko_dom::entangled_ports(scope);
-  let main_port = v8::Global::new(scope, main_port);
+  let main_port = if context_object(scope, id).is_some() {
+    adopt(scope, id, "yuzuko.audioWorkletPort", main_port);
+    Child::Held(v8::Weak::new(scope, main_port))
+  } else {
+    Child::Pending(v8::Global::new(scope, main_port))
+  };
   {
     let scope = &mut v8::ContextScope::new(scope, context);
     yuzuko_core::mark_worklet_realm(scope);
@@ -6892,11 +6898,18 @@ fn set_number(scope: &mut v8::PinScope, name: &str, value: f64) {
   let _ = global.create_data_property(scope, key.into(), number.into());
 }
 
-pub fn worklet_port(id: u64) -> Option<v8::Global<v8::Object>> {
+pub fn worklet_port<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
   CONTEXTS.with(|contexts| {
-    contexts.borrow().get(&id).and_then(|context| {
-      context.worklet.as_ref().map(|worklet| worklet.port.clone())
-    })
+    contexts
+      .borrow()
+      .get(&id)?
+      .worklet
+      .as_ref()?
+      .port
+      .local(scope)
   })
 }
 

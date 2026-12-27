@@ -1806,8 +1806,13 @@ impl MediaStreamAudioDestinationNode {
   }
 
   #[getter]
-  fn stream(&self, scope: &mut v8::PinScope) -> Js {
+  fn stream(
+    &self,
+    #[this] this: v8::Local<v8::Object>,
+    scope: &mut v8::PinScope,
+  ) -> Js {
     let object = stream::publish_stream(scope, &self.stream);
+    stream::hold(scope, this, "stream", Some(object));
     Js::new(scope, object)
   }
 }
@@ -1867,8 +1872,13 @@ impl MediaStreamAudioSourceNode {
   }
 
   #[getter]
-  fn media_stream(&self, scope: &mut v8::PinScope) -> Js {
+  fn media_stream(
+    &self,
+    #[this] this: v8::Local<v8::Object>,
+    scope: &mut v8::PinScope,
+  ) -> Js {
     let object = stream::publish_stream(scope, &self.stream);
+    stream::hold(scope, this, "stream", Some(object));
     Js::new(scope, object)
   }
 }

@@ -18,8 +18,10 @@ const PIPE_CAP: usize = 48_000;
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
+  /// The published object of each stream and track. A stream's object holds
+  /// its tracks', and an audio node holds its stream's.
   static OBJECTS: std::cell::RefCell<
-    std::collections::HashMap<String, v8::Global<v8::Object>>,
+    std::collections::HashMap<String, v8::Weak<v8::Object>>,
   > = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -268,23 +270,64 @@ impl StreamInner {
   }
 }
 
-fn lookup(id: &str) -> Option<v8::Global<v8::Object>> {
-  OBJECTS.with(|objects| objects.borrow().get(id).cloned())
+fn lookup<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+  OBJECTS.with(|objects| objects.borrow().get(id)?.to_local(scope))
 }
 
 fn remember(id: &str, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-  let global = v8::Global::new(scope, object);
+  let weak = v8::Weak::new(scope, object);
   OBJECTS.with(|objects| {
-    objects.borrow_mut().insert(id.to_string(), global);
+    let mut objects = objects.borrow_mut();
+    // Pruning whenever the map is about to grow keeps it amortized.
+    if objects.len() == objects.capacity() {
+      objects.retain(|_, object| !object.is_empty());
+    }
+    objects.insert(id.to_string(), weak);
   });
+}
+
+/// Makes `holder` keep `held` alive, or releases it.
+pub(crate) fn hold(
+  scope: &mut v8::PinScope,
+  holder: v8::Local<v8::Object>,
+  id: &str,
+  held: Option<v8::Local<v8::Object>>,
+) {
+  let Some(name) = v8::String::new(scope, &format!("yuzuko.media.{id}")) else {
+    return;
+  };
+  let key = v8::Private::for_api(scope, Some(name));
+  match held {
+    Some(held) => {
+      holder.set_private(scope, key, held.into());
+    }
+    None => {
+      holder.delete_private(scope, key);
+    }
+  }
+}
+
+/// Publishes the tracks of `inner` and keeps them for `object`.
+fn hold_tracks(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  inner: &StreamInner,
+) {
+  for track in inner.list() {
+    let held = publish_track(scope, &track);
+    hold(scope, object, &track.id, Some(held));
+  }
 }
 
 fn publish_track<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   track: &Arc<Track>,
 ) -> v8::Local<'s, v8::Object> {
-  if let Some(found) = lookup(&track.id) {
-    return v8::Local::new(scope, found);
+  if let Some(found) = lookup(scope, &track.id) {
+    return found;
   }
   let object = unsafe {
     yuzuko_core::op::wrap_instance(
@@ -303,11 +346,8 @@ pub(crate) fn publish_stream<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   inner: &Arc<StreamInner>,
 ) -> v8::Local<'s, v8::Object> {
-  if let Some(found) = lookup(&inner.id) {
-    return v8::Local::new(scope, found);
-  }
-  for track in inner.list() {
-    let _ = publish_track(scope, &track);
+  if let Some(found) = lookup(scope, &inner.id) {
+    return found;
   }
   let object = unsafe {
     yuzuko_core::op::wrap_instance(
@@ -318,6 +358,7 @@ pub(crate) fn publish_stream<'s>(
       },
     )
   };
+  hold_tracks(scope, object, inner);
   remember(&inner.id, scope, object);
   object
 }
@@ -503,9 +544,7 @@ impl MediaStream {
 
   #[construct_hook]
   fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    for track in self.inner.list() {
-      let _ = publish_track(scope, &track);
-    }
+    hold_tracks(scope, object, &self.inner);
     remember(&self.inner.id, scope, object);
   }
 
@@ -521,10 +560,14 @@ impl MediaStream {
 
   fn add_track(
     &self,
+    #[this] this: v8::Local<v8::Object>,
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    self.inner.add(track_arc(scope, args.get(0))?);
+    let track = track_arc(scope, args.get(0))?;
+    let object = v8::Local::<v8::Object>::try_from(args.get(0)).ok();
+    hold(scope, this, &track.id, object);
+    self.inner.add(track);
     Ok(())
   }
 
@@ -558,10 +601,13 @@ impl MediaStream {
 
   fn remove_track(
     &self,
+    #[this] this: v8::Local<v8::Object>,
     scope: &mut v8::PinScope,
     args: &v8::FunctionCallbackArguments,
   ) -> Result<(), OpError> {
-    self.inner.remove(&track_arc(scope, args.get(0))?);
+    let track = track_arc(scope, args.get(0))?;
+    self.inner.remove(&track);
+    hold(scope, this, &track.id, None);
     Ok(())
   }
 }

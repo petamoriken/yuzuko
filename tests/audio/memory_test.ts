@@ -239,3 +239,31 @@ Yuzuko.test("a context is kept by what still uses it", async () => {
   param.setValueAtTime(0.5, 0);
   assert(destination.context.destination === destination, "destination");
 });
+
+Yuzuko.test("streams, tracks, and the worklet port keep identity", async () => {
+  const context = new OfflineAudioContext(1, 128, 8000);
+  const destination = context.createOscillator().context;
+  // deno-lint-ignore no-explicit-any
+  const mark = (object: any) => object.__seen = true;
+  const made = new MediaStream();
+  const realtime = new AudioContext({ sinkId: { type: "none" } });
+  const out = realtime.createMediaStreamDestination();
+  made.addTrack(out.stream.getTracks()[0]!);
+  mark(out.stream);
+  mark(made.getTracks()[0]);
+  mark((destination as OfflineAudioContext).audioWorklet.port);
+  for (let i = 0; i < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+  }
+  const kept = [
+    out.stream,
+    out.stream.getTracks()[0],
+    made.getTracks()[0],
+    context.audioWorklet.port,
+  ] as unknown as { __seen?: boolean }[];
+  if (!kept.every((object) => object.__seen)) {
+    throw new Error(kept.map((object) => object.__seen).join(" "));
+  }
+  await realtime.close();
+});

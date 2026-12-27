@@ -2584,9 +2584,10 @@ fn worklet_object<'s>(
 impl AudioWorklet {
   #[getter]
   fn port(&self, scope: &mut v8::PinScope) -> Js {
-    engine::worklet_port(self.id)
-      .map(|port| object_js(scope, port))
-      .unwrap_or_else(|| Js::null(scope))
+    match engine::worklet_port(scope, self.id) {
+      Some(port) => Js::new(scope, port),
+      None => Js::null(scope),
+    }
   }
 
   #[promise]

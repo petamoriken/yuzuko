@@ -312,7 +312,7 @@ fn audio_memory() {
     file: "audio/memory_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 12,
+    passed: 13,
   });
 }
 

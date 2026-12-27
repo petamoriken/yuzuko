@@ -431,10 +431,6 @@ const skipped: Record<string, string> = {
 
 // Rows that are still kept alive. Remove a name once it is fixed.
 const known: string[] = [
-  // The worklet record holds its port by a strong handle.
-  "AudioWorklet",
-  // The stream it feeds keeps the context.
-  "MediaStreamAudioDestinationNode",
   // The device record holds its child objects and `lost` by strong handles.
   "GPUAdapterInfo",
   "GPUDevice",
