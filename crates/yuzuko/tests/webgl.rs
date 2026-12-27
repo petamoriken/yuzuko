@@ -24,6 +24,23 @@ fn webgl_pixels_pass_under_yuzuko_test() {
 }
 
 #[test]
+fn webgl_objects_are_freed() {
+  let output = Command::new(env!("CARGO_BIN_EXE_yuzuko"))
+    .current_dir(workspace())
+    .args(["test", "-A", "--expose-gc", "tests/webgl_memory_test.ts"])
+    .env_remove("YUZUKO_HEADLESS")
+    .output()
+    .expect("spawn yuzuko");
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+  assert!(
+    stdout.contains("ok | 2 passed | 0 failed"),
+    "{stdout}\n{stderr}"
+  );
+}
+
+#[test]
 fn webgl_presents_on_the_window() {
   let mut command = Command::new(env!("CARGO_BIN_EXE_yuzuko"));
   command

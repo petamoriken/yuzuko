@@ -16,6 +16,18 @@ use crate::objects::GlName;
 const CONTEXT_LOST_WEBGL: u32 = 0x9242;
 const INVALID_OPERATION: u32 = 0x0502;
 const MAX_BUFFER: usize = 256 * 1024 * 1024;
+/// The fewest object wrappers worth sweeping.
+const MIN_SWEEP: usize = 64;
+
+/// The wrapper of one object name.
+///
+/// Every binding and attachment goes through [`object_ref`], which holds the
+/// wrapper. So a name the context refers to has a held wrapper, and a sweep
+/// lets go of the ones it no longer refers to.
+struct Wrapper {
+  held: Option<v8::Global<v8::Object>>,
+  weak: v8::Weak<v8::Object>,
+}
 
 struct Slot {
   engine: Option<Engine>,
@@ -28,7 +40,9 @@ struct Slot {
   lost_reported: bool,
   extensions: HashMap<&'static str, v8::Global<v8::Object>>,
   enabled: Vec<&'static str>,
-  wrappers: HashMap<(u8, u64), v8::Global<v8::Object>>,
+  wrappers: HashMap<(u8, u64), Wrapper>,
+  /// The wrapper count that starts the next sweep.
+  sweep_at: usize,
 }
 
 thread_local! {
@@ -77,6 +91,7 @@ pub(crate) fn insert(id: u64, engine: Engine) {
         extensions: HashMap::new(),
         enabled: Vec::new(),
         wrappers: HashMap::new(),
+        sweep_at: MIN_SWEEP,
       },
     );
   });
@@ -328,9 +343,11 @@ pub(crate) fn remember(
     let Some(slot) = slots.get_mut(&id) else {
       return;
     };
+    sweep(scope, slot);
+    let weak = v8::Weak::new(scope, object);
     slot
       .wrappers
-      .insert((kind, key), v8::Global::new(scope, object));
+      .insert((kind, key), Wrapper { held: None, weak });
   });
 }
 
@@ -355,9 +372,68 @@ pub(crate) fn cached<'s>(
   }
   SLOTS.with(|slots| {
     let slots = slots.borrow();
-    let global = slots.get(&id)?.wrappers.get(&(kind, key))?;
-    Some(v8::Local::new(scope, global))
+    let wrapper = slots.get(&id)?.wrappers.get(&(kind, key))?;
+    match wrapper.held.as_ref() {
+      Some(held) => Some(v8::Local::new(scope, held)),
+      None => wrapper.weak.to_local(scope),
+    }
   })
+}
+
+/// Holds the wrapper of `key`, which the caller is about to use.
+fn hold(
+  scope: &mut v8::PinScope,
+  id: u64,
+  key: u64,
+  object: v8::Local<v8::Object>,
+) {
+  SLOTS.with(|slots| {
+    let mut slots = slots.borrow_mut();
+    let Some(slot) = slots.get_mut(&id) else {
+      return;
+    };
+    for kind in
+      crate::objects::KIND_BUFFER..=crate::objects::KIND_TRANSFORM_FEEDBACK
+    {
+      if let Some(wrapper) = slot.wrappers.get_mut(&(kind, key))
+        && wrapper.held.is_none()
+        && wrapper.weak.to_local(scope) == Some(object)
+      {
+        wrapper.held = Some(v8::Global::new(scope, object));
+      }
+    }
+  });
+}
+
+/// Lets go of the wrappers of names the context no longer refers to, and
+/// deletes the names whose wrapper was collected.
+fn sweep(scope: &mut v8::PinScope, slot: &mut Slot) {
+  if slot.wrappers.len() < slot.sweep_at || slot.lost {
+    return;
+  }
+  let Some(engine) = slot.engine.as_mut() else {
+    return;
+  };
+  let mut collected = Vec::new();
+  for ((kind, key), wrapper) in &mut slot.wrappers {
+    if engine.references(*kind, *key) {
+      continue;
+    }
+    wrapper.held = None;
+    if wrapper.weak.to_local(scope).is_none() {
+      collected.push((*kind, *key));
+    }
+  }
+  for (kind, key) in collected {
+    slot.wrappers.remove(&(kind, key));
+    for buffer in engine.delete_unreferenced(kind, key) {
+      slot.wrappers.remove(&(crate::objects::KIND_BUFFER, buffer));
+    }
+  }
+  for name in engine.take_forgotten() {
+    slot.wrappers.remove(&name);
+  }
+  slot.sweep_at = (slot.wrappers.len() * 2).max(MIN_SWEEP);
 }
 
 pub(crate) enum ObjectRef {
@@ -389,6 +465,7 @@ where
   if owner != canvas || name.epoch() != crate::epoch::current(canvas) {
     return Ok(ObjectRef::Foreign);
   }
+  hold(scope, canvas, key, object);
   Ok(ObjectRef::Key(key))
 }
 

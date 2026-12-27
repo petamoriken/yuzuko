@@ -56,6 +56,24 @@ pub enum AttachmentQuery {
   Renderbuffer(u64),
 }
 
+impl Framebuffer {
+  /// Whether this framebuffer has the texture or renderbuffer attached.
+  pub(crate) fn attaches(&self, texture: bool, id: u64) -> bool {
+    attachment_list(self)
+      .into_iter()
+      .chain(self.points)
+      .flatten()
+      .any(|attachment| match attachment {
+        Attachment::Texture { texture: key, .. } => {
+          texture && key == crate::draw::key::<TexKey>(id)
+        }
+        Attachment::Renderbuffer(key) => {
+          !texture && key == crate::draw::key::<RboKey>(id)
+        }
+      })
+  }
+}
+
 fn attachment_list(framebuffer: &Framebuffer) -> [Option<Attachment>; 6] {
   [
     framebuffer.colors[0],

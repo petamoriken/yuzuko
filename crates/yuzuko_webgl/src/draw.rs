@@ -5116,6 +5116,108 @@ impl Engine {
     }
   }
 
+  /// Whether a binding, an attachment, or an active object names `id`.
+  pub(crate) fn references(&self, kind: u8, id: u64) -> bool {
+    use crate::objects as kinds;
+    let draw = &self.draw;
+    match kind {
+      kinds::KIND_BUFFER => {
+        let buffer = key::<BufferKey>(id);
+        let vao_uses = |vao: &Vao| {
+          vao.element == Some(buffer)
+            || vao.attribs.iter().any(|a| a.buffer == Some(buffer))
+        };
+        [
+          draw.array_buffer,
+          draw.uniform_buffer,
+          draw.copy_read,
+          draw.copy_write,
+          draw.pack_buffer,
+          draw.generic_tf_buffer,
+        ]
+        .contains(&Some(buffer))
+          || vao_uses(&draw.vao)
+          || vao_uses(&draw.default_vao)
+          || draw.vaos.values().any(vao_uses)
+          || draw
+            .indexed_uniforms
+            .iter()
+            .flatten()
+            .any(|item| item.buffer == buffer)
+          || draw.feedbacks.values().any(|feedback| {
+            feedback
+              .slots
+              .iter()
+              .flatten()
+              .any(|item| item.buffer == buffer)
+          })
+      }
+      kinds::KIND_TEXTURE => {
+        let texture = Some(key::<crate::texture::TexKey>(id));
+        draw.units.iter().any(|unit| unit.bound.contains(&texture))
+          || draw.framebuffers.values().any(|fb| fb.attaches(true, id))
+      }
+      kinds::KIND_RENDERBUFFER => {
+        draw.renderbuffer == Some(key::<crate::fbo::RboKey>(id))
+          || draw.framebuffers.values().any(|fb| fb.attaches(false, id))
+      }
+      kinds::KIND_FRAMEBUFFER => {
+        let framebuffer = Some(key::<crate::fbo::FbKey>(id));
+        draw.draw_fbo == framebuffer || draw.read_fbo == framebuffer
+      }
+      kinds::KIND_PROGRAM => {
+        let program = Some(key::<ProgramKey>(id));
+        draw.program == program
+          || draw
+            .feedbacks
+            .values()
+            .any(|feedback| feedback.program == program)
+      }
+      kinds::KIND_SHADER => self.shader_attached(key::<ShaderKey>(id)),
+      kinds::KIND_VERTEX_ARRAY => draw.bound_vao == Some(key::<VaoKey>(id)),
+      kinds::KIND_SAMPLER => {
+        draw.sampler_units.contains(&Some(key::<SamplerKey>(id)))
+      }
+      kinds::KIND_QUERY => {
+        let query = Some(key::<QueryKey>(id));
+        [
+          draw.occlusion,
+          draw.occlusion_conservative,
+          draw.primitives_query,
+        ]
+        .contains(&query)
+      }
+      kinds::KIND_TRANSFORM_FEEDBACK => {
+        let feedback = key::<FeedbackKey>(id);
+        draw.bound_feedback == feedback
+          || draw.feedbacks.get(feedback).is_some_and(|item| item.active)
+      }
+      // A sync is never bound.
+      _ => false,
+    }
+  }
+
+  /// Deletes a name script can no longer pass in. Returns the buffers that
+  /// were only kept by it.
+  pub(crate) fn delete_unreferenced(&mut self, kind: u8, id: u64) -> Vec<u64> {
+    use crate::objects as kinds;
+    match kind {
+      kinds::KIND_BUFFER => return self.delete_buffer(id),
+      kinds::KIND_VERTEX_ARRAY => return self.delete_vertex_array(id),
+      kinds::KIND_TEXTURE => self.delete_texture(id),
+      kinds::KIND_RENDERBUFFER => self.delete_renderbuffer(id),
+      kinds::KIND_FRAMEBUFFER => self.delete_framebuffer(id),
+      kinds::KIND_PROGRAM => self.delete_program(id),
+      kinds::KIND_SHADER => self.delete_shader(id),
+      kinds::KIND_SAMPLER => self.delete_sampler(id),
+      kinds::KIND_SYNC => self.delete_sync(id),
+      kinds::KIND_QUERY => self.delete_query(id),
+      kinds::KIND_TRANSFORM_FEEDBACK => self.delete_transform_feedback(id),
+      _ => {}
+    }
+    Vec::new()
+  }
+
   pub fn has_vertex_array(&self, array: u64) -> bool {
     let key = key::<VaoKey>(array);
     self.draw.seen_vaos.contains(&key) && self.draw.vaos.contains_key(key)
