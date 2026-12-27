@@ -2857,6 +2857,8 @@ fn reject_fault(
 #[derive(yuzuko_macros::Collected)]
 pub struct AudioWorkletNode {
   pub base: AudioNode,
+  port: v8::TracedReference<v8::Object>,
+  parameters: v8::TracedReference<v8::Object>,
 }
 
 #[op(inherit = AudioNode)]
@@ -2918,6 +2920,7 @@ impl AudioWorkletNode {
       }
     }
     let (port, processor_port) = engine::create_port_pair(scope);
+    let port = v8::Local::new(scope, &port);
     let script = engine::processor_script(context, &name);
     let parameter_data = supplied_global(scope, options, "parameterData")?;
     let processor_options =
@@ -2965,7 +2968,6 @@ impl AudioWorkletNode {
       failed,
       script,
     );
-    engine::set_node_port(id, port);
     let mut entries = Vec::new();
     for (name, param_id) in listed {
       let Some(object) = engine::param_object(scope, param_id) else {
@@ -2975,7 +2977,6 @@ impl AudioWorkletNode {
     }
     let map = yuzuko_core::readonly_value_map(scope, "AudioParamMap", entries)
       .expect("AudioParamMap");
-    engine::set_parameters(id, v8::Global::new(scope, map));
     if let Some(fault) = fault {
       engine::queue_processor_error(
         id,
@@ -2991,6 +2992,8 @@ impl AudioWorkletNode {
         base: EventTarget::new(),
         id,
       },
+      port: yuzuko_core::op::traced(scope, port),
+      parameters: yuzuko_core::op::traced(scope, map),
     })
   }
 
@@ -3001,16 +3004,18 @@ impl AudioWorkletNode {
 
   #[getter]
   fn port(&self, scope: &mut v8::PinScope) -> Js {
-    engine::node_port(self.base.id)
-      .map(|port| object_js(scope, port))
-      .unwrap_or_else(|| Js::null(scope))
+    match yuzuko_core::op::traced_local(scope, &self.port) {
+      Some(port) => Js::new(scope, port),
+      None => Js::null(scope),
+    }
   }
 
   #[getter]
   fn parameters(&self, scope: &mut v8::PinScope) -> Js {
-    engine::parameters(self.base.id)
-      .map(|map| object_js(scope, map))
-      .unwrap_or_else(|| Js::null(scope))
+    match yuzuko_core::op::traced_local(scope, &self.parameters) {
+      Some(map) => Js::new(scope, map),
+      None => Js::null(scope),
+    }
   }
 }
 

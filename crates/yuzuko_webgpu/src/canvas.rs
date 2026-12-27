@@ -28,7 +28,6 @@ use crate::state::{self, Handle};
 
 struct Config {
   device_id: u64,
-  device: v8::Global<v8::Object>,
   format: wgpu::TextureFormat,
   usage: u32,
   alpha_opaque: bool,
@@ -39,7 +38,6 @@ struct Config {
 struct Current {
   texture: Rc<RefCell<Option<wgpu::Texture>>>,
   destroyed: Arc<AtomicBool>,
-  object: v8::Global<v8::Object>,
   width: u32,
   height: u32,
 }
@@ -60,6 +58,10 @@ std::thread_local! {
 pub struct GpuCanvasContext {
   id: u64,
   canvas: RefCell<v8::TracedReference<v8::Object>>,
+  // Held here, so that a device or texture that refers back to the canvas
+  // does not keep it.
+  device: RefCell<Option<v8::TracedReference<v8::Object>>>,
+  current: RefCell<Option<v8::TracedReference<v8::Object>>>,
 }
 
 impl GpuCanvasContext {
@@ -84,6 +86,8 @@ impl GpuCanvasContext {
     Self {
       id,
       canvas: RefCell::new(yuzuko_core::op::traced(scope, canvas)),
+      device: RefCell::new(None),
+      current: RefCell::new(None),
     }
   }
 }
@@ -121,7 +125,6 @@ impl GpuCanvasContext {
       v8::Local::<v8::Object>::try_from(device).map_err(|_| {
         OpError::type_("GPUCanvasConfiguration.device is not a GPUDevice")
       })?;
-    let device_global = v8::Global::new(scope, device_object);
     let features = state::handle(device_id)?.device.features();
     let format_name = js::get(scope, object, "format")?
       .map(|value| yuzuko_core::to_string(scope, value))
@@ -173,6 +176,9 @@ impl GpuCanvasContext {
       return Ok(());
     }
     let view_formats = resource::view_format_list(scope, object, features)?;
+    *self.device.borrow_mut() =
+      Some(yuzuko_core::op::traced(scope, device_object));
+    *self.current.borrow_mut() = None;
     expire_current(self.id);
     CANVASES.with(|canvases| {
       let mut canvases = canvases.borrow_mut();
@@ -186,7 +192,6 @@ impl GpuCanvasContext {
       slot.height = height;
       slot.config = Some(Config {
         device_id,
-        device: device_global,
         format,
         usage,
         alpha_opaque,
@@ -202,7 +207,6 @@ impl GpuCanvasContext {
       canvases.borrow().get(&self.id).and_then(|slot| {
         slot.config.as_ref().map(|config| {
           (
-            config.device.clone(),
             config.format,
             config.usage,
             config.alpha_opaque,
@@ -212,8 +216,15 @@ impl GpuCanvasContext {
         })
       })
     });
-    let Some((device, format, usage, alpha_opaque, color_space, view_formats)) =
-      configured
+    let device = self
+      .device
+      .borrow()
+      .as_ref()
+      .and_then(|device| yuzuko_core::op::traced_local(scope, device));
+    let (
+      Some(device),
+      Some((format, usage, alpha_opaque, color_space, view_formats)),
+    ) = (device, configured)
     else {
       return Js::null(scope);
     };
@@ -233,7 +244,7 @@ impl GpuCanvasContext {
       let key = v8::String::new(scope, name).unwrap();
       let _ = object.create_data_property(scope, key.into(), value);
     };
-    set("device", v8::Local::new(scope, &device).into());
+    set("device", device.into());
     let format_name =
       v8::String::new(scope, resource::format_name(format)).unwrap();
     set("format", format_name.into());
@@ -262,6 +273,8 @@ impl GpuCanvasContext {
         slot.config = None;
       }
     });
+    *self.device.borrow_mut() = None;
+    *self.current.borrow_mut() = None;
   }
 
   fn get_current_texture(
@@ -297,12 +310,16 @@ impl GpuCanvasContext {
       {
         return None;
       }
-      Some(current.object.clone())
+      Some(())
     });
-    if let Some(object) = cached {
-      let local = v8::Local::new(scope, &object);
-      let value: v8::Local<v8::Value> = local.into();
-      return Ok(Js(v8::Global::new(scope, value)));
+    if cached.is_some()
+      && let Some(local) = self
+        .current
+        .borrow()
+        .as_ref()
+        .and_then(|current| yuzuko_core::op::traced_local(scope, current))
+    {
+      return Ok(Js::new(scope, local));
     }
     expire_current(self.id);
     let usage = wgpu::TextureUsages::from_bits_truncate(usage)
@@ -354,12 +371,12 @@ impl GpuCanvasContext {
         slot.current = Some(Current {
           texture: texture_slot,
           destroyed,
-          object: v8::Global::new(scope, object),
           width,
           height,
         });
       }
     });
+    *self.current.borrow_mut() = Some(yuzuko_core::op::traced(scope, object));
     Ok(Js::new(scope, object))
   }
 }

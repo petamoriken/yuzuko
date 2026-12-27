@@ -141,8 +141,7 @@ impl Drop for Loaded {
 pub struct Library {
   id: u64,
   alive: Cell<bool>,
-  #[trace(skip)]
-  symbols: v8::Global<v8::Object>,
+  symbols: v8::TracedReference<v8::Object>,
 }
 
 impl Drop for Library {
@@ -157,7 +156,8 @@ impl Drop for Library {
 impl Library {
   #[getter]
   fn symbols(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let local = v8::Local::new(scope, &self.symbols);
+    let local = crate::op::traced_local(scope, &self.symbols)
+      .ok_or_else(|| plain_error(scope, CLOSED))?;
     Ok(Js::new(scope, local))
   }
 
@@ -231,6 +231,8 @@ fn dlopen_op<'s>(
     return Err(plain_error(scope, OPEN_FAIL));
   };
   publish(library_id, native, &resolved);
+  let symbols = v8::Local::new(scope, &symbols);
+  let symbols = v8::TracedReference::new(scope, symbols);
   // Safety: `Library::install` cached this realm's `Library` template.
   let object = unsafe {
     wrap_instance(

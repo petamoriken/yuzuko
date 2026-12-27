@@ -247,10 +247,8 @@ pub struct Child {
   stdout_mode: StdioMode,
   #[trace(skip)]
   stderr_mode: StdioMode,
-  #[trace(skip)]
-  output_promise: RefCell<Option<v8::Global<v8::Value>>>,
-  #[trace(skip)]
-  status_promise: RefCell<Option<v8::Global<v8::Value>>>,
+  output_promise: RefCell<Option<v8::TracedReference<v8::Value>>>,
+  status_promise: RefCell<Option<v8::TracedReference<v8::Value>>>,
 }
 
 impl Drop for Child {
@@ -621,7 +619,7 @@ fn pipe_slot<T>(mode: StdioMode, pipe: Option<T>) -> (IoSlot<T>, Option<T>) {
 
 fn promise_method<T, ClaimFn, StoreFn, DeliverFn>(
   scope: &mut v8::PinScope,
-  slot: &RefCell<Option<v8::Global<v8::Value>>>,
+  slot: &RefCell<Option<v8::TracedReference<v8::Value>>>,
   id: u64,
   claim: ClaimFn,
   store: StoreFn,
@@ -632,8 +630,9 @@ where
   StoreFn: FnOnce(u64, v8::Global<v8::PromiseResolver>) -> bool,
   DeliverFn: FnOnce(&mut v8::PinScope, v8::Local<v8::PromiseResolver>, T),
 {
-  if let Some(existing) = slot.borrow().as_ref() {
-    let local = v8::Local::new(scope, existing);
+  if let Some(existing) = slot.borrow().as_ref()
+    && let Some(local) = crate::op::traced_local(scope, existing)
+  {
     return Ok(Js(v8::Global::new(scope, local)));
   }
   let Some(resolver) = v8::PromiseResolver::new(scope) else {
@@ -643,7 +642,7 @@ where
   let promise_value: v8::Local<v8::Value> = promise.into();
   slot
     .borrow_mut()
-    .replace(v8::Global::new(scope, promise_value));
+    .replace(v8::TracedReference::new(scope, promise_value));
   match claim(id) {
     Claim::Ready(result) => deliver(scope, resolver, result),
     Claim::Pending => {

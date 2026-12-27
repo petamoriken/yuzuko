@@ -43,20 +43,25 @@ pub struct ImageDecoder {
   tracks_ready: RefCell<Option<v8::TracedReference<v8::Promise>>>,
   tracks: RefCell<Option<v8::TracedReference<v8::Object>>>,
   track_objects: RefCell<Vec<v8::TracedReference<v8::Object>>>,
-  #[trace(skip)]
-  completed_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
-  #[trace(skip)]
-  tracks_resolver: RefCell<Option<v8::Global<v8::PromiseResolver>>>,
-  #[trace(skip)]
+  completed_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
+  tracks_resolver: RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
   waiters: RefCell<Vec<Waiter>>,
   #[trace(skip)]
   stream: RefCell<Option<v8::Global<v8::Object>>>,
   self_object: RefCell<Option<v8::TracedReference<v8::Object>>>,
 }
 
+#[derive(yuzuko_macros::Trace)]
 struct Waiter {
   index: u32,
-  resolver: v8::Global<v8::PromiseResolver>,
+  resolver: v8::TracedReference<v8::PromiseResolver>,
+}
+
+fn take_resolver<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  slot: &RefCell<Option<v8::TracedReference<v8::PromiseResolver>>>,
+) -> Option<v8::Local<'s, v8::PromiseResolver>> {
+  slot.borrow_mut().take()?.get(scope)
 }
 
 struct SequenceFrame {
@@ -173,10 +178,10 @@ impl ImageDecoder {
     let tracks_ready = promise_pair(scope)?;
     *self.completed.borrow_mut() = Some(traced(scope, completed.0));
     *self.completed_resolver.borrow_mut() =
-      Some(v8::Global::new(scope, completed.1));
+      Some(v8::TracedReference::new(scope, completed.1));
     *self.tracks_ready.borrow_mut() = Some(traced(scope, tracks_ready.0));
     *self.tracks_resolver.borrow_mut() =
-      Some(v8::Global::new(scope, tracks_ready.1));
+      Some(v8::TracedReference::new(scope, tracks_ready.1));
 
     let list_host = ImageTrackList::new(scope, object);
     let list = unsafe { yuzuko_core::op::wrap_instance(scope, list_host) };
@@ -246,7 +251,7 @@ impl ImageDecoder {
     let promise = resolver.get_promise(scope);
     self.waiters.borrow_mut().push(Waiter {
       index,
-      resolver: v8::Global::new(scope, resolver),
+      resolver: v8::TracedReference::new(scope, resolver),
     });
     Js::new(scope, promise)
   }
@@ -436,10 +441,20 @@ impl ImageDecoder {
     ))
   }
 
+  /// The waiters, as handles that keep their resolvers once they are no
+  /// longer traced.
+  fn take_waiters<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Vec<(u32, v8::Local<'s, v8::PromiseResolver>)> {
+    std::mem::take(&mut *self.waiters.borrow_mut())
+      .into_iter()
+      .filter_map(|waiter| Some((waiter.index, waiter.resolver.get(scope)?)))
+      .collect()
+  }
+
   fn flush_waiters(&self, scope: &mut v8::PinScope) {
-    let waiters = std::mem::take(&mut *self.waiters.borrow_mut());
-    for waiter in waiters {
-      let resolver = v8::Local::new(scope, waiter.resolver);
+    for (index, resolver) in self.take_waiters(scope) {
       if self.closed.get() {
         reject_with(scope, resolver, closed_error());
         continue;
@@ -452,8 +467,7 @@ impl ImageDecoder {
         );
         continue;
       }
-      let (raster, yuv, timestamp, duration) = match self.frame_at(waiter.index)
-      {
+      let (raster, yuv, timestamp, duration) = match self.frame_at(index) {
         Ok(frame) => frame,
         Err(error) => {
           reject_with(scope, resolver, error);
@@ -472,9 +486,7 @@ impl ImageDecoder {
   }
 
   fn reject_waiters(&self, scope: &mut v8::PinScope, error: OpError) {
-    let waiters = std::mem::take(&mut *self.waiters.borrow_mut());
-    for waiter in waiters {
-      let resolver = v8::Local::new(scope, waiter.resolver);
+    for (_, resolver) in self.take_waiters(scope) {
       reject_with(scope, resolver, error.clone_error());
     }
   }
@@ -492,23 +504,19 @@ impl ImageDecoder {
       } else {
         OpError::dom(name, message)
       };
-      if let Some(resolver) = self.completed_resolver.borrow_mut().take() {
-        reject_with(
-          scope,
-          v8::Local::new(scope, resolver),
-          error.clone_error(),
-        );
+      if let Some(resolver) = take_resolver(scope, &self.completed_resolver) {
+        reject_with(scope, resolver, error.clone_error());
       }
-      if let Some(resolver) = self.tracks_resolver.borrow_mut().take() {
-        reject_with(scope, v8::Local::new(scope, resolver), error);
+      if let Some(resolver) = take_resolver(scope, &self.tracks_resolver) {
+        reject_with(scope, resolver, error);
       }
       return;
     }
-    if let Some(resolver) = self.completed_resolver.borrow_mut().take() {
-      v8::Local::new(scope, resolver).resolve(scope, undefined);
+    if let Some(resolver) = take_resolver(scope, &self.completed_resolver) {
+      resolver.resolve(scope, undefined);
     }
-    if let Some(resolver) = self.tracks_resolver.borrow_mut().take() {
-      v8::Local::new(scope, resolver).resolve(scope, undefined);
+    if let Some(resolver) = take_resolver(scope, &self.tracks_resolver) {
+      resolver.resolve(scope, undefined);
     }
   }
 

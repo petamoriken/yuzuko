@@ -546,8 +546,6 @@ struct NodeRecord {
   wrapper: Option<v8::Weak<v8::Object>>,
   /// The frame at which a sweep first found this node without an input.
   quiet_since: Option<u64>,
-  port: Option<v8::Global<v8::Object>>,
-  parameters: Option<v8::Global<v8::Object>>,
   ended: bool,
   pending_ended: bool,
 }
@@ -1155,8 +1153,6 @@ pub fn insert_node(id: u64, shell: NodeShell, kind: Kind) {
         object: None,
         wrapper: None,
         quiet_since: None,
-        port: None,
-        parameters: None,
         ended: false,
         pending_ended: false,
       },
@@ -1174,15 +1170,23 @@ pub fn set_node_object(
     let mut nodes = nodes.borrow_mut();
     let node = nodes.get_mut(&id)?;
     node.wrapper = Some(wrapper);
-    if matches!(node.kind, Kind::Worklet { .. }) {
-      node.object = Some(v8::Global::new(scope, object));
-    }
-    Some((node.context, param_ids(&node.kind)))
+    let worklet = matches!(node.kind, Kind::Worklet { .. });
+    Some((node.context, worklet, param_ids(&node.kind)))
   });
-  let Some((context, params)) = params else {
+  let Some((context, worklet, params)) = params else {
     return;
   };
-  keep_context(scope, context, object);
+  // A processor can report an error at any time, so the context holds it.
+  if worklet {
+    adopt(
+      scope,
+      context,
+      &format!("yuzuko.audioWorkletNode.{id}"),
+      object,
+    );
+  } else {
+    keep_context(scope, context, object);
+  }
   for param in params {
     hand_over_param(scope, context, object, param);
   }
@@ -1211,40 +1215,6 @@ pub fn unhold_node(id: u64) {
       node.object = None;
     }
   });
-}
-
-pub fn node_object(id: u64) -> Option<v8::Global<v8::Object>> {
-  NODES
-    .with(|nodes| nodes.borrow().get(&id).and_then(|node| node.object.clone()))
-}
-
-pub fn set_node_port(id: u64, port: v8::Global<v8::Object>) {
-  NODES.with(|nodes| {
-    if let Some(node) = nodes.borrow_mut().get_mut(&id) {
-      node.port = Some(port);
-    }
-  });
-}
-
-pub fn node_port(id: u64) -> Option<v8::Global<v8::Object>> {
-  NODES.with(|nodes| nodes.borrow().get(&id).and_then(|node| node.port.clone()))
-}
-
-pub fn set_parameters(id: u64, map: v8::Global<v8::Object>) {
-  NODES.with(|nodes| {
-    if let Some(node) = nodes.borrow_mut().get_mut(&id) {
-      node.parameters = Some(map);
-    }
-  });
-}
-
-pub fn parameters(id: u64) -> Option<v8::Global<v8::Object>> {
-  NODES.with(|nodes| {
-    nodes
-      .borrow()
-      .get(&id)
-      .and_then(|node| node.parameters.clone())
-  })
 }
 
 pub fn insert_param(
@@ -6314,10 +6284,11 @@ pub fn queue_processor_error(
     message
   };
   yuzuko_core::enqueue(move |scope| {
-    let Some(object) = node_object(id) else {
+    let wrapper = NODES
+      .with(|nodes| nodes.borrow().get(&id)?.wrapper.as_ref()?.to_local(scope));
+    let Some(object) = wrapper else {
       return;
     };
-    let object = v8::Local::new(scope, object);
     yuzuko_dom::dispatch_error_event(
       scope,
       object,

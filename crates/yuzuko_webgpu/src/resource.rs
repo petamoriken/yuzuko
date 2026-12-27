@@ -19,7 +19,9 @@ struct MappedView {
   /// Offset from the start of the buffer.
   offset: u64,
   size: u64,
-  buffer: v8::Global<v8::ArrayBuffer>,
+  /// Traced by the `GPUBuffer`, so that it keeps what was written to it
+  /// until `unmap`.
+  buffer: v8::TracedReference<v8::ArrayBuffer>,
   /// Matches `[[ArrayBufferDetachKey]]`. `unmap` detaches with this key.
   key: v8::Global<v8::Value>,
 }
@@ -33,6 +35,14 @@ struct Mapped {
   views: Vec<MappedView>,
   /// The wgpu buffer is mapped, so `unmap` must call `Buffer::unmap`.
   gpu_mapped: bool,
+}
+
+impl yuzuko_core::trace::Trace for Mapped {
+  fn trace(&self, visitor: &mut v8::cppgc::Visitor) {
+    for view in &self.views {
+      visitor.trace(&view.buffer);
+    }
+  }
 }
 
 enum PendingAction {
@@ -68,7 +78,6 @@ pub struct GpuBuffer {
   usage: u32,
   valid: bool,
   destroyed: Cell<bool>,
-  #[trace(skip)]
   mapped: RefCell<Option<Mapped>>,
   #[trace(skip)]
   pending: RefCell<Option<PendingMap>>,
@@ -569,7 +578,7 @@ impl GpuBuffer {
     mapped.views.push(MappedView {
       offset,
       size,
-      buffer: v8::Global::new(scope, buffer),
+      buffer: v8::TracedReference::new(scope, buffer),
       key: v8::Global::new(scope, key),
     });
     Ok(Js::new(scope, buffer))
@@ -6627,7 +6636,9 @@ fn mapped_subrange(
 
 fn absorb_views(scope: &mut v8::PinScope, mapped: &mut Mapped) {
   for view in &mapped.views {
-    let local = v8::Local::new(scope, &view.buffer);
+    let Some(local) = view.buffer.get(scope) else {
+      continue;
+    };
     if local.was_detached() {
       continue;
     }
@@ -6655,8 +6666,9 @@ fn absorb_views(scope: &mut v8::PinScope, mapped: &mut Mapped) {
 
 fn detach_views(scope: &mut v8::PinScope, mapped: &Mapped) {
   for view in &mapped.views {
-    let local = v8::Local::new(scope, &view.buffer);
-    if !local.was_detached() {
+    if let Some(local) = view.buffer.get(scope)
+      && !local.was_detached()
+    {
       let key = v8::Local::new(scope, &view.key);
       let _ = local.detach(Some(key));
     }
@@ -6667,7 +6679,7 @@ fn detach_views(scope: &mut v8::PinScope, mapped: &Mapped) {
 struct LiveMapping {
   device_id: u64,
   owner: u64,
-  buffer: v8::Global<v8::ArrayBuffer>,
+  buffer: v8::Weak<v8::ArrayBuffer>,
   key: v8::Global<v8::Value>,
 }
 
@@ -6687,7 +6699,7 @@ fn track_mapping(
     list.borrow_mut().push(LiveMapping {
       device_id,
       owner,
-      buffer: v8::Global::new(scope, buffer),
+      buffer: v8::Weak::new(scope, buffer),
       key: v8::Global::new(scope, key),
     });
   });
@@ -6696,10 +6708,14 @@ fn track_mapping(
 fn forget_mappings(scope: &mut v8::PinScope, mapped: &Mapped) {
   LIVE_MAPPINGS.with(|list| {
     list.borrow_mut().retain(|entry| {
-      let local = v8::Local::new(scope, &entry.buffer);
+      let Some(local) = entry.buffer.to_local(scope) else {
+        return false;
+      };
       !mapped.views.iter().any(|view| {
-        let view_buffer = v8::Local::new(scope, &view.buffer);
-        local.strict_equals(view_buffer.into())
+        view
+          .buffer
+          .get(scope)
+          .is_some_and(|buffer| local.strict_equals(buffer.into()))
       })
     });
   });
@@ -6724,8 +6740,9 @@ pub(crate) fn mapping_blocks_transfer(
 ) -> bool {
   LIVE_MAPPINGS.with(|list| {
     list.borrow().iter().any(|entry| {
-      let local = v8::Local::new(scope, &entry.buffer);
-      local.strict_equals(buffer.into()) && !local.was_detached()
+      entry.buffer.to_local(scope).is_some_and(|local| {
+        local.strict_equals(buffer.into()) && !local.was_detached()
+      })
     })
   })
 }
@@ -6746,8 +6763,9 @@ pub(crate) fn detach_device_mappings(scope: &mut v8::PinScope, device_id: u64) {
     taken
   });
   for entry in entries {
-    let buffer = v8::Local::new(scope, &entry.buffer);
-    if !buffer.was_detached() {
+    if let Some(buffer) = entry.buffer.to_local(scope)
+      && !buffer.was_detached()
+    {
       let key = v8::Local::new(scope, &entry.key);
       let _ = buffer.detach(Some(key));
     }
