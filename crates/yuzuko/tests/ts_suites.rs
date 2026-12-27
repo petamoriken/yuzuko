@@ -322,7 +322,7 @@ fn release() {
     file: "runtime/release_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 3,
+    passed: 7,
   });
 }
 
@@ -333,7 +333,7 @@ fn stream_memory() {
     file: "streams/memory_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 28,
+    passed: 32,
   });
 }
 

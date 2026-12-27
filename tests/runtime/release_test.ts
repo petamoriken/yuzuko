@@ -77,3 +77,41 @@ Yuzuko.test("an interval cleared by its callback stops", async () => {
     throw new Error(`calls: ${calls}`);
   }
 });
+
+// Nothing listens on port 1, so these connections fail.
+const connections = {
+  async "a failed WebSocketStream"() {
+    const socket = new WebSocketStream("ws://127.0.0.1:1/");
+    await Promise.allSettled([socket.opened, socket.closed]);
+    return socket;
+  },
+  async "a WebSocketStream closed while connecting"() {
+    const socket = new WebSocketStream("ws://127.0.0.1:1/");
+    socket.close();
+    await Promise.allSettled([socket.opened, socket.closed]);
+    return socket;
+  },
+  async "a failed WebTransport"() {
+    const transport = new WebTransport("https://127.0.0.1:1/");
+    await Promise.allSettled([transport.ready, transport.closed]);
+    return transport;
+  },
+  async "a WebTransport closed while connecting"() {
+    const transport = new WebTransport("https://127.0.0.1:1/");
+    transport.close();
+    await Promise.allSettled([transport.ready, transport.closed]);
+    return transport;
+  },
+};
+
+for (const [name, connect] of Object.entries(connections)) {
+  Yuzuko.test(`${name} can be collected`, async () => {
+    const refs: WeakRef<object>[] = [];
+    for (let i = 0; i < 4; i++) {
+      refs.push(new WeakRef(await connect()));
+    }
+    if (!await freed(refs)) {
+      throw new Error("still alive");
+    }
+  });
+}

@@ -888,6 +888,8 @@ fn cleanup(
   error_side(scope, datagram_write.as_ref(), error);
   error_side(scope, incoming_bi.as_ref(), error);
   error_side(scope, incoming_uni.as_ref(), error);
+  // A settled session dispatches nothing more, so the realm stops holding it.
+  LIVE.with(|live| live.remove(transport.id));
 }
 
 fn error_side(

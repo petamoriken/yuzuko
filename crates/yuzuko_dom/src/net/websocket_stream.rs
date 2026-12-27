@@ -676,6 +676,7 @@ fn finish_connection(
   if let Some(controller) = slot_local(scope, &stream.get().read_controller) {
     call_method(scope, controller, "close", &[]);
   }
+  forget(stream.get().id);
 }
 
 fn settle_unclean(
@@ -698,6 +699,12 @@ fn settle_unclean(
     reject_slot(scope, &stream.close_resolver, error);
   }
   reject_slot(scope, &stream.closed, error);
+  forget(stream.id);
+}
+
+/// A settled stream dispatches nothing more, so the realm stops holding it.
+fn forget(id: u64) {
+  LIVE.with(|live| live.remove(id));
 }
 
 fn reject_both(
@@ -714,6 +721,7 @@ fn reject_both(
   // A catch or await attached in the same turn still observes the rejection.
   mark_handled(scope, &stream.opened_promise);
   mark_handled(scope, &stream.closed_promise);
+  forget(stream.id);
 }
 
 fn make_readable<'s>(
@@ -873,19 +881,15 @@ fn write_chunk<'s>(
       "A shared or resizable buffer cannot be written",
     ));
   }
-  let Some(object) = live_object(scope, id) else {
-    return Ok(resolved_promise(scope));
-  };
-  let Some(stream) = (unsafe { host_ref::<WebSocketStream>(scope, object) })
+  let stream = live_object(scope, id)
+    .and_then(|object| unsafe { host_ref::<WebSocketStream>(scope, object) });
+  let Some(stream) = stream.filter(|stream| stream.get().phase.get() == OPEN)
   else {
-    return Ok(resolved_promise(scope));
-  };
-  if stream.get().phase.get() != OPEN {
     let (resolver, promise) = resolver_pair(scope);
     let error = invalid_state(scope, "The connection is closed");
     resolver.reject(scope, error);
     return Ok(promise);
-  }
+  };
   let command = if let Some(bytes) = buffer_source(scope, chunk)? {
     Command::Binary(bytes)
   } else {
