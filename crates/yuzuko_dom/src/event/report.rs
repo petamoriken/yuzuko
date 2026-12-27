@@ -91,10 +91,18 @@ pub fn report_error(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) {
   event::define_is_trusted(scope, event);
   let global = scope.get_current_context().global(scope);
   let log = target::dispatch(scope, global, event).unwrap_or(true);
-  if log && !yuzuko_core::is_stopping() {
+  // Reading the error may have ended the script.
+  if yuzuko_core::op::keep_terminating(scope) {
+    return;
+  }
+  if log {
     console_error(scope, error);
+    if yuzuko_core::op::keep_terminating(scope) {
+      return;
+    }
     if yuzuko_core::is_dedicated_worker() {
       forward_worker_error(scope, error);
+      yuzuko_core::op::keep_terminating(scope);
     }
   }
 }

@@ -60,6 +60,9 @@ impl OpError {
 impl OpException for OpError {
   #[inline]
   fn throw(self, scope: &mut v8::PinScope) {
+    if keep_terminating(scope) {
+      return;
+    }
     match self {
       Self::Type(message) => throw_builtin(scope, message, false),
       Self::Range(message) => throw_builtin(scope, message, true),
@@ -975,6 +978,17 @@ pub fn new_dom_exception<'s>(
   let message = v8::String::new(scope, message)?;
   let name = v8::String::new(scope, name)?;
   constructor.new_instance(scope, &[message.into(), name.into()])
+}
+
+/// Whether the script is being ended. The failure at hand is then `terminate()`
+/// or `Yuzuko.exit` itself, which a host `TryCatch` saw as an ordinary `null`.
+/// Throwing it would let the script catch it and go on.
+pub fn keep_terminating(scope: &mut v8::PinScope) -> bool {
+  let stopping = crate::is_stopping();
+  if stopping {
+    scope.terminate_execution();
+  }
+  stopping
 }
 
 fn throw_builtin(scope: &mut v8::PinScope, message: String, range: bool) {

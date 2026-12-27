@@ -3035,7 +3035,12 @@ fn console_format(
   args: &v8::FunctionCallbackArguments,
   start: i32,
 ) -> Result<String, ()> {
-  match crate::inspect::format_callback_args(scope, args, start) {
+  let formatted = crate::inspect::format_callback_args(scope, args, start);
+  // A hook that the formatter ran may have ended the script.
+  if crate::op::keep_terminating(scope) {
+    return Err(());
+  }
+  match formatted {
     Ok(line) => Ok(line),
     Err(thrown) => {
       crate::inspect::rethrow(scope, thrown);

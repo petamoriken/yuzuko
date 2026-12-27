@@ -619,6 +619,9 @@ fn structured_clone(
         cloned
       }
       Err(Some(thrown)) => {
+        if crate::op::keep_terminating(scope) {
+          return;
+        }
         let thrown = v8::Local::new(scope, thrown);
         scope.throw_exception(thrown);
         return;

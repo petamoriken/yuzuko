@@ -358,6 +358,11 @@ fn dom_exception() {
 }
 
 #[test]
+fn terminate_hooks() {
+  simple("runtime/terminate_hooks_test.ts", 5);
+}
+
+#[test]
 fn release() {
   run(Suite {
     file: "runtime/release_test.ts",

@@ -88,6 +88,8 @@ impl<T: 'static> Task<T> {
     resolve: impl FnOnce(&mut v8::PinScope, T) -> Js + 'static,
     reject: fn(&mut v8::PinScope, OpError) -> Js,
   ) -> Js {
+    // Reading the arguments may have ended the script.
+    yuzuko_core::op::keep_terminating(scope);
     let compute = match task {
       Ok(Self::Done(value)) => return resolve(scope, value),
       Ok(Self::Pool(compute)) => compute,
