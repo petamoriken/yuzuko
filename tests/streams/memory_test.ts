@@ -492,3 +492,35 @@ Yuzuko.test("callbacks still run after sweeps", async () => {
     throw new Error(`${seen} ${output}`);
   }
 });
+
+// A `Request` or `Response` reads a body it holds without going through the
+// stream's own methods.
+for (
+  const [name, read] of Object.entries({
+    "a response body": (response: Response) => response.text(),
+    "a cloned response body": (response: Response) => response.clone().text(),
+  })
+) {
+  Yuzuko.test(`${name} is read after sweeps`, async () => {
+    let count = 0;
+    const response = new Response(
+      new ReadableStream(
+        {
+          pull(controller) {
+            if (count < 2) {
+              controller.enqueue(new Uint8Array([97 + count++]));
+            } else {
+              controller.close();
+            }
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+    await sweep();
+    const text = await read(response);
+    if (text !== "ab") {
+      throw new Error(text);
+    }
+  });
+}

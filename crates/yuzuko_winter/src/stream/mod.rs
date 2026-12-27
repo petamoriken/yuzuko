@@ -1067,6 +1067,8 @@ pub(crate) fn tee_pair(
   scope: &mut v8::PinScope,
   id: u64,
 ) -> Result<(v8::Global<v8::Object>, v8::Global<v8::Object>), OpError> {
+  // `Request` and `Response` keep the id without going through the stream.
+  gc::revive(scope, id);
   let locked = READS.with(|slot| {
     slot
       .borrow()
@@ -1271,6 +1273,8 @@ pub fn read_stream_bytes(
   scope: &mut v8::PinScope,
   id: u64,
 ) -> Result<StreamBody, OpError> {
+  // `Request` and `Response` keep the id without going through the stream.
+  gc::revive(scope, id);
   if let Some(error) = stream_error(id) {
     return Err(OpError::Thrown(Box::new(error)));
   }
