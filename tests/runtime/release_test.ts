@@ -1,16 +1,23 @@
 // Run with `--expose-gc`, which `ts_suites` passes.
 declare const gc: () => void;
 
-async function collected(ref: WeakRef<object>): Promise<boolean> {
+// Reports whether all but one of `refs` are collected. One value may stay, held
+// by a stale reference the collector found. A leak keeps every one of them.
+async function freed(refs: WeakRef<object>[]): Promise<boolean> {
   for (let turn = 0; turn < 20; turn++) {
     // A `WeakRef` keeps its target until the current task ends.
     await new Promise<void>((resolve) => setTimeout(resolve, 10));
     gc();
-    if (ref.deref() === undefined) {
+    if (alive(refs) <= 1) {
       return true;
     }
   }
   return false;
+}
+
+// Outside `freed`, so that no suspended local holds a dereferenced value.
+function alive(refs: WeakRef<object>[]): number {
+  return refs.filter((ref) => ref.deref() !== undefined).length;
 }
 
 function worker(source: string): Worker {
@@ -33,27 +40,30 @@ async function closedAfterMessage(): Promise<WeakRef<Worker>> {
 }
 
 Yuzuko.test("a terminated worker can be collected", async () => {
-  const ref = (() => {
+  const refs = Array.from({ length: 4 }, () => {
     const terminated = worker("setInterval(() => {}, 1000);");
     terminated.onmessage = () => {};
     terminated.terminate();
     return new WeakRef(terminated);
-  })();
-  if (!await collected(ref)) {
-    throw new Error("the worker is still alive");
+  });
+  if (!await freed(refs)) {
+    throw new Error("the workers are still alive");
   }
 });
 
 Yuzuko.test("a closed worker delivers its messages first", async () => {
-  const ref = await closedAfterMessage();
+  const refs: WeakRef<Worker>[] = [];
+  for (let i = 0; i < 4; i++) {
+    refs.push(await closedAfterMessage());
+  }
   for (let attempt = 0; attempt < 10; attempt++) {
     // A new worker releases the ones that ended.
     worker("").terminate();
-    if (await collected(ref)) {
+    if (await freed(refs)) {
       return;
     }
   }
-  throw new Error("the worker is still alive");
+  throw new Error("the workers are still alive");
 });
 
 Yuzuko.test("an interval cleared by its callback stops", async () => {

@@ -13,6 +13,25 @@ async function collected(ref: WeakRef<object>): Promise<boolean> {
   return false;
 }
 
+// Reports whether all but one of `refs` are collected. One value may stay, held
+// by a stale reference the collector found. A leak keeps every one of them.
+async function freed(refs: WeakRef<object>[]): Promise<boolean> {
+  for (let turn = 0; turn < 20; turn++) {
+    // A `WeakRef` keeps its target until the current task ends.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    gc();
+    if (alive(refs) <= 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Outside `freed`, so that no suspended local holds a dereferenced value.
+function alive(refs: WeakRef<object>[]): number {
+  return refs.filter((ref) => ref.deref() !== undefined).length;
+}
+
 async function collect(): Promise<void> {
   await collected(new WeakRef({}));
 }
@@ -25,33 +44,35 @@ function assert(condition: boolean, message: string): void {
 
 Yuzuko.test("a signal does not keep the target of a listener", async () => {
   const controller = new AbortController();
-  const target = (() => {
+  const refs = Array.from({ length: 4 }, () => {
     const target = new EventTarget();
     target.addEventListener("x", () => {}, { signal: controller.signal });
     return new WeakRef(target);
-  })();
-  assert(await collected(target), "the target is still alive");
+  });
+  assert(await freed(refs), "the targets are still alive");
   controller.abort();
 });
 
 Yuzuko.test("a signal does not keep a removed listener", async () => {
   const controller = new AbortController();
   const target = new EventTarget();
-  const refs = (() => {
-    const removed = () => {};
-    target.addEventListener("x", removed, { signal: controller.signal });
-    target.removeEventListener("x", removed);
-    const fired = () => {};
-    target.addEventListener("y", fired, {
+  const removed = Array.from({ length: 4 }, () => {
+    const listener = () => {};
+    target.addEventListener("x", listener, { signal: controller.signal });
+    target.removeEventListener("x", listener);
+    return new WeakRef(listener);
+  });
+  const fired = Array.from({ length: 4 }, () => {
+    const listener = () => {};
+    target.addEventListener("y", listener, {
       signal: controller.signal,
       once: true,
     });
     target.dispatchEvent(new Event("y"));
-    return [new WeakRef(removed), new WeakRef(fired)];
-  })();
-  for (const ref of refs) {
-    assert(await collected(ref), "the listener is still alive");
-  }
+    return new WeakRef(listener);
+  });
+  assert(await freed(removed), "removed listeners are still alive");
+  assert(await freed(fired), "fired listeners are still alive");
   controller.abort();
 });
 
