@@ -290,7 +290,7 @@ fn abort_memory() {
     file: "abort/memory_test.ts",
     flags: &["-A", "--expose-gc"],
     env: &[],
-    passed: 7,
+    passed: 12,
   });
 }
 

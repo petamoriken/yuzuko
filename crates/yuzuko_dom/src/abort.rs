@@ -2,6 +2,8 @@
 //! host code wraps instances directly.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::time::Duration;
 
 use v8::cppgc::GetRustObj;
 use yuzuko_core::op::{
@@ -17,6 +19,10 @@ use crate::util::key;
 const MIN_PRUNE: usize = 8;
 
 thread_local! {
+  /// The `AbortSignal.timeout` signals that something observes, by timer.
+  /// The others live only as long as script keeps them.
+  static TIMEOUTS: RefCell<HashMap<i32, v8::Global<v8::Object>>> =
+    RefCell::new(HashMap::new());
   /// `WeakRef` and `WeakRef.prototype.deref`, captured before user code.
   static WEAK_REF: RefCell<Option<[v8::Global<v8::Function>; 2]>> =
     const { RefCell::new(None) };
@@ -56,6 +62,8 @@ pub struct AbortSignal {
   algorithms: RefCell<Vec<Algorithm>>,
   /// Entries that are no longer needed are dropped at this length.
   prune_at: Cell<usize>,
+  /// The host timer of `AbortSignal.timeout`, and 0 for any other signal.
+  timer: Cell<i32>,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for AbortSignal {
@@ -117,6 +125,7 @@ impl AbortSignal {
       observed: RefCell::new(Vec::new()),
       algorithms: RefCell::new(Vec::new()),
       prune_at: Cell::new(MIN_PRUNE),
+      timer: Cell::new(0),
     }
   }
 
@@ -194,13 +203,7 @@ impl AbortSignal {
   #[static_method]
   fn timeout(scope: &mut v8::PinScope, milliseconds: f64) -> Js {
     let signal = adopt(scope, Self::fresh());
-    let function = v8::Function::new(scope, timeout_fired).unwrap();
-    yuzuko_core::schedule_callback(
-      scope,
-      function,
-      milliseconds,
-      &[signal.into()],
-    );
+    start_timeout(scope, signal, milliseconds);
     Js::new(scope, signal)
   }
 
@@ -423,6 +426,7 @@ fn capture_weak_ref(scope: &mut v8::PinScope) {
 
 pub(crate) fn clear() {
   WEAK_REF.with(|slot| *slot.borrow_mut() = None);
+  TIMEOUTS.with(|slot| slot.borrow_mut().clear());
 }
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
@@ -490,6 +494,7 @@ pub(crate) fn sync_observers(
   scope: &mut v8::PinScope,
   signal: v8::Local<v8::Object>,
 ) {
+  update_timeout(scope, signal);
   let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
     return;
   };
@@ -513,6 +518,14 @@ pub(crate) fn sync_observers(
     } else {
       forget_observed(source, &dependent);
     }
+    let wrapper = source
+      .wrapper
+      .borrow()
+      .as_ref()
+      .and_then(|reference| traced_local(scope, reference));
+    if let Some(wrapper) = wrapper {
+      update_timeout(scope, wrapper);
+    }
   }
 }
 
@@ -534,14 +547,40 @@ fn abort_reason<'s>(
   .unwrap_or_else(|| v8::undefined(scope).into())
 }
 
-fn timeout_fired(
+/// Arms the timer of a timeout signal. It keeps neither the signal nor the
+/// process until something observes the signal.
+fn start_timeout(
   scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut _ret: v8::ReturnValue,
+  signal: v8::Local<v8::Object>,
+  milliseconds: f64,
 ) {
-  let Ok(signal) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
-    return;
-  };
+  // `NaN` and a negative value run at once, as a timer does.
+  let milliseconds = milliseconds.clamp(0.0, f64::from(i32::MAX));
+  let delay = Duration::from_secs_f64(if milliseconds.is_nan() {
+    0.0
+  } else {
+    milliseconds / 1000.0
+  });
+  let weak = v8::Weak::new(scope, signal);
+  let captured = scope.get_continuation_preserved_embedder_data();
+  let captured = v8::Global::new(scope, captured);
+  let timer = yuzuko_core::schedule_host(delay, move |scope| {
+    let Some(signal) = weak.to_local(scope) else {
+      return;
+    };
+    let previous = scope.get_continuation_preserved_embedder_data();
+    let captured = v8::Local::new(scope, &captured);
+    scope.set_continuation_preserved_embedder_data(captured);
+    timeout_fired(scope, signal);
+    scope.set_continuation_preserved_embedder_data(previous);
+  });
+  yuzuko_core::unref_host_timer(timer);
+  if let Some(host) = unsafe { host_ref::<AbortSignal>(scope, signal) } {
+    host.get().timer.set(timer);
+  }
+}
+
+fn timeout_fired(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
   let reason = yuzuko_core::op::new_dom_exception(
     scope,
     "TimeoutError",
@@ -549,6 +588,46 @@ fn timeout_fired(
   )
   .map(Into::into);
   abort_signal(scope, signal, reason);
+  update_timeout(scope, signal);
+}
+
+/// Keeps a timeout signal while something observes it. Only an `abort`
+/// listener keeps the process waiting: a host operation that follows the
+/// signal does so itself for as long as it runs.
+fn update_timeout(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
+  let Some(host) = (unsafe { host_ref::<AbortSignal>(scope, signal) }) else {
+    return;
+  };
+  let host = host.get();
+  let timer = host.timer.get();
+  if timer == 0 {
+    return;
+  }
+  let pending = !host.aborted.get();
+  let listened = pending
+    && (host.base.listens_for("abort")
+      || host.observed.borrow().iter().any(|dependent| {
+        unsafe { v8::cppgc::UnsafePtr::new(dependent) }.is_some_and(|pointer| {
+          unsafe { pointer.as_ref() }.value.base.listens_for("abort")
+        })
+      }));
+  let observed = listened
+    || (pending
+      && (!host.algorithms.borrow().is_empty()
+        || !host.observed.borrow().is_empty()));
+  if listened {
+    yuzuko_core::ref_host_timer(timer);
+  } else if pending {
+    yuzuko_core::unref_host_timer(timer);
+  }
+  let kept = observed.then(|| v8::Global::new(scope, signal));
+  TIMEOUTS.with(|slot| {
+    let mut timeouts = slot.borrow_mut();
+    match kept {
+      Some(signal) => timeouts.insert(timer, signal),
+      None => timeouts.remove(&timer),
+    }
+  });
 }
 
 fn adopt<'s>(
@@ -687,7 +766,31 @@ fn link_root(
       dependents.push(v8::cppgc::WeakMember::new(&dependent_ptr));
     }
   }
+  hold_timeout_source(scope, dependent, &unsafe { source.as_ref() }.value);
   sync_observers(scope, dependent);
+}
+
+fn hold_timeout_source(
+  scope: &mut v8::PinScope,
+  dependent: v8::Local<v8::Object>,
+  source: &AbortSignal,
+) {
+  let timer = source.timer.get();
+  if timer == 0 {
+    return;
+  }
+  let wrapper = source
+    .wrapper
+    .borrow()
+    .as_ref()
+    .and_then(|reference| traced_local(scope, reference));
+  if let Some(wrapper) = wrapper
+    && let Some(name) =
+      v8::String::new(scope, &format!("yuzuko.abortSource.{timer}"))
+  {
+    let name = v8::Private::for_api(scope, Some(name));
+    dependent.set_private(scope, name, wrapper.into());
+  }
 }
 
 fn weak_contains(

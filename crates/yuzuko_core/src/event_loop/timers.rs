@@ -18,8 +18,16 @@ pub fn install(scope: &mut v8::PinScope) {
   js::set_function(scope, global, "clearInterval", clear_timer);
 }
 
+/// Every timer but the host timers that [`unref_host_timer`] marked, which
+/// nothing waits for.
 pub fn count() -> usize {
-  host::with(|state| state.timers.len())
+  host::with(|state| {
+    state
+      .timers
+      .iter()
+      .filter(|timer| timer.id > 0 || !state.timer_unref.contains(&timer.id))
+      .count()
+  })
 }
 
 /// Referenced `setTimeout` and `setInterval` timers. Host timers use a
@@ -335,6 +343,13 @@ pub fn schedule_host(
 pub fn unref_host_timer(id: i32) {
   host::with_mut(|state| {
     state.timer_unref.insert(id);
+  });
+}
+
+/// Undoes [`unref_host_timer`].
+pub fn ref_host_timer(id: i32) {
+  host::with_mut(|state| {
+    state.timer_unref.remove(&id);
   });
 }
 

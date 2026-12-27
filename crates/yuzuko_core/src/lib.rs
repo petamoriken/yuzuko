@@ -83,8 +83,9 @@ pub use event_loop::jobs::{
   spawn,
 };
 pub use event_loop::timers::{
-  cancel_host, referenced_timeouts, schedule_animation_callback,
-  schedule_callback, schedule_host, unref_host_timer,
+  cancel_host, ref_host_timer, referenced_timeouts,
+  schedule_animation_callback, schedule_callback, schedule_host,
+  unref_host_timer,
 };
 pub use extensions::{
   add_extension, on_quiesce, on_realm_drop, on_reload, on_reload_scope,

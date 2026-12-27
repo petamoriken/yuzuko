@@ -543,6 +543,10 @@ When every pending timer is unreferenced and nothing else keeps the process aliv
 
 Timers that the runtime creates for itself cannot be changed by these functions. A dedicated worker has both functions. Neither requires a permission.
 
+### `AbortSignal.timeout` lifetime
+
+The timer of `AbortSignal.timeout(ms)` keeps the process alive only while the signal, or a signal that `AbortSignal.any` made from it, has an `abort` listener or an `onabort` handler. A pending operation that received the signal, such as `fetch`, keeps the process alive for as long as it runs. A signal that nothing observes and script cannot reach is collected, and never aborts.
+
 ### Process exit
 
 `Yuzuko.exit(code)` ends the process with status `code` and does not return. An omitted or `undefined` code is 0. `-0` is 0.

@@ -159,3 +159,60 @@ Yuzuko.test("abort reaches a pending fetch after a collection", async () => {
     server.close();
   }
 });
+
+// Far enough away that a test which waited for it would not finish.
+const LATER = 600_000;
+
+Yuzuko.test("an unobserved timeout signal can be collected", async () => {
+  const refs = Array.from({ length: 4 }, () => {
+    const signal = AbortSignal.timeout(LATER);
+    signal.throwIfAborted();
+    return new WeakRef(signal);
+  });
+  assert(await freed(refs), "the signals are still alive");
+});
+
+Yuzuko.test("a timeout signal is freed once its listener goes", async () => {
+  const refs = Array.from({ length: 4 }, () => {
+    const signal = AbortSignal.timeout(LATER);
+    const listener = () => {};
+    signal.addEventListener("abort", listener);
+    signal.removeEventListener("abort", listener);
+    const any = AbortSignal.any([AbortSignal.timeout(LATER)]);
+    any.onabort = () => {};
+    any.onabort = null;
+    return new WeakRef(any);
+  });
+  assert(await freed(refs), "the signals are still alive");
+});
+
+Yuzuko.test("a dropped timeout signal with a listener aborts", async () => {
+  await new Promise<void>((resolve) => {
+    AbortSignal.timeout(20).onabort = () => resolve();
+    gc();
+  });
+  await new Promise<void>((resolve) => {
+    AbortSignal.any([AbortSignal.timeout(20)]).onabort = () => resolve();
+    gc();
+  });
+});
+
+Yuzuko.test("a signal made from a timeout signal still aborts", async () => {
+  const signal = AbortSignal.any([AbortSignal.timeout(20)]);
+  await collect();
+  await new Promise<void>((resolve) => setTimeout(resolve, 60));
+  assert(signal.aborted, "not aborted");
+});
+
+Yuzuko.test("a timeout signal aborts a pending fetch", async () => {
+  // Nothing answers the request.
+  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
+  try {
+    const error = await fetch(`http://127.0.0.1:${server.addr.port}/`, {
+      signal: AbortSignal.timeout(50),
+    }).catch((error: Error) => error.name);
+    assert(error === "TimeoutError", `${error}`);
+  } finally {
+    server.close();
+  }
+});
