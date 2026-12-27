@@ -290,9 +290,9 @@ pub(crate) fn make_param(
 }
 
 pub(crate) fn param_js(scope: &mut v8::PinScope, id: u64) -> Js {
-  engine::param_object(id)
+  engine::param_object(scope, id)
     .map(|object| {
-      let local: v8::Local<v8::Value> = v8::Local::new(scope, object).into();
+      let local: v8::Local<v8::Value> = object.into();
       Js(v8::Global::new(scope, local))
     })
     .unwrap_or_else(|| Js::null(scope))
@@ -313,6 +313,12 @@ unsafe impl v8::cppgc::GarbageCollected for AudioBuffer {
 
   fn get_name(&self) -> &'static std::ffi::CStr {
     c"AudioBuffer"
+  }
+}
+
+impl Drop for AudioBuffer {
+  fn drop(&mut self) {
+    engine::release_buffer(self.id);
   }
 }
 
@@ -896,7 +902,13 @@ fn start_source(
   } else {
     None
   };
-  engine::source_start(scope, id, when, offset, duration).map_err(op_fault)
+  // Held first: a source can end inside `start`.
+  let held = engine::hold_node(scope, id);
+  let started = engine::source_start(scope, id, when, offset, duration);
+  if started.is_err() && held {
+    engine::unhold_node(id);
+  }
+  started.map_err(op_fault)
 }
 
 pub(crate) fn remember(
@@ -905,6 +917,7 @@ pub(crate) fn remember(
   object: v8::Local<v8::Object>,
 ) {
   engine::set_node_object(scope, id, object);
+  engine::sweep_nodes(scope);
 }
 
 #[repr(C)]
@@ -3089,10 +3102,9 @@ impl AudioWorkletNode {
     engine::set_node_port(id, port);
     let mut entries = Vec::new();
     for (name, param_id) in listed {
-      let Some(object) = engine::param_object(param_id) else {
+      let Some(object) = engine::param_object(scope, param_id) else {
         continue;
       };
-      let object = v8::Local::new(scope, object);
       entries.push((name, v8::Local::<v8::Value>::from(object)));
     }
     let map = yuzuko_core::readonly_value_map(scope, "AudioParamMap", entries)

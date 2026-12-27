@@ -295,6 +295,17 @@ fn abort_memory() {
 }
 
 #[test]
+#[cfg(feature = "audio")]
+fn audio_memory() {
+  run(Suite {
+    file: "audio/memory_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 6,
+  });
+}
+
+#[test]
 #[cfg(feature = "canvas")]
 fn canvas_memory() {
   run(Suite {

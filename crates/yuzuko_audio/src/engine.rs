@@ -539,7 +539,13 @@ struct NodeRecord {
   interpretation: Interpretation,
   kind: Kind,
   connections: Vec<Connection>,
+  /// Held while the host dispatches events to the node: the destination, a
+  /// worklet node, and a source between `start` and `ended`.
   object: Option<v8::Global<v8::Object>>,
+  /// The wrapper, whether or not the host holds it.
+  wrapper: Option<v8::Weak<v8::Object>>,
+  /// The frame at which a sweep first found this node without an input.
+  quiet_since: Option<u64>,
   port: Option<v8::Global<v8::Object>>,
   parameters: Option<v8::Global<v8::Object>>,
   ended: bool,
@@ -556,7 +562,9 @@ pub struct ParamRecord {
   k_only: bool,
   context: u64,
   events: Vec<AutomationEvent>,
+  /// Held until a node wrapper or nothing else takes it over.
   object: Option<v8::Global<v8::Object>>,
+  wrapper: Option<v8::Weak<v8::Object>>,
 }
 
 struct ChannelData {
@@ -726,6 +734,8 @@ thread_local! {
 
 pub fn clear() {
   playback::clear();
+  SWEEP_AT.set(MIN_SWEEP);
+  RELEASED_BUFFERS.with(|slot| slot.borrow_mut().clear());
   CONTEXTS.with(|slot| slot.borrow_mut().clear());
   NODES.with(|slot| slot.borrow_mut().clear());
   PARAMS.with(|slot| slot.borrow_mut().clear());
@@ -840,6 +850,204 @@ pub struct NodeShell {
   pub interpretation: &'static str,
 }
 
+/// The params a node owns.
+fn param_ids(kind: &Kind) -> Vec<u64> {
+  match kind {
+    Kind::Gain { param } => vec![*param],
+    Kind::Constant { offset, .. } => vec![*offset],
+    Kind::Oscillator {
+      frequency, detune, ..
+    } => vec![*frequency, *detune],
+    Kind::Buffer { rate, detune, .. } => vec![*rate, *detune],
+    Kind::Delay { delay, .. } => vec![*delay],
+    Kind::Biquad {
+      frequency,
+      detune,
+      q,
+      gain,
+      ..
+    } => vec![*frequency, *detune, *q, *gain],
+    Kind::Panner {
+      position,
+      orientation,
+      ..
+    } => position.iter().chain(orientation).copied().collect(),
+    Kind::StereoPanner { pan } => vec![*pan],
+    Kind::Dynamics {
+      threshold,
+      knee,
+      ratio,
+      attack,
+      release,
+      makeup,
+      ..
+    } => vec![*threshold, *knee, *ratio, *attack, *release, *makeup],
+    _ => Vec::new(),
+  }
+}
+
+/// The fewest nodes worth sweeping.
+const MIN_SWEEP: usize = 64;
+/// How long a filter may ring after its last input is gone.
+const RING_SECONDS: f64 = 30.0;
+
+thread_local! {
+  static SWEEP_AT: Cell<usize> = const { Cell::new(MIN_SWEEP) };
+  /// Buffers whose wrapper was collected.
+  static RELEASED_BUFFERS: RefCell<Vec<u64>> =
+    const { RefCell::new(Vec::new()) };
+}
+
+/// Runs while the garbage collector does, so the record is dropped later.
+pub fn release_buffer(id: u64) {
+  let _ = RELEASED_BUFFERS.try_with(|ids| ids.borrow_mut().push(id));
+}
+
+fn drop_released_buffers() {
+  let ids = RELEASED_BUFFERS.with(|ids| std::mem::take(&mut *ids.borrow_mut()));
+  for id in ids {
+    let record = BUFFERS.with(|buffers| buffers.borrow_mut().remove(&id));
+    drop(record);
+  }
+}
+
+/// Removes nodes that script cannot reach and that can never change what is
+/// heard again. Runs when the node count has doubled since the last sweep.
+pub fn sweep_nodes(scope: &mut v8::PinScope) {
+  if NODES.with(|nodes| nodes.borrow().len()) < SWEEP_AT.get() {
+    return;
+  }
+  loop {
+    let removable = removable_nodes(scope);
+    if removable.is_empty() {
+      break;
+    }
+    remove_nodes(&removable);
+  }
+  let len = NODES.with(|nodes| nodes.borrow().len());
+  SWEEP_AT.set((len * 2).max(MIN_SWEEP));
+}
+
+fn removable_nodes(scope: &mut v8::PinScope) -> HashSet<u64> {
+  NODES.with(|nodes| {
+    let mut nodes = nodes.borrow_mut();
+    let fed: HashSet<u64> = nodes
+      .values()
+      .flat_map(|node| &node.connections)
+      .filter_map(|connection| match connection.target {
+        ConnTarget::Node { id, .. } => Some(id),
+        ConnTarget::Param(_) => None,
+      })
+      .collect();
+    let mut removable = HashSet::new();
+    for (id, node) in nodes.iter_mut() {
+      if matches!(
+        node.kind,
+        Kind::Destination | Kind::Worklet { .. } | Kind::StreamOut { .. }
+      ) || node.object.is_some()
+        || node
+          .wrapper
+          .as_ref()
+          .is_none_or(|wrapper| wrapper.to_local(scope).is_some())
+        || PARAMS.with(|params| {
+          let params = params.borrow();
+          param_ids(&node.kind).iter().any(|param| {
+            params.get(param).is_some_and(|param| {
+              param
+                .wrapper
+                .as_ref()
+                .is_some_and(|wrapper| wrapper.to_local(scope).is_some())
+            })
+          })
+        })
+      {
+        continue;
+      }
+      // An unheld source was never started, or has ended. An unheard node
+      // cannot be connected again, as script cannot reach it.
+      let silent = node.connections.is_empty()
+        || match node.kind {
+          Kind::Constant { .. }
+          | Kind::Oscillator { .. }
+          | Kind::Buffer { .. } => true,
+          Kind::Gain { .. }
+          | Kind::StereoPanner { .. }
+          | Kind::Merger
+          | Kind::Splitter
+          | Kind::Analyser { .. } => !fed.contains(id),
+          Kind::Delay { .. }
+          | Kind::Biquad { .. }
+          | Kind::Iir { .. }
+          | Kind::Panner { .. }
+          | Kind::Convolver { .. }
+          | Kind::Dynamics { .. } => !fed.contains(id) && rung_out(*id, node),
+          // A curve can turn silence into a signal.
+          _ => false,
+        };
+      if silent {
+        removable.insert(*id);
+      }
+    }
+    removable
+  })
+}
+
+/// Whether a node without an input has had time to fall silent.
+fn rung_out(id: u64, node: &mut NodeRecord) -> bool {
+  let Some((frame, rate)) = CONTEXTS.with(|contexts| {
+    contexts
+      .borrow()
+      .get(&node.context)
+      .map(|context| (context.frame, context.sample_rate))
+  }) else {
+    return false;
+  };
+  let since = *node.quiet_since.get_or_insert(frame);
+  let delayed = match node.kind {
+    Kind::Delay { frames, .. } => frames as u64,
+    _ => 0,
+  };
+  let impulse = TAILS.with(|tails| match tails.borrow().get(&id) {
+    Some(Tail::Convolver { kernels, .. }) => {
+      kernels.iter().map(Vec::len).max().unwrap_or(0) as u64
+    }
+    _ => 0,
+  });
+  let grace = delayed.max(impulse) + (RING_SECONDS * rate) as u64;
+  frame.saturating_sub(since) > grace
+}
+
+fn remove_nodes(ids: &HashSet<u64>) {
+  let removed: Vec<NodeRecord> = NODES.with(|nodes| {
+    let mut nodes = nodes.borrow_mut();
+    ids.iter().filter_map(|id| nodes.remove(id)).collect()
+  });
+  let params: HashSet<u64> = removed
+    .iter()
+    .flat_map(|node| param_ids(&node.kind))
+    .collect();
+  PARAMS.with(|slot| {
+    slot.borrow_mut().retain(|id, _| !params.contains(id));
+  });
+  NODES.with(|nodes| {
+    for node in nodes.borrow_mut().values_mut() {
+      node
+        .connections
+        .retain(|connection| match connection.target {
+          ConnTarget::Node { id, .. } => !ids.contains(&id),
+          ConnTarget::Param(param) => !params.contains(&param),
+        });
+    }
+  });
+  for id in ids {
+    TAILS.with(|slot| slot.borrow_mut().remove(id));
+    CURVES.with(|slot| slot.borrow_mut().remove(id));
+    CONVOLVER_BUFFERS.with(|slot| slot.borrow_mut().remove(id));
+    SOURCE_BUFFERS.with(|slot| slot.borrow_mut().remove(id));
+    MUTED.with(|slot| slot.borrow_mut().remove(id));
+  }
+}
+
 pub fn insert_node(id: u64, shell: NodeShell, kind: Kind) {
   let mode = match shell.mode {
     "clamped-max" => ChannelMode::ClampedMax,
@@ -870,6 +1078,8 @@ pub fn insert_node(id: u64, shell: NodeShell, kind: Kind) {
         kind,
         connections: Vec::new(),
         object: None,
+        wrapper: None,
+        quiet_since: None,
         port: None,
         parameters: None,
         ended: false,
@@ -884,9 +1094,53 @@ pub fn set_node_object(
   id: u64,
   object: v8::Local<v8::Object>,
 ) {
+  let wrapper = v8::Weak::new(scope, object);
+  let params = NODES.with(|nodes| {
+    let mut nodes = nodes.borrow_mut();
+    let node = nodes.get_mut(&id)?;
+    node.wrapper = Some(wrapper);
+    if matches!(node.kind, Kind::Destination | Kind::Worklet { .. }) {
+      node.object = Some(v8::Global::new(scope, object));
+    }
+    Some(param_ids(&node.kind))
+  });
+  // The node wrapper takes over its params, so that `gain` keeps returning
+  // the same object for as long as the node wrapper lives.
+  for param in params.unwrap_or_default() {
+    let held =
+      PARAMS.with(|params| params.borrow_mut().get_mut(&param)?.object.take());
+    if let Some(held) = held
+      && let Some(name) =
+        v8::String::new(scope, &format!("yuzuko.audioParam.{param}"))
+    {
+      let key = v8::Private::for_api(scope, Some(name));
+      let held = v8::Local::new(scope, held);
+      object.set_private(scope, key, held.into());
+    }
+  }
+}
+
+/// Keeps the wrapper of a source until its `ended` event. Returns whether this
+/// call started holding it.
+pub fn hold_node(scope: &mut v8::PinScope, id: u64) -> bool {
+  NODES.with(|nodes| {
+    if let Some(node) = nodes.borrow_mut().get_mut(&id)
+      && !node.ended
+      && node.object.is_none()
+      && let Some(wrapper) = node.wrapper.as_ref()
+      && let Some(object) = wrapper.to_local(scope)
+    {
+      node.object = Some(v8::Global::new(scope, object));
+      return true;
+    }
+    false
+  })
+}
+
+pub fn unhold_node(id: u64) {
   NODES.with(|nodes| {
     if let Some(node) = nodes.borrow_mut().get_mut(&id) {
-      node.object = Some(v8::Global::new(scope, object));
+      node.object = None;
     }
   });
 }
@@ -949,6 +1203,7 @@ pub fn insert_param(
         context,
         events: Vec::new(),
         object: None,
+        wrapper: None,
       },
     );
   });
@@ -961,17 +1216,23 @@ pub fn set_param_object(
 ) {
   PARAMS.with(|params| {
     if let Some(param) = params.borrow_mut().get_mut(&id) {
+      param.wrapper = Some(v8::Weak::new(scope, object));
       param.object = Some(v8::Global::new(scope, object));
     }
   });
 }
 
-pub fn param_object(id: u64) -> Option<v8::Global<v8::Object>> {
+pub fn param_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+) -> Option<v8::Local<'s, v8::Object>> {
   PARAMS.with(|params| {
-    params
-      .borrow()
-      .get(&id)
-      .and_then(|param| param.object.clone())
+    let params = params.borrow();
+    let param = params.get(&id)?;
+    match param.object.as_ref() {
+      Some(object) => Some(v8::Local::new(scope, object)),
+      None => param.wrapper.as_ref()?.to_local(scope),
+    }
   })
 }
 
@@ -1588,6 +1849,7 @@ fn apply_param(
 }
 
 pub fn insert_buffer(id: u64, rate: f64, channels: Vec<Vec<f32>>) {
+  drop_released_buffers();
   BUFFERS.with(|buffers| {
     buffers.borrow_mut().insert(
       id,
@@ -4734,7 +4996,8 @@ fn take_ended_objects() -> Vec<v8::Global<v8::Object>> {
     for node in nodes.values_mut() {
       if node.pending_ended && !node.ended {
         node.ended = true;
-        if let Some(object) = node.object.clone() {
+        // A worklet node is never marked ended, so this releases a source.
+        if let Some(object) = node.object.take() {
           objects.push(object);
         }
       }
