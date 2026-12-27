@@ -606,7 +606,7 @@ pub(super) fn tee(
     slot.borrow_mut().insert(
       tee,
       ByteTee {
-        reader: *reader.id,
+        reader: reader.id.raw(),
         branches: [id_a, id_b],
         again: [false, false],
         reading: false,
@@ -619,7 +619,7 @@ pub(super) fn tee(
       },
     );
   });
-  watch_reader_closed(scope, tee, *reader.id);
+  watch_reader_closed(scope, tee, reader.id.raw());
   Ok((branch_a, branch_b))
 }
 
@@ -675,6 +675,7 @@ fn empty_branch(
       super::ReadableStream { id: Pin::new(id) },
     )
   };
+  super::gc::register(scope, id, object);
   Ok(v8::Global::new(scope, object))
 }
 
@@ -2149,11 +2150,11 @@ fn ensure_tee_reader(
   };
   TEES.with(|slot| {
     if let Some(state) = slot.borrow_mut().get_mut(&tee) {
-      state.reader = *new;
+      state.reader = new.raw();
     }
   });
-  watch_reader_closed(scope, tee, *new);
-  Some(*new)
+  watch_reader_closed(scope, tee, new.raw());
+  Some(new.raw())
 }
 
 fn watch_reader_closed(scope: &mut v8::PinScope, tee: u64, reader: u64) {
@@ -2449,7 +2450,7 @@ fn current_byob_view<'s>(
 }
 
 pub(super) struct ReadableStreamBYOBReader {
-  id: Pin,
+  pub(super) id: Pin,
 }
 
 unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBReader {
@@ -2462,6 +2463,11 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBReader {
 
 #[op(inspect = ["closed"])]
 impl ReadableStreamBYOBReader {
+  #[construct_hook]
+  fn hold(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
+    super::gc::register(scope, self.id.raw(), object);
+  }
+
   #[constructor]
   fn new(
     scope: &mut v8::PinScope,
@@ -2478,6 +2484,7 @@ impl ReadableStreamBYOBReader {
     view: v8::Local<v8::Value>,
     options: Option<v8::Local<v8::Value>>,
   ) -> Js {
+    let id = self.id.get(scope);
     let view = yuzuko_core::op::root(scope, view);
     let options = options.map(|value| yuzuko_core::op::root(scope, value));
     let min = match read_min(scope, view, options) {
@@ -2491,7 +2498,7 @@ impl ReadableStreamBYOBReader {
     let state = READERS.with(|slot| {
       slot
         .borrow()
-        .get(&self.id)
+        .get(&id)
         .map(|reader| (reader.released, reader.stream))
     });
     let Some((false, stream)) = state else {
@@ -2514,10 +2521,11 @@ impl ReadableStreamBYOBReader {
     scope: &mut v8::PinScope,
     reason: Option<v8::Local<v8::Value>>,
   ) -> Js {
+    let id = self.id.get(scope);
     let state = READERS.with(|slot| {
       slot
         .borrow()
-        .get(&self.id)
+        .get(&id)
         .map(|reader| (reader.released, reader.stream))
     });
     match state {
@@ -2531,18 +2539,16 @@ impl ReadableStreamBYOBReader {
   }
 
   fn release_lock(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    super::release_reader(scope, *self.id)
+    let id = self.id.get(scope);
+    super::release_reader(scope, id)
   }
 
   #[promise]
   #[getter]
   fn closed(&self, scope: &mut v8::PinScope) -> Js {
-    let promise = READERS.with(|slot| {
-      slot
-        .borrow()
-        .get(&self.id)
-        .map(|reader| reader.closed.clone())
-    });
+    let id = self.id.get(scope);
+    let promise = READERS
+      .with(|slot| slot.borrow().get(&id).map(|reader| reader.closed.clone()));
     match promise {
       Some(promise) => {
         let local = v8::Local::new(scope, &promise);
@@ -2612,7 +2618,7 @@ fn byte_controller<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   stream: u64,
 ) -> v8::Local<'s, v8::Value> {
-  super::cached_controller(scope, stream, None, |scope| {
+  super::cached_controller(scope, stream, |scope| {
     let controller = unsafe {
       yuzuko_core::op::wrap_instance(
         scope,
@@ -2621,6 +2627,7 @@ fn byte_controller<'s>(
         },
       )
     };
+    super::gc::register(scope, stream, controller);
     controller.into()
   })
 }
@@ -2644,11 +2651,13 @@ impl ReadableByteStreamController {
     scope: &mut v8::PinScope,
     chunk: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    enqueue_view(scope, *self.stream, chunk, true)
+    let stream = self.stream.get(scope);
+    enqueue_view(scope, stream, chunk, true)
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
-    controller_close(scope, *self.stream)
+    let stream = self.stream.get(scope);
+    controller_close(scope, stream)
   }
 
   fn error(
@@ -2656,18 +2665,21 @@ impl ReadableByteStreamController {
     scope: &mut v8::PinScope,
     error: Option<v8::Local<v8::Value>>,
   ) -> Result<(), OpError> {
+    let stream = self.stream.get(scope);
     let error = error.unwrap_or_else(|| v8::undefined(scope).into());
-    error_controller(scope, *self.stream, error)
+    error_controller(scope, stream, error)
   }
 
   #[getter]
-  fn desired_size(&self) -> Option<f64> {
-    desired_size(*self.stream)
+  fn desired_size(&self, scope: &mut v8::PinScope) -> Option<f64> {
+    let stream = self.stream.get(scope);
+    desired_size(stream)
   }
 
   #[getter]
   fn byob_request(&self, scope: &mut v8::PinScope) -> Js {
-    if let Some(object) = ensure_byob_request(scope, *self.stream) {
+    let stream = self.stream.get(scope);
+    if let Some(object) = ensure_byob_request(scope, stream) {
       let local = v8::Local::new(scope, &object);
       return Js::new(scope, local);
     }
@@ -2700,17 +2712,14 @@ unsafe impl v8::cppgc::GarbageCollected for ReadableStreamBYOBRequest {
 impl ReadableStreamBYOBRequest {
   #[getter]
   fn view(&self, scope: &mut v8::PinScope) -> Js {
-    let current = BYTES.with(|slot| {
-      slot
-        .borrow()
-        .get(&self.stream)
-        .map(|byte| byte.byob_generation)
-    });
+    let stream = self.stream.get(scope);
+    let current = BYTES
+      .with(|slot| slot.borrow().get(&stream).map(|byte| byte.byob_generation));
     if current != Some(self.generation) {
       let value: v8::Local<v8::Value> = v8::null(scope).into();
       return Js(v8::Global::new(scope, value));
     }
-    match current_byob_view(scope, *self.stream) {
+    match current_byob_view(scope, stream) {
       Some(view) => Js(v8::Global::new(scope, view)),
       None => {
         let value: v8::Local<v8::Value> = v8::null(scope).into();
@@ -2724,14 +2733,15 @@ impl ReadableStreamBYOBRequest {
     scope: &mut v8::PinScope,
     bytes_written: f64,
   ) -> Result<(), OpError> {
-    self.require_current()?;
+    let stream = self.stream.get(scope);
+    self.require_current(scope)?;
     if !bytes_written.is_finite()
       || bytes_written < 0.0
       || bytes_written.fract() != 0.0
     {
       return Err(OpError::type_("bytesWritten is invalid"));
     }
-    respond(scope, *self.stream, bytes_written as usize)
+    respond(scope, stream, bytes_written as usize)
   }
 
   fn respond_with_new_view(
@@ -2739,19 +2749,17 @@ impl ReadableStreamBYOBRequest {
     scope: &mut v8::PinScope,
     view: v8::Local<v8::Value>,
   ) -> Result<(), OpError> {
-    self.require_current()?;
-    respond_with_view(scope, *self.stream, view)
+    let stream = self.stream.get(scope);
+    self.require_current(scope)?;
+    respond_with_view(scope, stream, view)
   }
 }
 
 impl ReadableStreamBYOBRequest {
-  fn require_current(&self) -> Result<(), OpError> {
-    let current = BYTES.with(|slot| {
-      slot
-        .borrow()
-        .get(&self.stream)
-        .map(|byte| byte.byob_generation)
-    });
+  fn require_current(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
+    let stream = self.stream.get(scope);
+    let current = BYTES
+      .with(|slot| slot.borrow().get(&stream).map(|byte| byte.byob_generation));
     if current == Some(self.generation) {
       Ok(())
     } else {
@@ -2873,7 +2881,7 @@ fn controller_stream(
   let host = unsafe {
     yuzuko_core::op::host_ref::<ReadableByteStreamController>(scope, controller)
   }?;
-  Some(*host.get().stream)
+  Some(host.get().stream.get(scope))
 }
 
 fn write_bytes(

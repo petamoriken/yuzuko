@@ -51,7 +51,7 @@ fn read_chunk(id: u64, source: BlobSource, cursor: u64) {
       (source, chunk)
     },
     move |scope, result| {
-      let id = *pin;
+      let id = pin.raw();
       if !super::byte_stream_open(id) {
         return;
       }
@@ -121,7 +121,7 @@ pub(super) fn read_whole(
   yuzuko_core::spawn(
     move || source.read_all(),
     move |scope, result| {
-      let id = *pin;
+      let id = pin.raw();
       let resolver = v8::Local::new(scope, &resolver);
       match result {
         Ok(Ok(bytes)) => {

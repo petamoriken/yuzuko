@@ -5,9 +5,15 @@
 //! [`Pin`] instead. An entry is removed once no pinned or pending id leads to
 //! it. Following the ids, rather than counting them, also frees a stream and
 //! its reader, or both sides of a transform, which refer to each other.
+//!
+//! The source and sink callbacks often refer back to their stream. While only
+//! JavaScript objects hold a group of linked ids, its callbacks move off the
+//! `Global`s into an array that those objects hold, so that V8 can collect the
+//! whole cycle. [`Pin::get`] moves them back before a method uses the stream,
+//! and everything else that can keep a stream alive starts in such a method.
 
 use std::cell::Cell;
-use std::ops::Deref;
+use std::rc::Rc;
 
 use super::*;
 
@@ -20,6 +26,15 @@ thread_local! {
   static PINS: RefCell<IdMap<u32>> = RefCell::new(IdMap::default());
   /// Pins released since the last sweep.
   static RELEASED: Cell<usize> = const { Cell::new(0) };
+  /// Pins of new ids since the last sweep. A stream whose callbacks refer to
+  /// it releases no pin until a sweep has moved them.
+  static CREATED: Cell<usize> = const { Cell::new(0) };
+  /// The JavaScript objects holding a pin, by id.
+  static WRAPPERS: RefCell<IdMap<Vec<v8::Weak<v8::Object>>>> =
+    RefCell::new(IdMap::default());
+  /// The array holding the callbacks of each parked id.
+  static PARKED: RefCell<IdMap<Rc<Parked>>> = RefCell::new(IdMap::default());
+  static PARKED_COUNT: Cell<usize> = const { Cell::new(0) };
   /// Entries that survived the last sweep, so that sweeping stays amortized.
   static LIVE: Cell<usize> = const { Cell::new(0) };
   static SCHEDULED: Cell<bool> = const { Cell::new(false) };
@@ -30,22 +45,33 @@ pub(crate) struct Pin(u64);
 
 impl Pin {
   pub(crate) fn new(id: u64) -> Self {
-    PINS.with(|slot| *slot.borrow_mut().entry(id).or_insert(0) += 1);
+    PINS.with(|slot| {
+      let mut pins = slot.borrow_mut();
+      let count = pins.entry(id).or_insert_with(|| {
+        CREATED.set(CREATED.get() + 1);
+        0
+      });
+      *count += 1;
+    });
     Self(id)
+  }
+
+  /// The id of a stream the host has just created, or that stays pinned by
+  /// the host, so that it is never parked.
+  pub(crate) fn raw(&self) -> u64 {
+    self.0
+  }
+
+  /// The id, ready to be used: its callbacks are back in place.
+  pub(crate) fn get(&self, scope: &mut v8::PinScope) -> u64 {
+    revive(scope, self.0);
+    self.0
   }
 }
 
 impl Clone for Pin {
   fn clone(&self) -> Self {
     Self::new(self.0)
-  }
-}
-
-impl Deref for Pin {
-  type Target = u64;
-
-  fn deref(&self) -> &u64 {
-    &self.0
   }
 }
 
@@ -70,13 +96,18 @@ pub(super) fn clear() {
   PINS.with(|slot| slot.borrow_mut().clear());
   RELEASED.set(0);
   LIVE.set(0);
+  CREATED.set(0);
+  WRAPPERS.with(|slot| slot.borrow_mut().clear());
+  PARKED.with(|slot| slot.borrow_mut().clear());
+  PARKED_COUNT.set(0);
   SCHEDULED.set(false);
 }
 
 /// Queues a sweep when enough pins were released. A microtask runs it, so no
 /// stream operation is on the stack and holding a bare id.
 pub(super) fn schedule(scope: &mut v8::PinScope) {
-  if SCHEDULED.get() || RELEASED.get() < LIVE.get().max(MIN_RELEASED) {
+  let changed = RELEASED.get().max(CREATED.get());
+  if SCHEDULED.get() || changed < LIVE.get().max(MIN_RELEASED) {
     return;
   }
   let Some(function) = v8::Function::new(scope, run) else {
@@ -86,16 +117,300 @@ pub(super) fn schedule(scope: &mut v8::PinScope) {
   scope.enqueue_microtask(function);
 }
 
-/// The one controller of a stream, which holds a [`Pin`] on it.
-///
-/// While something else holds the stream, the handle is strong, so that the
-/// source sees the same object each time. Once only the controller holds it,
-/// the handle is weak: script can still keep the controller, and with it the
-/// stream.
+/// Records `object` as a JavaScript holder of a pin on `id`.
+pub(super) fn register(
+  scope: &mut v8::PinScope,
+  id: u64,
+  object: v8::Local<v8::Object>,
+) {
+  let weak = v8::Weak::new(scope, object);
+  WRAPPERS.with(|slot| slot.borrow_mut().entry(id).or_default().push(weak));
+}
+
+/// The callbacks of one group of linked ids.
+struct Parked {
+  ids: Vec<u64>,
+  /// `[id, Slot, value]` triples. The objects holding the ids hold the array.
+  array: v8::Weak<v8::Array>,
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+  Pull,
+  Cancel,
+  ReadSize,
+  WriteSize,
+  Write,
+  Close,
+  Abort,
+  AbortController,
+  Transform,
+  Flush,
+  TransformCancel,
+  Controller,
+}
+
+const SLOTS: [Slot; 12] = [
+  Slot::Pull,
+  Slot::Cancel,
+  Slot::ReadSize,
+  Slot::WriteSize,
+  Slot::Write,
+  Slot::Close,
+  Slot::Abort,
+  Slot::AbortController,
+  Slot::Transform,
+  Slot::Flush,
+  Slot::TransformCancel,
+  Slot::Controller,
+];
+
+type Values<'s> = Vec<v8::Local<'s, v8::Value>>;
+
+fn take_value<'s, T>(
+  scope: &mut v8::PinScope<'s, '_>,
+  values: &mut Values<'s>,
+  id: u64,
+  slot: Slot,
+  global: &mut Option<v8::Global<T>>,
+) where
+  v8::Local<'s, T>: Into<v8::Local<'s, v8::Value>>,
+{
+  if let Some(global) = global.take() {
+    let value = v8::Local::new(scope, &global).into();
+    push_value(scope, values, id, slot, value);
+  }
+}
+
+fn push_value<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  values: &mut Values<'s>,
+  id: u64,
+  slot: Slot,
+  value: v8::Local<'s, v8::Value>,
+) {
+  values.push(v8::Number::new(scope, id as f64).into());
+  values.push(v8::Integer::new(scope, slot as i32).into());
+  values.push(value);
+}
+
+fn parked_key<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Private>> {
+  let name = v8::String::new(scope, "yuzuko.streamCallbacks")?;
+  Some(v8::Private::for_api(scope, Some(name)))
+}
+
+/// Moves the callbacks of the linked ids `ids` to the objects holding them.
+fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
+  if PARKED.with(|slot| {
+    let parked = slot.borrow();
+    ids.iter().any(|id| parked.contains_key(id))
+  }) {
+    return;
+  }
+  let holders: Vec<v8::Local<v8::Object>> = WRAPPERS.with(|slot| {
+    let wrappers = slot.borrow();
+    ids
+      .iter()
+      .filter_map(|id| wrappers.get(id))
+      .flatten()
+      .filter_map(|weak| weak.to_local(scope))
+      .collect()
+  });
+  let Some(key) = parked_key(scope) else {
+    return;
+  };
+  if holders.is_empty() {
+    return;
+  }
+  let mut values = Values::new();
+  for &id in &ids {
+    READS.with(|slot| {
+      if let Some(state) = slot.borrow_mut().get_mut(&id) {
+        take_value(scope, &mut values, id, Slot::Pull, &mut state.pull_fn);
+        take_value(scope, &mut values, id, Slot::Cancel, &mut state.cancel_fn);
+        take_value(scope, &mut values, id, Slot::ReadSize, &mut state.size_fn);
+      }
+    });
+    WRITES.with(|slot| {
+      if let Some(state) = slot.borrow_mut().get_mut(&id) {
+        let size = &mut state.size_fn;
+        take_value(scope, &mut values, id, Slot::WriteSize, size);
+        let abort_controller = &mut state.abort_controller;
+        let slot = Slot::AbortController;
+        take_value(scope, &mut values, id, slot, abort_controller);
+        if let Sink::Js {
+          write,
+          close,
+          abort,
+        } = &mut state.sink
+        {
+          take_value(scope, &mut values, id, Slot::Write, write);
+          take_value(scope, &mut values, id, Slot::Close, close);
+          take_value(scope, &mut values, id, Slot::Abort, abort);
+        }
+      }
+    });
+    TRANSFORMS.with(|slot| {
+      if let Some(link) = slot.borrow_mut().get_mut(&id) {
+        let transform = &mut link.transform;
+        take_value(scope, &mut values, id, Slot::Transform, transform);
+        take_value(scope, &mut values, id, Slot::Flush, &mut link.flush);
+        let cancel = &mut link.cancel;
+        take_value(scope, &mut values, id, Slot::TransformCancel, cancel);
+      }
+    });
+    CONTROLLERS.with(|slot| {
+      if let Some(controller) = slot.borrow_mut().get_mut(&id)
+        && let Some(local) = controller.local(scope)
+      {
+        push_value(scope, &mut values, id, Slot::Controller, local);
+        controller.set_strong(scope, false);
+      }
+    });
+  }
+  let array = v8::Array::new_with_elements(scope, &values);
+  for holder in holders {
+    holder.set_private(scope, key, array.into());
+  }
+  let parked = Rc::new(Parked {
+    array: v8::Weak::new(scope, array),
+    ids,
+  });
+  PARKED.with(|slot| {
+    let mut map = slot.borrow_mut();
+    for &id in &parked.ids {
+      map.insert(id, Rc::clone(&parked));
+    }
+    PARKED_COUNT.set(map.len());
+  });
+}
+
+fn local_of<'s, T>(
+  scope: &mut v8::PinScope<'s, '_>,
+  value: v8::Local<'s, v8::Value>,
+) -> Option<v8::Global<T>>
+where
+  v8::Local<'s, T>: TryFrom<v8::Local<'s, v8::Value>>,
+{
+  let local = v8::Local::<T>::try_from(value).ok()?;
+  Some(v8::Global::new(scope, local))
+}
+
+/// Moves the callbacks of `id`, and of the ids parked with it, back.
+pub(super) fn revive(scope: &mut v8::PinScope, id: u64) {
+  if PARKED_COUNT.get() == 0 {
+    return;
+  }
+  let Some(parked) = PARKED.with(|slot| {
+    let mut map = slot.borrow_mut();
+    let parked = map.get(&id).cloned()?;
+    for id in &parked.ids {
+      map.remove(id);
+    }
+    PARKED_COUNT.set(map.len());
+    Some(parked)
+  }) else {
+    return;
+  };
+  // Without the array nothing holds these ids, and a sweep frees them.
+  let Some(array) = parked.array.to_local(scope) else {
+    return;
+  };
+  for start in (0..array.length()).step_by(3) {
+    let (Some(id), Some(slot), Some(value)) = (
+      array.get_index(scope, start),
+      array.get_index(scope, start + 1),
+      array.get_index(scope, start + 2),
+    ) else {
+      continue;
+    };
+    let id = id.number_value(scope).unwrap_or(0.0) as u64;
+    let slot = slot.int32_value(scope).unwrap_or(0) as usize;
+    let Some(&slot) = SLOTS.get(slot) else {
+      continue;
+    };
+    restore(scope, id, slot, value);
+  }
+}
+
+fn restore<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  id: u64,
+  slot: Slot,
+  value: v8::Local<'s, v8::Value>,
+) {
+  match slot {
+    Slot::Pull | Slot::Cancel | Slot::ReadSize => {
+      let function = local_of(scope, value);
+      READS.with(|states| {
+        if let Some(state) = states.borrow_mut().get_mut(&id) {
+          match slot {
+            Slot::Pull => state.pull_fn = function,
+            Slot::Cancel => state.cancel_fn = function,
+            _ => state.size_fn = function,
+          }
+        }
+      });
+    }
+    Slot::WriteSize | Slot::Write | Slot::Close | Slot::Abort => {
+      let function = local_of(scope, value);
+      WRITES.with(|states| {
+        let mut states = states.borrow_mut();
+        let Some(state) = states.get_mut(&id) else {
+          return;
+        };
+        if let Slot::WriteSize = slot {
+          state.size_fn = function;
+        } else if let Sink::Js {
+          write,
+          close,
+          abort,
+        } = &mut state.sink
+        {
+          match slot {
+            Slot::Write => *write = function,
+            Slot::Close => *close = function,
+            _ => *abort = function,
+          }
+        }
+      });
+    }
+    Slot::AbortController => {
+      let object = local_of(scope, value);
+      WRITES.with(|states| {
+        if let Some(state) = states.borrow_mut().get_mut(&id) {
+          state.abort_controller = object;
+        }
+      });
+    }
+    Slot::Transform | Slot::Flush | Slot::TransformCancel => {
+      let function = local_of(scope, value);
+      TRANSFORMS.with(|links| {
+        if let Some(link) = links.borrow_mut().get_mut(&id) {
+          match slot {
+            Slot::Transform => link.transform = function,
+            Slot::Flush => link.flush = function,
+            _ => link.cancel = function,
+          }
+        }
+      });
+    }
+    Slot::Controller => {
+      CONTROLLERS.with(|controllers| {
+        if let Some(controller) = controllers.borrow_mut().get_mut(&id) {
+          controller.set_strong(scope, true);
+        }
+      });
+    }
+  }
+}
+
+/// The one controller of a stream. The handle is weak while its stream is
+/// parked, so that the array holding it keeps it instead.
 pub(super) struct CachedController {
   handle: Handle,
-  /// The writable side, which a transform controller pins too.
-  also: Option<u64>,
 }
 
 enum Handle {
@@ -107,11 +422,9 @@ impl CachedController {
   pub(super) fn new(
     scope: &mut v8::PinScope,
     controller: v8::Local<v8::Value>,
-    also: Option<u64>,
   ) -> Self {
     Self {
       handle: Handle::Strong(v8::Global::new(scope, controller)),
-      also,
     }
   }
 
@@ -162,6 +475,21 @@ impl Graph {
     self.links.entry(b).or_default().push(a);
   }
 
+  /// Adds to `seen` what `id` leads to, and returns what was added.
+  fn reach_from(&mut self, id: u64, seen: &mut IdSet) -> Vec<u64> {
+    let mut added = Vec::new();
+    self.roots.push(id);
+    while let Some(id) = self.roots.pop() {
+      if seen.insert(id) {
+        added.push(id);
+        if let Some(next) = self.links.remove(&id) {
+          self.roots.extend(next);
+        }
+      }
+    }
+    added
+  }
+
   /// Adds to `seen` what the roots lead to.
   fn reach(&mut self, seen: &mut IdSet) {
     while let Some(id) = self.roots.pop() {
@@ -190,27 +518,28 @@ pub(super) fn take_unreached<V>(
   })
 }
 
-/// The links between ids, and the roots other than live controllers. The ids
-/// those pin are returned apart.
+/// The links between ids, and the roots other than JavaScript objects. The ids
+/// those hold are returned apart.
 fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
   let mut graph = Graph::default();
-  let mut controlled = IdMap::<u32>::default();
-  CONTROLLERS.with(|slot| {
-    for (id, controller) in slot.borrow().iter() {
-      if controller.local(scope).is_none() {
-        continue;
+  let held: IdMap<u32> = WRAPPERS.with(|slot| {
+    let mut wrappers = slot.borrow_mut();
+    let mut held = IdMap::default();
+    wrappers.retain(|id, list| {
+      list.retain(|weak| weak.to_local(scope).is_some());
+      if !list.is_empty() {
+        held.insert(*id, list.len() as u32);
       }
-      for pinned in [Some(*id), controller.also].into_iter().flatten() {
-        *controlled.entry(pinned).or_insert(0) += 1;
-      }
-    }
+      !list.is_empty()
+    });
+    held
   });
   PINS.with(|pins| {
     let pins = pins.borrow();
     graph.roots.extend(
       pins
         .iter()
-        .filter(|(id, n)| **n > controlled.get(*id).copied().unwrap_or(0))
+        .filter(|(id, n)| **n > held.get(*id).copied().unwrap_or(0))
         .map(|(id, _)| *id),
     );
     // A stream that was never pinned has no owner that could release it.
@@ -320,23 +649,34 @@ fn graph(scope: &mut v8::PinScope) -> (Graph, Vec<u64>) {
     }
   });
   byte_stream::link_tees(&mut graph);
-  (graph, controlled.into_keys().collect())
+  (graph, held.into_keys().collect())
 }
 
 fn sweep(scope: &mut v8::PinScope) {
   RELEASED.set(0);
-  let (mut graph, controlled) = graph(scope);
+  CREATED.set(0);
+  let (mut graph, held) = graph(scope);
   let mut reached = IdSet::default();
   graph.reach(&mut reached);
-  CONTROLLERS.with(|slot| {
-    for (id, controller) in slot.borrow_mut().iter_mut() {
-      let held = reached.contains(id);
-      controller.set_strong(scope, held);
-    }
+  // What is rooted gets its callbacks back.
+  let rooted: Vec<u64> = PARKED.with(|slot| {
+    let parked = slot.borrow();
+    parked
+      .keys()
+      .filter(|id| reached.contains(id))
+      .copied()
+      .collect()
   });
-  // A live controller still keeps the state it can act on.
-  graph.roots.extend(controlled);
-  graph.reach(&mut reached);
+  for id in rooted {
+    revive(scope, id);
+  }
+  // A JavaScript object still keeps the state it can act on.
+  for id in held {
+    let group = graph.reach_from(id, &mut reached);
+    if !group.is_empty() {
+      park(scope, group);
+    }
+  }
   drop(take_unreached(&READS, &reached));
   drop(take_unreached(&READERS, &reached));
   drop(take_unreached(&WRITES, &reached));
@@ -358,6 +698,11 @@ fn sweep(scope: &mut v8::PinScope) {
   byte_stream::sweep(&reached);
   file::sweep(&reached);
   PINS.with(|slot| slot.borrow_mut().retain(|id, _| reached.contains(id)));
+  PARKED.with(|slot| {
+    let mut parked = slot.borrow_mut();
+    parked.retain(|id, _| reached.contains(id));
+    PARKED_COUNT.set(parked.len());
+  });
   LIVE.set(
     READS.with(|slot| slot.borrow().len())
       + WRITES.with(|slot| slot.borrow().len()),

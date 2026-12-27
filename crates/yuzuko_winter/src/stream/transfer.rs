@@ -568,7 +568,7 @@ fn readable_id(
   object: v8::Local<v8::Object>,
 ) -> Option<u64> {
   let host = unsafe { host_ref::<ReadableStream>(scope, object) }?;
-  Some(*host.get().id)
+  Some(host.get().id.get(scope))
 }
 
 fn writable_stream_id(
@@ -576,7 +576,7 @@ fn writable_stream_id(
   object: v8::Local<v8::Object>,
 ) -> Option<u64> {
   let host = unsafe { host_ref::<WritableStream>(scope, object) }?;
-  Some(*host.get().id)
+  Some(host.get().id.get(scope))
 }
 
 fn transform_sides(

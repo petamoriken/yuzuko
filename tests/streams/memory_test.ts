@@ -387,3 +387,108 @@ Yuzuko.test("a held stream keeps its controller", async () => {
     throw new Error(`${seen}`);
   }
 });
+
+// The callbacks refer back to their stream or its controller.
+const cyclic: Record<string, () => object> = {
+  "a source that refers to its controller"() {
+    const marker = {};
+    let controller!: ReadableStreamDefaultController;
+    new ReadableStream({
+      start(c) {
+        controller = c;
+      },
+      pull: () => void [controller, marker],
+    });
+    return marker;
+  },
+  "a source that refers to its stream"() {
+    const marker = {};
+    const stream: ReadableStream = new ReadableStream({
+      pull: () => void [stream, marker],
+    });
+    return marker;
+  },
+  "a byte source that refers to its stream"() {
+    const marker = {};
+    const stream: ReadableStream = new ReadableStream({
+      type: "bytes",
+      pull: () => void [stream, marker],
+    });
+    return marker;
+  },
+  "a sink that refers to its writer"() {
+    const marker = {};
+    const writer: WritableStreamDefaultWriter = new WritableStream({
+      write: () => void [writer, marker],
+    }).getWriter();
+    return marker;
+  },
+  "a transformer that refers to its transform"() {
+    const marker = {};
+    const transform: TransformStream = new TransformStream({
+      transform: () => void [transform, marker],
+    });
+    return marker;
+  },
+};
+
+for (const [name, create] of Object.entries(cyclic)) {
+  Yuzuko.test(`${name} is freed`, async () => {
+    if (!await freed(create)) {
+      throw new Error("still alive");
+    }
+  });
+}
+
+// Each is used after sweeps have moved its callbacks.
+Yuzuko.test("callbacks still run after sweeps", async () => {
+  const seen: string[] = [];
+  const marker = (name: string) => void seen.push(name);
+  const stream = new ReadableStream<number>(
+    {
+      pull(controller) {
+        marker("pull");
+        controller.enqueue(1);
+      },
+      cancel: () => marker("cancel"),
+    },
+    { highWaterMark: 0 },
+  );
+  const writer = new WritableStream(
+    { write: () => marker("write"), close: () => marker("close") },
+    { size: () => (marker("size"), 1) },
+  ).getWriter();
+  const { writable, readable } = new TransformStream<number, number>({
+    transform(chunk, controller) {
+      marker("transform");
+      controller.enqueue(chunk);
+    },
+    flush: () => marker("flush"),
+  });
+  const piped = new ReadableStream<number>({
+    start(controller) {
+      controller.enqueue(2);
+      controller.close();
+    },
+  });
+  await sweep();
+  const reader = stream.getReader();
+  await sweep();
+  await reader.read();
+  await sweep();
+  await reader.cancel();
+  await sweep();
+  await writer.write(1);
+  await sweep();
+  await writer.close();
+  await sweep();
+  const output: number[] = [];
+  for await (const chunk of piped.pipeThrough({ writable, readable })) {
+    output.push(chunk);
+    await sweep();
+  }
+  const expected = "pull,cancel,size,write,close,transform,flush";
+  if (seen.join() !== expected || output.join() !== "2") {
+    throw new Error(`${seen} ${output}`);
+  }
+});

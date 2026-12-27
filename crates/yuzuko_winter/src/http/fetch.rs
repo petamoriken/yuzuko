@@ -1928,7 +1928,8 @@ fn arm_http_body(stream: u64, body: crate::http::HttpBody) {
   // nothing else that does.
   let pin = crate::stream::Pin::new(stream);
   let listen = yuzuko_core::listen(move |scope| {
-    pump_http_body(scope, *pin, retained);
+    let id = pin.get(scope);
+    pump_http_body(scope, id, retained);
   });
   let slot = Arc::new(Mutex::new(Some(listen)));
   let wake = Arc::clone(&slot);
@@ -1956,7 +1957,10 @@ impl PausedBody {
       return;
     };
     let stream = crate::stream::Pin::new(self.stream);
-    yuzuko_core::enqueue(move |scope| pump_http_body(scope, *stream, body));
+    yuzuko_core::enqueue(move |scope| {
+      let id = stream.get(scope);
+      pump_http_body(scope, id, body);
+    });
   }
 }
 
