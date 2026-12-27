@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flate2::Compression;
@@ -351,52 +352,76 @@ enum Token {
   CodecError(u64),
 }
 
+/// Hashes a stream, reader, or reaction id. The ids come from `next_id`, so
+/// they need no protection against chosen keys.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+  fn finish(&self) -> u64 {
+    self.0
+  }
+
+  fn write(&mut self, bytes: &[u8]) {
+    for byte in bytes {
+      self.write_u64(u64::from(*byte));
+    }
+  }
+
+  fn write_u64(&mut self, value: u64) {
+    self.0 = (self.0 ^ value).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+  }
+}
+
+type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
+type IdSet = HashSet<u64, BuildHasherDefault<IdHasher>>;
+
 thread_local! {
-  static READS: RefCell<HashMap<u64, ReadableState>> =
-    RefCell::new(HashMap::new());
-  static READERS: RefCell<HashMap<u64, ReaderState>> =
-    RefCell::new(HashMap::new());
-  static WRITES: RefCell<HashMap<u64, WritableState>> =
-    RefCell::new(HashMap::new());
-  static WRITERS: RefCell<HashMap<u64, WriterState>> =
-    RefCell::new(HashMap::new());
-  static REACTIONS: RefCell<HashMap<u64, Token>> =
-    RefCell::new(HashMap::new());
-  static INFLIGHT: RefCell<HashMap<u64, Inflight>> =
-    RefCell::new(HashMap::new());
-  static TEES: RefCell<HashMap<u64, Tee>> = RefCell::new(HashMap::new());
-  static TRANSFORMS: RefCell<HashMap<u64, TransformLink>> =
-    RefCell::new(HashMap::new());
+  static READS: RefCell<IdMap< ReadableState>> =
+    RefCell::new(IdMap::default());
+  static READERS: RefCell<IdMap< ReaderState>> =
+    RefCell::new(IdMap::default());
+  static WRITES: RefCell<IdMap< WritableState>> =
+    RefCell::new(IdMap::default());
+  static WRITERS: RefCell<IdMap< WriterState>> =
+    RefCell::new(IdMap::default());
+  static REACTIONS: RefCell<IdMap< Token>> =
+    RefCell::new(IdMap::default());
+  static INFLIGHT: RefCell<IdMap< Inflight>> =
+    RefCell::new(IdMap::default());
+  static TEES: RefCell<IdMap< Tee>> = RefCell::new(IdMap::default());
+  static TRANSFORMS: RefCell<IdMap< TransformLink>> =
+    RefCell::new(IdMap::default());
   /// Writable id to the text stream's readable backpressure gate.
-  static TEXT_GATES: RefCell<HashMap<u64, TextGate>> =
-    RefCell::new(HashMap::new());
+  static TEXT_GATES: RefCell<IdMap< TextGate>> =
+    RefCell::new(IdMap::default());
   /// Readable id to the text stream's writable id.
-  static TEXT_READABLE: RefCell<HashMap<u64, u64>> =
-    RefCell::new(HashMap::new());
-  static TRANSFORM_WAITS: RefCell<HashMap<u64, TransformWait>> =
-    RefCell::new(HashMap::new());
-  static TRANSFORM_FORWARDS: RefCell<HashMap<u64, TransformForward>> =
-    RefCell::new(HashMap::new());
+  static TEXT_READABLE: RefCell<IdMap< u64>> =
+    RefCell::new(IdMap::default());
+  static TRANSFORM_WAITS: RefCell<IdMap< TransformWait>> =
+    RefCell::new(IdMap::default());
+  static TRANSFORM_FORWARDS: RefCell<IdMap< TransformForward>> =
+    RefCell::new(IdMap::default());
   /// `None` means the transformer start promise fulfilled.
-  static TRANSFORM_STARTS: RefCell<HashMap<u64, Option<v8::Global<v8::Value>>>> =
-    RefCell::new(HashMap::new());
-  static PIPES: RefCell<HashMap<u64, Pipe>> = RefCell::new(HashMap::new());
-  static ABORTS: RefCell<HashMap<u64, AbortFlight>> =
-    RefCell::new(HashMap::new());
-  static BODY_READS: RefCell<HashMap<u64, BodyRead>> =
-    RefCell::new(HashMap::new());
-  static BODY_WAITS: RefCell<HashMap<u64, BodyContinue>> =
-    RefCell::new(HashMap::new());
-  static ITERS: RefCell<HashMap<u64, IterGate>> = RefCell::new(HashMap::new());
-  static OWNING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+  static TRANSFORM_STARTS: RefCell<IdMap< Option<v8::Global<v8::Value>>>> =
+    RefCell::new(IdMap::default());
+  static PIPES: RefCell<IdMap< Pipe>> = RefCell::new(IdMap::default());
+  static ABORTS: RefCell<IdMap< AbortFlight>> =
+    RefCell::new(IdMap::default());
+  static BODY_READS: RefCell<IdMap< BodyRead>> =
+    RefCell::new(IdMap::default());
+  static BODY_WAITS: RefCell<IdMap< BodyContinue>> =
+    RefCell::new(IdMap::default());
+  static ITERS: RefCell<IdMap< IterGate>> = RefCell::new(IdMap::default());
+  static OWNING: RefCell<IdSet> = RefCell::new(IdSet::default());
   static FUNCTION_BIND: RefCell<Option<v8::Global<v8::Function>>> =
     const { RefCell::new(None) };
   /// The `on_fulfill` and `on_reject` functions that each reaction binds.
   static SETTLERS: RefCell<Option<[v8::Global<v8::Function>; 2]>> =
     const { RefCell::new(None) };
   /// Stream id to the controller its underlying callbacks receive.
-  static CONTROLLERS: RefCell<HashMap<u64, v8::Global<v8::Value>>> =
-    RefCell::new(HashMap::new());
+  static CONTROLLERS: RefCell<IdMap< v8::Global<v8::Value>>> =
+    RefCell::new(IdMap::default());
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -2215,15 +2240,14 @@ fn reader_read_with_pull(
   if byte_stream::is_byte(stream) {
     return byte_stream::default_read(scope, reader, stream);
   }
-  READS.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&stream) {
-      state.disturbed = true;
-    }
-  });
   // State wins over anything left in the queue. A chunk enqueued after
   // `close()` or `error()` inside `size()` is not readable.
-  let phase =
-    READS.with(|slot| slot.borrow().get(&stream).map(|state| state.phase));
+  let phase = READS.with(|slot| {
+    slot.borrow_mut().get_mut(&stream).map(|state| {
+      state.disturbed = true;
+      state.phase
+    })
+  });
   match phase {
     Some(Phase::Closed) => {
       let result = read_result(scope, None, true);
@@ -2282,32 +2306,22 @@ fn enqueue_chunk(
   chunk: v8::Local<v8::Value>,
   size: Option<f64>,
 ) -> Result<(), OpError> {
-  let phase =
-    READS.with(|slot| slot.borrow().get(&stream).map(|state| state.phase));
-  match phase {
-    Some(Phase::Closed) => {
-      return Err(OpError::type_("The stream is closed"));
-    }
-    Some(Phase::Errored | Phase::Erroring) => {
-      return Err(OpError::type_("The stream is errored"));
-    }
-    None => return Err(OpError::type_("The stream is closed")),
-    Some(Phase::Readable) => {}
-  }
-  let close_requested = READS.with(|slot| {
+  let state = READS.with(|slot| {
     slot
       .borrow()
       .get(&stream)
-      .is_some_and(|state| state.close_requested)
+      .map(|state| (state.phase, state.close_requested))
   });
-  if close_requested {
-    return Err(OpError::type_("The stream is closed"));
+  match state {
+    Some((Phase::Readable, false)) => {}
+    Some((Phase::Errored | Phase::Erroring, _)) => {
+      return Err(OpError::type_("The stream is errored"));
+    }
+    _ => return Err(OpError::type_("The stream is closed")),
   }
   // Pending reads are observed before `size()`. A read started inside
   // `size()` does not receive this chunk.
-  if read_pending(stream)
-    && let Some(request) = pop_request(stream)
-  {
+  if let Some(request) = pop_request(stream) {
     let resolver = v8::Local::new(scope, &request);
     let resolver = yuzuko_core::op::root(scope, resolver);
     let result = read_result(scope, Some(chunk), false);
@@ -6394,7 +6408,11 @@ fn call<'s>(
     v8::tc_scope!(let tc, scope);
     let function = v8::Local::new(tc, function);
     match function.call(tc, this, args) {
-      Some(value) => Ok(v8::Global::new(tc, value)),
+      // The try-catch does not open a handle scope, so the handle belongs to
+      // `scope` and only its lifetime has to be restated.
+      Some(value) => Ok(unsafe {
+        std::mem::transmute::<v8::Local<v8::Value>, v8::Local<v8::Value>>(value)
+      }),
       None => {
         let thrown = tc.exception().map(|value| v8::Global::new(tc, value));
         Err(thrown)
@@ -6402,7 +6420,7 @@ fn call<'s>(
     }
   };
   match result {
-    Ok(value) => Ok(v8::Local::new(scope, value)),
+    Ok(value) => Ok(value),
     Err(Some(thrown)) => Err(OpError::Thrown(Box::new(thrown))),
     Err(None) => Err(OpError::type_("The callback failed")),
   }
@@ -6680,14 +6698,26 @@ fn writable_id(
   Ok(host.get().id)
 }
 
+fn internalized<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  name: &str,
+) -> v8::Local<'s, v8::String> {
+  v8::String::new_from_one_byte(
+    scope,
+    name.as_bytes(),
+    v8::NewStringType::Internalized,
+  )
+  .unwrap()
+}
+
 fn read_result<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   value: Option<v8::Local<v8::Value>>,
   done: bool,
 ) -> v8::Local<'s, v8::Value> {
   let object = v8::Object::new(scope);
-  let value_key = v8::String::new(scope, "value").unwrap();
-  let done_key = v8::String::new(scope, "done").unwrap();
+  let value_key = internalized(scope, "value");
+  let done_key = internalized(scope, "done");
   let value = value.unwrap_or_else(|| v8::undefined(scope).into());
   let _ = object.create_data_property(scope, value_key.into(), value);
   let _ = object.create_data_property(
@@ -6745,7 +6775,7 @@ pub(super) fn fulfill_resolver(
   resolver: v8::Local<v8::PromiseResolver>,
   value: v8::Local<v8::Value>,
 ) {
-  let key = v8::String::new(scope, "then").unwrap();
+  let key = internalized(scope, "then");
   let armed = arm_then_shadow(scope, value, key);
   resolver.resolve(scope, value);
   if armed && let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
@@ -7221,8 +7251,8 @@ fn read_record<'s>(
 ) -> Option<(bool, v8::Local<'s, v8::Value>)> {
   let object = v8::Local::<v8::Object>::try_from(value).ok()?;
   let object = yuzuko_core::op::root(scope, object);
-  let done_key = v8::String::new(scope, "done").unwrap();
-  let value_key = v8::String::new(scope, "value").unwrap();
+  let done_key = internalized(scope, "done");
+  let value_key = internalized(scope, "value");
   let done = object.get(scope, done_key.into())?;
   let done = done.boolean_value(scope);
   let chunk = object
@@ -8537,7 +8567,7 @@ fn iter_result_done(
   let Ok(object) = v8::Local::<v8::Object>::try_from(result) else {
     return false;
   };
-  let key = v8::String::new(scope, "done").unwrap();
+  let key = internalized(scope, "done");
   object
     .get(scope, key.into())
     .is_some_and(|value| value.boolean_value(scope))

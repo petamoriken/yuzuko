@@ -1,7 +1,6 @@
 //! Streams over a blob whose bytes are on disk. The job pool reads them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use yuzuko_core::op::OpError;
 
@@ -12,10 +11,12 @@ use super::{Phase, READS, byte_stream};
 /// Bytes one read takes from the file.
 const CHUNK: usize = 64 * 1024;
 
+use super::IdMap;
+
 thread_local! {
   /// Streams no read has started on. A body read takes the whole source.
-  static UNTOUCHED: RefCell<HashMap<u64, BlobSource>> =
-    RefCell::new(HashMap::new());
+  static UNTOUCHED: RefCell<IdMap< BlobSource>> =
+    RefCell::new(IdMap::default());
 }
 
 pub(super) fn clear() {

@@ -376,9 +376,12 @@ impl UrlSearchParams {
       return;
     };
     let receiver = this_arg.unwrap_or_else(|| v8::undefined(scope).into());
-    // The callback may mutate these params, so do not hold the borrow.
-    let pairs = self.pairs().clone();
-    for (name, value) in pairs {
+    // The list is live, and the callback may mutate it, so read one pair at a
+    // time without holding the borrow.
+    for index in 0.. {
+      let Some((name, value)) = self.pairs().get(index).cloned() else {
+        return;
+      };
       let Some(name) = v8::String::new(scope, &name) else {
         return;
       };
@@ -502,7 +505,7 @@ pub fn install(scope: &mut v8::PinScope) {
 fn parse_url(input: &str, base: Option<&str>) -> Result<url::Url, String> {
   let parsed = match base {
     Some(base) => {
-      let base = url::Url::parse(base).map_err(|error| error.to_string())?;
+      let base = parse_base(base)?;
       url::Url::options()
         .base_url(Some(&base))
         .parse(input)
@@ -511,6 +514,32 @@ fn parse_url(input: &str, base: Option<&str>) -> Result<url::Url, String> {
     None => url::Url::parse(input).map_err(|error| error.to_string())?,
   };
   Ok(repair_opaque_space(parsed))
+}
+
+const BASE_CACHE_ENTRIES: usize = 4;
+/// A longer base, such as a `data:` URL, is not retained.
+const BASE_CACHE_MAX_LEN: usize = 2048;
+
+thread_local! {
+  /// Recently parsed base URLs, most recent first.
+  static BASES: RefCell<Vec<(String, url::Url)>> =
+    const { RefCell::new(Vec::new()) };
+}
+
+fn parse_base(base: &str) -> Result<url::Url, String> {
+  BASES.with(|slot| {
+    let mut bases = slot.borrow_mut();
+    if let Some(index) = bases.iter().position(|(text, _)| text == base) {
+      bases[..=index].rotate_right(1);
+      return Ok(bases[0].1.clone());
+    }
+    let parsed = url::Url::parse(base).map_err(|error| error.to_string())?;
+    if base.len() <= BASE_CACHE_MAX_LEN {
+      bases.truncate(BASE_CACHE_ENTRIES - 1);
+      bases.insert(0, (base.to_string(), parsed.clone()));
+    }
+    Ok(parsed)
+  })
 }
 
 /// The URL parser encodes a space immediately before `?` or `#` in an opaque

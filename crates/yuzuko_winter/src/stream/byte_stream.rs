@@ -2,7 +2,6 @@
 //! byte-stream tee. Default streams stay in the parent module.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::collections::VecDeque;
 
 use yuzuko_core::op::Js;
@@ -31,10 +30,12 @@ use super::watch_promise;
 /// Runs once when a paused push stream wants more bytes or is canceled.
 pub(super) type Resume = Box<dyn FnOnce()>;
 
+use super::IdMap;
+
 thread_local! {
-  static BYTES: RefCell<HashMap<u64, ByteController>> = RefCell::new(HashMap::new());
-  static TEES: RefCell<HashMap<u64, ByteTee>> = RefCell::new(HashMap::new());
-  static RESUMES: RefCell<HashMap<u64, Resume>> = RefCell::new(HashMap::new());
+  static BYTES: RefCell<IdMap< ByteController>> = RefCell::new(IdMap::default());
+  static TEES: RefCell<IdMap< ByteTee>> = RefCell::new(IdMap::default());
+  static RESUMES: RefCell<IdMap< Resume>> = RefCell::new(IdMap::default());
 }
 
 struct QueueChunk {

@@ -85,3 +85,31 @@ Yuzuko.test("url.searchParams follows the query of its URL", () => {
   params.delete("d");
   expect("");
 });
+
+Yuzuko.test("URLSearchParams.forEach visits the live list", () => {
+  const params = new URLSearchParams("a=1&b=2&c=3");
+  const seen: string[] = [];
+  params.forEach((_value, name) => {
+    seen.push(name);
+    if (name === "a") {
+      params.delete("b");
+      params.append("d", "4");
+    }
+  });
+  if (seen.join() !== "a,c,d") {
+    throw new Error(seen.join());
+  }
+});
+
+Yuzuko.test("a repeated base URL resolves the same way", () => {
+  const bases = ["a", "b", "c", "d", "e"].map((name) =>
+    `https://${name}.example/dir/`
+  );
+  for (const base of [...bases, ...bases.toReversed(), bases[0], bases[0]]) {
+    const url = new URL("x", base);
+    if (url.href !== `${base}x`) {
+      throw new Error(url.href);
+    }
+    url.pathname = "/changed";
+  }
+});
