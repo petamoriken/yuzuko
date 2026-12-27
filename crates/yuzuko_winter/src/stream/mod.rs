@@ -969,6 +969,9 @@ pub(crate) fn error_byte_stream(
   id: u64,
   error: v8::Local<v8::Value>,
 ) {
+  // A paused producer sees the errored stream when it resumes, and stops.
+  // Nothing else would run it, because an errored stream never pulls.
+  byte_stream::run_resume(id);
   if byte_stream::is_byte(id) {
     byte_stream::fail(scope, id, error);
     return;

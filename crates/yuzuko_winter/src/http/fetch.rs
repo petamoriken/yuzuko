@@ -33,7 +33,20 @@ struct AbortWatch {
   signal: v8::Global<v8::Object>,
 }
 
+/// Owns one `ABORT_FLAGS` entry, which keeps the signal alive. It moves with
+/// the request and then the response body, and dropping it ends the watch.
+struct AbortGuard(u64);
+
+impl Drop for AbortGuard {
+  fn drop(&mut self) {
+    let watch = ABORT_FLAGS.try_with(|slot| slot.borrow_mut().remove(&self.0));
+    drop(watch);
+  }
+}
+
 struct PendingResource {
+  /// Held until the body ends, so an abort can still error its stream.
+  _abort: Option<AbortGuard>,
   name: String,
   fetch_start: f64,
   response_start: f64,
@@ -52,7 +65,10 @@ thread_local! {
 }
 
 pub(crate) fn clear_pending_resources() {
-  PENDING_RESOURCES.with(|pending| pending.borrow_mut().clear());
+  // Dropping a resource borrows `ABORT_FLAGS`, so take the map out first.
+  let pending = PENDING_RESOURCES
+    .with(|pending| std::mem::take(&mut *pending.borrow_mut()));
+  drop(pending);
 }
 
 static NEXT_ABORT: AtomicU64 = AtomicU64::new(1);
@@ -587,7 +603,7 @@ impl Response {
   fn from_http(
     scope: &mut v8::PinScope,
     response: crate::http::HttpResponse,
-    abort_id: Option<u64>,
+    abort: Option<AbortGuard>,
     fetch_start: f64,
     response_start: f64,
   ) -> Result<Response, OpError> {
@@ -638,12 +654,13 @@ impl Response {
     }
     let stream = crate::stream::open_byte_stream(scope);
     let stream_id = crate::stream::byte_stream_id(scope, &stream);
-    if let Some(abort_id) = abort_id {
-      bind_abort_stream(abort_id, stream_id);
+    if let Some(abort) = &abort {
+      bind_abort_stream(abort.0, stream_id);
     }
     remember_resource(
       response.body.id(),
       PendingResource {
+        _abort: abort,
         name: response.url.clone(),
         fetch_start,
         response_start,
@@ -1569,8 +1586,8 @@ fn traced_http<'s>(
   }
   let token = span.as_ref().map(|span| span.token);
   let cancel = Arc::clone(&request.cancel);
-  let abort_id = request.abort_id;
-  promise_http(scope, abort_id, Arc::clone(&cancel), move || {
+  let abort = request.abort.take();
+  promise_http(scope, abort, Arc::clone(&cancel), move || {
     // A file-backed body is read here, on the pool.
     let result = request
       .body
@@ -1640,7 +1657,7 @@ struct HttpInit {
   redirect: String,
   cancel: Arc<AtomicBool>,
   abort_reason: Option<Reject>,
-  abort_id: Option<u64>,
+  abort: Option<AbortGuard>,
   request_stream: Option<v8::Global<v8::Object>>,
 }
 
@@ -1658,7 +1675,7 @@ fn read_http_init(
     redirect: "follow".to_string(),
     cancel: cancel.clone(),
     abort_reason: None,
-    abort_id: None,
+    abort: None,
     request_stream: None,
   };
   let Some(init) = init.filter(|value| !value.is_null_or_undefined()) else {
@@ -1770,7 +1787,7 @@ fn watch_abort(
     return Ok(());
   };
   let id = NEXT_ABORT.fetch_add(1, Ordering::Relaxed);
-  request.abort_id = Some(id);
+  request.abort = Some(AbortGuard(id));
   ABORT_FLAGS.with(|slot| {
     slot.borrow_mut().insert(
       id,
@@ -2093,7 +2110,7 @@ fn js_string(
 
 fn promise_http<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  abort_id: Option<u64>,
+  abort: Option<AbortGuard>,
   cancel: Arc<AtomicBool>,
   work: impl FnOnce() -> Result<crate::http::HttpResponse, crate::http::HttpFailure>
   + Send
@@ -2105,6 +2122,7 @@ fn promise_http<'s>(
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::spawn(work, move |scope, result| {
     let resolver = v8::Local::new(scope, resolver);
+    let abort_id = abort.as_ref().map(|abort| abort.0);
     if cancel.load(Ordering::Relaxed) {
       if let Ok(Ok(response)) = &result {
         response.body.stop();
@@ -2118,7 +2136,7 @@ fn promise_http<'s>(
         match Response::from_http(
           scope,
           response,
-          abort_id,
+          abort,
           fetch_start,
           response_start,
         ) {
@@ -2569,7 +2587,7 @@ fn spawn_prepared_http<'s>(
     redirect: prepared.redirect,
     cancel: Arc::clone(&cancel),
     abort_reason: None,
-    abort_id: None,
+    abort: None,
     request_stream: None,
   };
   if let Some(signal) = prepared.signal {

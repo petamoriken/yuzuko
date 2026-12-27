@@ -277,3 +277,19 @@ fn webidl_convert() {
 fn webtransport() {
   simple("net/webtransport_test.ts", 3);
 }
+
+#[test]
+fn streams() {
+  simple("streams/streams_test.ts", 6);
+}
+
+#[test]
+#[cfg(feature = "fetch")]
+fn stream_memory() {
+  run(Suite {
+    file: "streams/memory_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 2,
+  });
+}
