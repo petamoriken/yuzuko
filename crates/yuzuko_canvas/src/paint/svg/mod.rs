@@ -45,7 +45,17 @@ pub(crate) fn register() {
   );
 }
 
+/// Stack for one decode. A job pool thread has too little for nested elements.
+const DECODE_STACK: usize = 32 * 1024 * 1024;
+
 pub(crate) fn decode(
+  bytes: &[u8],
+  fonts: &[(String, Vec<u8>)],
+) -> Result<VectorPicture, SvgDecodeError> {
+  stacker::grow(DECODE_STACK, || decode_document(bytes, fonts))
+}
+
+fn decode_document(
   bytes: &[u8],
   fonts: &[(String, Vec<u8>)],
 ) -> Result<VectorPicture, SvgDecodeError> {

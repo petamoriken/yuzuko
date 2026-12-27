@@ -1481,6 +1481,8 @@ struct Nesting {
   levels: Vec<usize>,
   pending: usize,
   unary: usize,
+  /// Member accesses of the postfix chain being read.
+  chain: usize,
   deepest: usize,
   /// The last token ends an operand, so a `+` or `-` is binary.
   operand: bool,
@@ -1495,7 +1497,7 @@ impl Nesting {
   }
 
   fn note(&mut self) {
-    let depth = self.levels.len() - 1 + self.pending + self.unary;
+    let depth = self.levels.len() - 1 + self.pending + self.unary + self.chain;
     self.deepest = self.deepest.max(depth);
   }
 
@@ -1527,6 +1529,22 @@ impl Nesting {
 }
 
 /// With `binary`, each binary operator also counts as a pending level.
+fn else_follows(mut rest: &str) -> bool {
+  loop {
+    rest = rest.trim_start();
+    rest = if let Some(comment) = rest.strip_prefix("//") {
+      comment.split_once('\n').map_or("", |(_, after)| after)
+    } else if let Some(comment) = rest.strip_prefix("/*") {
+      comment.split_once("*/").map_or("", |(_, after)| after)
+    } else {
+      break;
+    };
+  }
+  rest
+    .strip_prefix("else")
+    .is_some_and(|after| !after.bytes().next().is_some_and(is_ident_continue))
+}
+
 fn nesting_depth(source: &str, binary: bool) -> usize {
   let bytes = source.as_bytes();
   let mut body = Nesting::new();
@@ -1601,6 +1619,13 @@ fn nesting_depth(source: &str, binary: bool) -> usize {
     }
     let operand = std::mem::take(&mut state.operand);
     let binary_op = binary && operand;
+    // Each access in `a.x.y.z` is one level of the tree.
+    if byte == b'.' && operand {
+      state.chain += 1;
+      state.note();
+    } else if !matches!(byte, b'(' | b')' | b'[' | b']') {
+      state.chain = 0;
+    }
     match byte {
       b'(' | b'[' | b'{' => {
         state.unary = 0;
@@ -1614,11 +1639,16 @@ fn nesting_depth(source: &str, binary: bool) -> usize {
       b'}' => {
         state.unary = 0;
         state.close();
-        state.end_statement();
+        if !else_follows(&source[at + 1..]) {
+          state.end_statement();
+        }
       }
       b';' => {
         state.unary = 0;
-        state.end_statement();
+        // An `else` continues the statement, one level deeper each time.
+        if !else_follows(&source[at + 1..]) {
+          state.end_statement();
+        }
       }
       b'-' | b'+' if bytes.get(at + 1) == Some(&b'=') => {
         state.unary = 0;

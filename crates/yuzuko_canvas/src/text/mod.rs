@@ -126,6 +126,15 @@ pub fn loaded_face_bytes() -> Vec<(String, Vec<u8>)> {
 /// Whether `bytes` are a font fontique can register under `family`. The
 /// check uses its own collection, so a job pool thread can run it.
 pub fn font_is_usable(family: &str, bytes: &[u8]) -> bool {
+  // Drawing a face without these tables panics in the glyph renderer.
+  let drawable = skrifa::FontRef::from_index(bytes, 0).is_ok_and(|face| {
+    [b"head", b"maxp"]
+      .iter()
+      .all(|tag| face.table_data(skrifa::Tag::new(tag)).is_some())
+  });
+  if !drawable {
+    return false;
+  }
   // An empty CSS family is still a loadable face. fontique needs a name.
   let family = if family.is_empty() {
     "Yuzuko Empty"

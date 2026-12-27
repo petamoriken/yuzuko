@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+stacker = "0.1.25"
 brotli.workspace = true
 wuff.workspace = true
 color = "0.3.3"

@@ -176,6 +176,9 @@ impl ImageDecoder {
   ) -> Result<(), OpError> {
     let completed = promise_pair(scope)?;
     let tracks_ready = promise_pair(scope)?;
+    // A failure also rejects the `decode()` that the caller awaits.
+    completed.0.mark_as_handled();
+    tracks_ready.0.mark_as_handled();
     *self.completed.borrow_mut() = Some(traced(scope, completed.0));
     *self.completed_resolver.borrow_mut() =
       Some(v8::TracedReference::new(scope, completed.1));

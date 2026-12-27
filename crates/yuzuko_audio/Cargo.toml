@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+stacker = "0.1.25"
 claxon = "0.4"
 cpal = { version = "0.18.2", default-features = false }
 hound = "3.5"

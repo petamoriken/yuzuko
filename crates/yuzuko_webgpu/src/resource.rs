@@ -2357,6 +2357,13 @@ pub fn create_shader(
   let code = required_string(scope, object, "code")?;
   check_compilation_hints(scope, object)?;
   let label = optional_label(scope, object)?;
+  // Refused before any parse, the first of which is the rewrite below.
+  if operator_chain(&code) > MAX_OPERATOR_CHAIN {
+    return Err(OpError::dom(
+      "NotSupportedError",
+      "An expression in the shader is too long",
+    ));
+  }
   let source: Arc<str> = Arc::from(code);
   let compiled = if device_lists_subgroups(device_id, handle.device.features())
   {
@@ -2368,12 +2375,14 @@ pub fn create_shader(
   // that failure later, when an entry point uses the binding.
   let compiled = shader_module_source(device_id, compiled);
   let module = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-    handle
-      .device
-      .create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: label.as_deref(),
-        source: wgpu::ShaderSource::Wgsl(Cow::Owned(compiled.into_owned())),
-      })
+    stacker::grow(SHADER_STACK, || {
+      handle
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+          label: label.as_deref(),
+          source: wgpu::ShaderSource::Wgsl(Cow::Owned(compiled.into_owned())),
+        })
+    })
   }));
   let module = module.map_err(|_| {
     OpError::dom("SyntaxError", "The shader module failed to compile")
@@ -3008,24 +3017,27 @@ pub(crate) fn prepare_render_pipeline(
         },
         targets: &target_refs,
       });
-      device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: label.as_deref(),
-        layout: layout.as_ref(),
-        vertex: wgpu::VertexState {
-          module: &vertex_module,
-          entry_point: entry.as_deref(),
-          compilation_options: wgpu::PipelineCompilationOptions {
-            constants: &vertex_pairs,
-            ..Default::default()
+      // naga's writers recurse once per level of an expression.
+      stacker::grow(SHADER_STACK, || {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+          label: label.as_deref(),
+          layout: layout.as_ref(),
+          vertex: wgpu::VertexState {
+            module: &vertex_module,
+            entry_point: entry.as_deref(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+              constants: &vertex_pairs,
+              ..Default::default()
+            },
+            buffers: &layouts,
           },
-          buffers: &layouts,
-        },
-        primitive,
-        depth_stencil,
-        multisample,
-        fragment: fragment_state,
-        multiview_mask: None,
-        cache: None,
+          primitive,
+          depth_stencil,
+          multisample,
+          fragment: fragment_state,
+          multiview_mask: None,
+          cache: None,
+        })
       })
     }) as Box<dyn FnOnce() -> wgpu::RenderPipeline + Send>
   });
@@ -3180,16 +3192,19 @@ pub(crate) fn prepare_compute_pipeline(
     let label = label.clone();
     Box::new(move || {
       let pairs = constant_pairs(&constants);
-      device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: label.as_deref(),
-        layout: layout.as_ref(),
-        module: &module,
-        entry_point: entry.as_deref(),
-        compilation_options: wgpu::PipelineCompilationOptions {
-          constants: &pairs,
-          ..Default::default()
-        },
-        cache: None,
+      // naga's writers recurse once per level of an expression.
+      stacker::grow(SHADER_STACK, || {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+          label: label.as_deref(),
+          layout: layout.as_ref(),
+          module: &module,
+          entry_point: entry.as_deref(),
+          compilation_options: wgpu::PipelineCompilationOptions {
+            constants: &pairs,
+            ..Default::default()
+          },
+          cache: None,
+        })
       })
     }) as Box<dyn FnOnce() -> wgpu::ComputePipeline + Send>
   });
@@ -6781,6 +6796,46 @@ pub(crate) fn optional_label(
   js::get(scope, object, "label")?
     .map(|value| yuzuko_core::to_string(scope, value))
     .transpose()
+}
+
+/// Most binary operators and member accesses between two of `;{}`. naga
+/// recurses once for each.
+const MAX_OPERATOR_CHAIN: usize = 1024;
+
+/// Stack for one shader module. It holds `MAX_OPERATOR_CHAIN` levels.
+const SHADER_STACK: usize = 32 * 1024 * 1024;
+
+fn operator_chain(source: &str) -> usize {
+  let mut longest = 0;
+  let mut chain = 0;
+  // Whether the last token ends an operand, which makes `-` binary.
+  let mut operand = false;
+  let mut number = false;
+  for byte in source.bytes() {
+    match byte {
+      b';' | b'{' | b'}' => {
+        chain = 0;
+        operand = false;
+      }
+      b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'.' => {
+        // The point of a number is not an access.
+        if operand && !(byte == b'.' && number) {
+          chain += 1;
+          longest = longest.max(chain);
+        }
+        operand = byte == b'.' && number;
+      }
+      byte if byte.is_ascii_whitespace() => {
+        number = false;
+      }
+      byte => {
+        let word = byte.is_ascii_alphanumeric() || byte == b'_';
+        number = byte.is_ascii_digit() && (number || !operand);
+        operand = word || byte == b')' || byte == b']';
+      }
+    }
+  }
+  longest
 }
 
 fn required_string(

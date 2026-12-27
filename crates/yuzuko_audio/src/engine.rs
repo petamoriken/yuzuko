@@ -3576,7 +3576,7 @@ pub fn suspend_frame(id: u64, time: f64) -> Result<u64, Fault> {
     let quantum = u64::from(context.quantum.max(1));
     let raw = (time * context.sample_rate).round();
     let raw = if raw <= 0.0 { 0 } else { raw as u64 };
-    let frame = raw.div_ceil(quantum) * quantum;
+    let frame = raw.div_ceil(quantum).saturating_mul(quantum);
     if frame < context.frame {
       return Err(Fault::dom(
         "InvalidStateError",
@@ -4151,6 +4151,23 @@ fn pull(
 
 #[allow(clippy::too_many_arguments)]
 fn pull_output(
+  scope: &mut v8::PinScope,
+  id: u64,
+  output: u32,
+  origin: u64,
+  quantum: usize,
+  cache: &mut RenderCache,
+  stack: &mut Vec<u64>,
+  ended: &mut Vec<u64>,
+) -> Block {
+  // A graph can be a chain of any length, and each node is one level.
+  stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    pull_node(scope, id, output, origin, quantum, cache, stack, ended)
+  })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pull_node(
   scope: &mut v8::PinScope,
   id: u64,
   output: u32,

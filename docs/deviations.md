@@ -1131,6 +1131,13 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 - The value does not change matching or shaping.
 - WPT files that need a document or a stylesheet are ignored.
 
+### Deeply nested SVG and long WGSL expressions are refused
+
+- An SVG file whose elements nest more than 1024 deep is rejected by `createImageBitmap`.
+- `createShaderModule` throws `NotSupportedError` when more than 1024 binary operators and member accesses appear between two of `;`, `{`, and `}`.
+
+The specifications set no such limit. The parsers recurse once per level, and an overflowed stack would end the process.
+
 ## Network
 
 ### `EventSource`

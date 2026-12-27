@@ -358,6 +358,19 @@ fn dom_exception() {
 }
 
 #[test]
+#[cfg(all(
+  feature = "audio",
+  feature = "canvas",
+  feature = "fetch",
+  feature = "image",
+  feature = "webgl",
+  feature = "webgpu"
+))]
+fn deep_input() {
+  simple("deep_input_test.ts", 7);
+}
+
+#[test]
 fn terminate_hooks() {
   simple("runtime/terminate_hooks_test.ts", 5);
 }

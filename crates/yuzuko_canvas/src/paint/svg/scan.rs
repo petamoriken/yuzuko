@@ -31,9 +31,21 @@ fn parse(text: &str) -> Result<usvg::roxmltree::Document<'_>, SvgDecodeError> {
     allow_dtd: true,
     ..usvg::roxmltree::ParsingOptions::default()
   };
-  usvg::roxmltree::Document::parse_with_options(text, options)
-    .map_err(|_| SvgDecodeError::Corrupt)
+  let document = usvg::roxmltree::Document::parse_with_options(text, options)
+    .map_err(|_| SvgDecodeError::Corrupt)?;
+  // The scan and usvg recurse once per level of elements.
+  let mut pending = vec![(document.root(), 0usize)];
+  while let Some((node, depth)) = pending.pop() {
+    if depth > MAX_ELEMENT_DEPTH {
+      return Err(SvgDecodeError::TooLarge);
+    }
+    pending.extend(node.children().map(|child| (child, depth + 1)));
+  }
+  Ok(document)
 }
+
+/// Deepest nesting of elements. `DECODE_STACK` holds this many levels.
+const MAX_ELEMENT_DEPTH: usize = 1024;
 
 fn check_root(
   root: usvg::roxmltree::Node<'_, '_>,
