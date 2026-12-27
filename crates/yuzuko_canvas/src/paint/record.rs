@@ -473,8 +473,54 @@ impl Baseline {
 #[derive(Clone, Debug)]
 pub enum Style {
   Color(CssColor),
-  Gradient(u64),
-  Pattern(u64),
+  Gradient(StyleRef),
+  Pattern(StyleRef),
+}
+
+/// A drawing state's use of a gradient or a pattern. While one exists, the
+/// wrapper stays alive, so the getter returns the same object. A state can
+/// move to another thread, so this holds a count instead of the object.
+#[derive(Debug)]
+pub struct StyleRef {
+  id: u64,
+}
+
+impl StyleRef {
+  pub fn id(&self) -> u64 {
+    self.id
+  }
+}
+
+impl Clone for StyleRef {
+  fn clone(&self) -> Self {
+    STYLE_OBJECTS.with(|objects| {
+      if let Some(entry) = objects.borrow_mut().get_mut(&self.id) {
+        entry.uses += 1;
+      }
+    });
+    Self { id: self.id }
+  }
+}
+
+impl Drop for StyleRef {
+  /// Only counts. A state can be dropped while the garbage collector runs,
+  /// so the object is released later.
+  fn drop(&mut self) {
+    let unused = STYLE_OBJECTS.try_with(|objects| {
+      let mut objects = objects.borrow_mut();
+      let entry = objects.get_mut(&self.id)?;
+      entry.uses -= 1;
+      (entry.uses == 0).then_some(())
+    });
+    if unused == Ok(Some(())) {
+      let _ = UNUSED_STYLES.try_with(|ids| ids.borrow_mut().push(self.id));
+    }
+  }
+}
+
+struct StyleObject {
+  object: v8::Global<v8::Object>,
+  uses: usize,
 }
 
 /// Canvas `imageSmoothingQuality`.
@@ -869,8 +915,9 @@ std::thread_local! {
     RefCell::new(HashMap::new());
   static PATTERNS: RefCell<HashMap<u64, LivePattern>> =
     RefCell::new(HashMap::new());
-  static STYLE_OBJECTS: RefCell<HashMap<u64, v8::Global<v8::Object>>> =
+  static STYLE_OBJECTS: RefCell<HashMap<u64, StyleObject>> =
     RefCell::new(HashMap::new());
+  static UNUSED_STYLES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 pub type LinearEnds = ((f32, f32), (f32, f32));
@@ -1086,10 +1133,19 @@ pub fn drop_pattern(id: u64) {
   });
 }
 
-pub fn remember_style(id: u64, object: v8::Global<v8::Object>) {
+pub fn use_style(id: u64, object: v8::Global<v8::Object>) -> StyleRef {
+  let unused = UNUSED_STYLES.with(|ids| std::mem::take(&mut *ids.borrow_mut()));
   STYLE_OBJECTS.with(|objects| {
-    objects.borrow_mut().insert(id, object);
+    let mut objects = objects.borrow_mut();
+    for id in unused {
+      if objects.get(&id).is_some_and(|entry| entry.uses == 0) {
+        objects.remove(&id);
+      }
+    }
+    let entry = objects.entry(id).or_insert(StyleObject { object, uses: 0 });
+    entry.uses += 1;
   });
+  StyleRef { id }
 }
 
 pub fn style_object<'s>(
@@ -1100,14 +1156,14 @@ pub fn style_object<'s>(
     objects
       .borrow()
       .get(&id)
-      .map(|object| v8::Local::new(scope, object))
+      .map(|entry| v8::Local::new(scope, &entry.object))
   })
 }
 
 pub fn resolve_style(style: &Style, quality: SampleQuality) -> Option<Brush> {
   match style {
     Style::Color(color) => Some(Brush::Solid(*color)),
-    Style::Gradient(id) => with_gradient(*id, |gradient| {
+    Style::Gradient(style) => with_gradient(style.id(), |gradient| {
       let stops: Arc<[(f32, CssColor)]> = Arc::from(gradient.stops.as_slice());
       if let Some((start, end)) = gradient.linear {
         Brush::Linear {
@@ -1133,12 +1189,14 @@ pub fn resolve_style(style: &Style, quality: SampleQuality) -> Option<Brush> {
         Brush::Solid(CssColor::BLACK)
       }
     }),
-    Style::Pattern(id) => pattern(*id).map(|pattern| Brush::Pattern {
-      image: pattern.image,
-      repeat_x: pattern.repeat_x,
-      repeat_y: pattern.repeat_y,
-      quality,
-    }),
+    Style::Pattern(style) => {
+      pattern(style.id()).map(|pattern| Brush::Pattern {
+        image: pattern.image,
+        repeat_x: pattern.repeat_x,
+        repeat_y: pattern.repeat_y,
+        quality,
+      })
+    }
   }
 }
 

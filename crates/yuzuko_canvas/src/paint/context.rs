@@ -311,8 +311,8 @@ fn style_value(scope: &mut v8::PinScope, style: &Style) -> Js {
       let value: v8::Local<v8::Value> = text.into();
       js_of(scope, value)
     }
-    Style::Gradient(id) | Style::Pattern(id) => {
-      let value = record::style_object(scope, *id)
+    Style::Gradient(style) | Style::Pattern(style) => {
+      let value = record::style_object(scope, style.id())
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| {
           let null: v8::Local<v8::Value> = v8::null(scope).into();
@@ -368,17 +368,17 @@ fn set_style(
 ) -> Result<Option<Style>, OpError> {
   // A gradient or a pattern wins. Anything else is read with ToString.
   // An unrecognized color string leaves the style in place.
-  if let Some(id) = objects::gradient_id(scope, value) {
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-      record::remember_style(id, v8::Global::new(scope, object));
-    }
-    return Ok(Some(Style::Gradient(id)));
+  if let Some(id) = objects::gradient_id(scope, value)
+    && let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+  {
+    let object = v8::Global::new(scope, object);
+    return Ok(Some(Style::Gradient(record::use_style(id, object))));
   }
-  if let Some(id) = objects::pattern_id(scope, value) {
-    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
-      record::remember_style(id, v8::Global::new(scope, object));
-    }
-    return Ok(Some(Style::Pattern(id)));
+  if let Some(id) = objects::pattern_id(scope, value)
+    && let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+  {
+    let object = v8::Global::new(scope, object);
+    return Ok(Some(Style::Pattern(record::use_style(id, object))));
   }
   let text = String::from_v8(scope, value)?;
   Ok(parse_color(&text).map(Style::Color))
@@ -1302,11 +1302,6 @@ impl Context2D {
       repeat_y,
     });
     let object = unsafe { yuzuko_core::op::wrap_instance(scope, pattern) };
-    if let Some(host) =
-      unsafe { yuzuko_core::op::host_ref::<CanvasPattern>(scope, object) }
-    {
-      record::remember_style(host.get().id(), v8::Global::new(scope, object));
-    }
     let object_value: v8::Local<v8::Value> = object.into();
     Ok(js_of(scope, object_value))
   }

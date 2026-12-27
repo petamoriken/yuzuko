@@ -295,6 +295,17 @@ fn abort_memory() {
 }
 
 #[test]
+#[cfg(feature = "canvas")]
+fn canvas_memory() {
+  run(Suite {
+    file: "canvas/canvas_memory_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 4,
+  });
+}
+
+#[test]
 fn release() {
   run(Suite {
     file: "runtime/release_test.ts",
