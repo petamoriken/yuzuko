@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::exception::DOMException;
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
 use yuzuko_core::op::reject_traced;
@@ -279,14 +280,15 @@ impl WebTransport {
   }
 }
 
+#[repr(C)]
 #[derive(yuzuko_macros::Collected)]
 pub struct WebTransportError {
-  message: String,
+  base: DOMException,
   source: String,
   stream_error_code: Option<u32>,
 }
 
-#[op]
+#[op(inherit = DOMException)]
 impl WebTransportError {
   #[constructor]
   #[length(0)]
@@ -306,15 +308,10 @@ impl WebTransportError {
         error_options(scope, args.get(1))?
       };
     Ok(Self {
-      message,
+      base: DOMException::named(message, "WebTransportError"),
       source,
       stream_error_code,
     })
-  }
-
-  #[construct_hook]
-  fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    stamp(scope, object, &self.message);
   }
 
   #[getter]
@@ -337,7 +334,6 @@ impl WebTransportError {
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebTransportError::install(scope);
   yuzuko_core::brand::register_error::<WebTransportError>("WebTransportError");
-  link_exception(scope);
   WebTransport::install(scope);
 }
 
@@ -2022,29 +2018,15 @@ fn new_web_transport_error<'s>(
   source: &str,
   stream_error_code: Option<u32>,
 ) -> v8::Local<'s, v8::Object> {
-  let object = unsafe {
+  let base = DOMException::named(message.to_string(), "WebTransportError");
+  unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
       WebTransportError {
-        message: message.to_string(),
+        base,
         source: source.to_string(),
         stream_error_code,
       },
     )
-  };
-  stamp(scope, object, message);
-  object
-}
-
-fn stamp(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  message: &str,
-) {
-  common::stamp_exception(scope, object, "WebTransportError", message);
-}
-
-fn link_exception(scope: &mut v8::PinScope) {
-  let template = WebTransportError::template(scope);
-  common::link_exception(scope, template);
+  }
 }

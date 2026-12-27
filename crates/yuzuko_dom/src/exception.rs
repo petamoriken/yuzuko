@@ -1,7 +1,7 @@
 //! `DOMException`. The prototype chain joins `Error` after install because
 //! cppgc inheritance cannot extend the Error intrinsic.
 
-use yuzuko_core::op::{OpError, OpException, host_ref};
+use yuzuko_core::op::{Js, host_ref};
 use yuzuko_macros::op;
 
 use crate::util::key;
@@ -13,44 +13,42 @@ pub struct DOMException {
   code: u16,
 }
 
+impl DOMException {
+  /// The part of an exception that `DOMException.prototype` reads.
+  pub(crate) fn named(message: String, name: &str) -> Self {
+    Self {
+      message,
+      name: name.to_string(),
+      code: dom_code(name),
+    }
+  }
+}
+
 #[op(name = "DOMException")]
 impl DOMException {
   #[constructor]
   fn new(message: Option<String>, name: Option<String>) -> DOMException {
-    let message = message.unwrap_or_default();
     let name = name.unwrap_or_else(|| "Error".to_string());
-    let code = dom_code(&name);
-    DOMException {
-      message,
-      name,
-      code,
-    }
+    Self::named(message.unwrap_or_default(), &name)
+  }
+
+  #[getter]
+  fn name(&self) -> String {
+    self.name.clone()
+  }
+
+  #[getter]
+  fn message(&self) -> String {
+    self.message.clone()
+  }
+
+  #[getter]
+  fn code(&self) -> u32 {
+    u32::from(self.code)
   }
 
   #[construct_hook]
   fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    define(
-      scope,
-      object,
-      "message",
-      &self.message,
-      v8::PropertyAttribute::NONE,
-    );
-    define(
-      scope,
-      object,
-      "name",
-      &self.name,
-      v8::PropertyAttribute::NONE,
-    );
-    let code = v8::Integer::new(scope, i32::from(self.code));
-    let code_key = key(scope, "code");
-    let _ = object.define_own_property(
-      scope,
-      code_key.into(),
-      code.into(),
-      v8::PropertyAttribute::READ_ONLY,
-    );
     capture_stack(scope, object);
   }
 }
@@ -83,109 +81,45 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     .get(scope, key(scope, "prototype").into())
     .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
   {
-    // Own getters throw when `this` is the prototype. Record conversion of
-    // `DOMException.prototype` hits them and raises TypeError.
-    for name in ["name", "message", "code"] {
-      let _ = prototype.set_accessor(scope, key(scope, name).into(), brand_get);
-    }
     define_legacy_codes(scope, &prototype);
   }
-  install_quota_exceeded(scope);
+  QuotaExceededError::install(scope);
   yuzuko_core::brand::register_error::<DOMException>("DOMException");
   yuzuko_core::brand::register_error::<QuotaExceededError>(
     "QuotaExceededError",
   );
 }
 
+#[repr(C)]
 #[derive(yuzuko_macros::Collected)]
 pub struct QuotaExceededError {
-  message: String,
+  base: DOMException,
 }
 
-#[op(name = "QuotaExceededError")]
+#[op(name = "QuotaExceededError", inherit = DOMException)]
 impl QuotaExceededError {
   #[constructor]
   fn new(message: Option<String>) -> Self {
+    let message = message.unwrap_or_default();
     Self {
-      message: message.unwrap_or_default(),
+      base: DOMException::named(message, "QuotaExceededError"),
     }
   }
 
   #[construct_hook]
   fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    define(
-      scope,
-      object,
-      "message",
-      &self.message,
-      v8::PropertyAttribute::NONE,
-    );
-    define(
-      scope,
-      object,
-      "name",
-      "QuotaExceededError",
-      v8::PropertyAttribute::NONE,
-    );
-    let code = v8::Integer::new(scope, 22);
-    let _ = object.define_own_property(
-      scope,
-      key(scope, "code").into(),
-      code.into(),
-      v8::PropertyAttribute::READ_ONLY,
-    );
-    let null = v8::null(scope);
-    for name in ["quota", "requested"] {
-      let _ = object.define_own_property(
-        scope,
-        key(scope, name).into(),
-        null.into(),
-        v8::PropertyAttribute::READ_ONLY,
-      );
-    }
     capture_stack(scope, object);
   }
-}
 
-fn install_quota_exceeded(scope: &mut v8::PinScope) {
-  QuotaExceededError::install(scope);
-  let Some(constructor) =
-    QuotaExceededError::template(scope).get_function(scope)
-  else {
-    return;
-  };
-  let Some(prototype) = constructor
-    .get(scope, key(scope, "prototype").into())
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return;
-  };
-  let Some(parent) = DOMException::template(scope).get_function(scope) else {
-    return;
-  };
-  let Some(parent_prototype) = parent
-    .get(scope, key(scope, "prototype").into())
-    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-  else {
-    return;
-  };
-  let _ = prototype.set_prototype(scope, parent_prototype.into());
-  let constructor_object =
-    v8::Local::<v8::Object>::try_from(v8::Local::<v8::Value>::from(
-      constructor,
-    ))
-    .expect("QuotaExceededError");
-  define_legacy_codes(scope, &constructor_object);
-  define_legacy_codes(scope, &prototype);
-}
+  #[getter]
+  fn quota(&self, scope: &mut v8::PinScope) -> Js {
+    Js::null(scope)
+  }
 
-fn brand_get(
-  scope: &mut v8::PinScope,
-  _name: v8::Local<v8::Name>,
-  _args: v8::PropertyCallbackArguments,
-  _ret: v8::ReturnValue<v8::Value>,
-) {
-  OpException::throw(OpError::type_("Illegal invocation"), scope);
+  #[getter]
+  fn requested(&self, scope: &mut v8::PinScope) -> Js {
+    Js::null(scope)
+  }
 }
 
 const LEGACY_CODES: &[(&str, i32)] = &[
@@ -229,24 +163,6 @@ fn define_legacy_codes(
       v8::PropertyAttribute::READ_ONLY,
     );
   }
-}
-
-fn define(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  name: &str,
-  value: &str,
-  attribute: v8::PropertyAttribute,
-) {
-  let Some(text) = v8::String::new(scope, value) else {
-    return;
-  };
-  let _ = object.define_own_property(
-    scope,
-    key(scope, name).into(),
-    text.into(),
-    attribute,
-  );
 }
 
 fn capture_stack(scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
@@ -356,34 +272,22 @@ fn revive<'s>(
   stack: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
   // The deserializer forbids JavaScript execution, so this cannot call the
-  // constructor. Own data properties match what `finish` installs.
+  // constructor. `stack` is the only own property.
   let object = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
-      DOMException {
-        message: message.to_string(),
-        name: name.to_string(),
-        code: dom_code(name),
-      },
+      DOMException::named(message.to_string(), name),
     )
   };
-  define(
-    scope,
-    object,
-    "message",
-    message,
-    v8::PropertyAttribute::NONE,
-  );
-  define(scope, object, "name", name, v8::PropertyAttribute::NONE);
-  let code = v8::Integer::new(scope, i32::from(dom_code(name)));
-  let _ = object.define_own_property(
-    scope,
-    key(scope, "code").into(),
-    code.into(),
-    v8::PropertyAttribute::READ_ONLY,
-  );
-  if !stack.is_empty() {
-    define(scope, object, "stack", stack, v8::PropertyAttribute::NONE);
+  if !stack.is_empty()
+    && let Some(text) = v8::String::new(scope, stack)
+  {
+    let _ = object.define_own_property(
+      scope,
+      key(scope, "stack").into(),
+      text.into(),
+      v8::PropertyAttribute::NONE,
+    );
   }
   Some(object)
 }

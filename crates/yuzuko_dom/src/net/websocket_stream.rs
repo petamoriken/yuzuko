@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::exception::DOMException;
 use yuzuko_core::call_method;
 use yuzuko_core::define_data;
 use yuzuko_core::op::{Js, OpError, host_ref, traced, traced_local};
@@ -213,14 +214,15 @@ impl WebSocketStream {
   }
 }
 
+#[repr(C)]
 #[derive(yuzuko_macros::Collected)]
 pub struct WebSocketError {
-  message: String,
+  base: DOMException,
   close_code: Option<u16>,
   reason: String,
 }
 
-#[op(name = "WebSocketError")]
+#[op(name = "WebSocketError", inherit = DOMException)]
 impl WebSocketError {
   #[constructor]
   #[length(0)]
@@ -242,15 +244,10 @@ impl WebSocketError {
     };
     let (close_code, reason) = close_info(scope, init)?;
     Ok(Self {
-      message,
+      base: DOMException::named(message, "WebSocketError"),
       close_code,
       reason,
     })
-  }
-
-  #[construct_hook]
-  fn finish(&self, scope: &mut v8::PinScope, object: v8::Local<v8::Object>) {
-    stamp(scope, object, &self.message);
   }
 
   #[getter]
@@ -273,7 +270,6 @@ impl WebSocketError {
 pub(crate) fn install(scope: &mut v8::PinScope) {
   WebSocketError::install(scope);
   yuzuko_core::brand::register_error::<WebSocketError>("WebSocketError");
-  link_exception(scope);
   WebSocketStream::install(scope);
 }
 
@@ -991,31 +987,16 @@ fn new_web_socket_error<'s>(
   code: Option<u16>,
   reason: &str,
 ) -> v8::Local<'s, v8::Object> {
-  let object = unsafe {
+  unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
       WebSocketError {
-        message: String::new(),
+        base: DOMException::named(String::new(), "WebSocketError"),
         close_code: code,
         reason: reason.to_string(),
       },
     )
-  };
-  stamp(scope, object, "");
-  object
-}
-
-fn stamp(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-  message: &str,
-) {
-  common::stamp_exception(scope, object, "WebSocketError", message);
-}
-
-fn link_exception(scope: &mut v8::PinScope) {
-  let template = WebSocketError::template(scope);
-  common::link_exception(scope, template);
+  }
 }
 
 fn close_arguments(

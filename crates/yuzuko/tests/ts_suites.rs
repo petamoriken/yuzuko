@@ -347,6 +347,17 @@ fn every_class_is_collected() {
 }
 
 #[test]
+#[cfg(feature = "socket")]
+fn dom_exception() {
+  run(Suite {
+    file: "runtime/dom_exception_test.ts",
+    flags: &[],
+    env: &[],
+    passed: 2,
+  });
+}
+
+#[test]
 fn release() {
   run(Suite {
     file: "runtime/release_test.ts",
