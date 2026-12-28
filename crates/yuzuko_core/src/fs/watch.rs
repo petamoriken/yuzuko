@@ -5,8 +5,6 @@
 //! calls [`crate::event_loop::jobs::Listen::notify`]. Promise resolvers stay in a
 //! thread-local map and are never stored on the cppgc object.
 
-#[cfg(target_os = "macos")]
-use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +15,7 @@ use yuzuko_macros::op;
 
 use super::error::{self, FsError};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 const WATCH_CAP: usize = 4096;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -74,8 +72,11 @@ enum Outcome {
   Wait,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 type StopHandle = std::io::PipeWriter;
+
+#[cfg(target_os = "macos")]
+type StopHandle = std::sync::mpsc::Sender<MacMessage>;
 
 #[cfg(windows)]
 struct StopHandle(Arc<std::os::windows::io::OwnedHandle>);
@@ -485,11 +486,11 @@ fn display_path(path: &Path) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn dedup_key(path: &Path) -> PathBuf {
-  std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+fn signal_stop(stop: &mut StopHandle) {
+  let _ = stop.send(MacMessage::Stop);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn signal_stop(stop: &mut StopHandle) {
   use std::io::Write;
   let byte = [1u8];
@@ -518,7 +519,7 @@ fn signal_stop(stop: &mut StopHandle) {
 #[cfg(not(any(unix, windows)))]
 fn signal_stop(_stop: &mut StopHandle) {}
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn child_dirs(path: &Path, later: bool) -> Result<Vec<PathBuf>, FsError> {
   let entries = match std::fs::read_dir(path) {
     Ok(entries) => entries,
@@ -613,312 +614,108 @@ fn launch(paths: Vec<PathBuf>, recursive: bool) -> Result<FsWatcher, FsError> {
 
 #[cfg(target_os = "macos")]
 fn prepare(
-  shared: &Arc<WatchShared>,
+  _shared: &Arc<WatchShared>,
   paths: &[PathBuf],
   recursive: bool,
 ) -> Result<Prepared<MacBackend>, FsError> {
-  use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-  let kq = unsafe { libc::kqueue() };
-  if kq < 0 {
-    return Err(FsError::io(std::io::Error::last_os_error()));
-  }
-  let kq = unsafe { OwnedFd::from_raw_fd(kq) };
-  let (reader, writer) = std::io::pipe().map_err(FsError::io)?;
-  change_one(
-    kq.as_raw_fd(),
-    reader.as_raw_fd() as usize,
-    libc::EVFILT_READ,
-    libc::EV_ADD,
-    0,
-  )?;
-  let mut backend = MacBackend {
-    kq,
-    reader,
-    recursive,
-    nodes: HashMap::new(),
-    seen: HashSet::new(),
-    cap_announced: false,
+  use notify::Watcher;
+  let (sender, receiver) = std::sync::mpsc::channel();
+  let events = sender.clone();
+  let mut watcher = notify::recommended_watcher(move |result| {
+    let _ = events.send(MacMessage::Event(result));
+  })
+  .map_err(watch_error)?;
+  let mode = if recursive {
+    notify::RecursiveMode::Recursive
+  } else {
+    notify::RecursiveMode::NonRecursive
   };
+  let mut roots = Vec::new();
   for path in paths {
-    let meta = std::fs::metadata(path).map_err(FsError::io)?;
-    if meta.is_dir() {
-      backend.watch_tree(shared, path, true, false)?;
-    } else {
-      backend.add_path(shared, path, false, true, false)?;
-    }
+    let asked = absolute_path(path);
+    watcher.watch(&asked, mode).map_err(watch_error)?;
+    let real = std::fs::canonicalize(&asked).map_err(FsError::io)?;
+    roots.push((real, asked));
   }
   Ok(Prepared {
-    backend,
-    stop: writer,
+    backend: MacBackend {
+      watcher,
+      receiver,
+      roots,
+    },
+    stop: sender,
   })
 }
 
 #[cfg(target_os = "macos")]
-struct MacBackend {
-  kq: std::os::fd::OwnedFd,
-  reader: std::io::PipeReader,
-  recursive: bool,
-  nodes: HashMap<usize, MacNode>,
-  seen: HashSet<PathBuf>,
-  cap_announced: bool,
+fn watch_error(error: notify::Error) -> FsError {
+  match error.kind {
+    notify::ErrorKind::Io(error) => FsError::io(error),
+    kind => FsError::io(std::io::Error::other(format!("{kind:?}"))),
+  }
 }
 
 #[cfg(target_os = "macos")]
-struct MacNode {
-  path: PathBuf,
-  is_dir: bool,
-  _file: std::fs::File,
+enum MacMessage {
+  Event(notify::Result<notify::Event>),
+  Stop,
+}
+
+/// FSEvents, which names the entry that changed, contents included.
+#[cfg(target_os = "macos")]
+struct MacBackend {
+  watcher: notify::RecommendedWatcher,
+  receiver: std::sync::mpsc::Receiver<MacMessage>,
+  /// Each watched path as FSEvents spells it, and as the caller asked.
+  roots: Vec<(PathBuf, PathBuf)>,
 }
 
 #[cfg(target_os = "macos")]
 impl MacBackend {
-  fn watch_tree(
-    &mut self,
-    shared: &WatchShared,
-    path: &Path,
-    required: bool,
-    later: bool,
-  ) -> Result<(), FsError> {
-    let added = self.add_path(shared, path, true, required, later)?;
-    if !added || !self.recursive || self.cap_announced {
-      return Ok(());
-    }
-    for child in child_dirs(path, later)? {
-      self.watch_tree(shared, &child, false, later)?;
-    }
-    Ok(())
-  }
-
-  fn add_path(
-    &mut self,
-    shared: &WatchShared,
-    path: &Path,
-    is_dir: bool,
-    required: bool,
-    later: bool,
-  ) -> Result<bool, FsError> {
-    if self.cap_announced {
-      return Ok(false);
-    }
-    let report = absolute_path(path);
-    let key = dedup_key(&report);
-    if self.seen.contains(&key) {
-      return Ok(false);
-    }
-    if self.nodes.len() >= WATCH_CAP {
-      self.note_cap(shared);
-      return Ok(false);
-    }
-    match open_evtonly(&report) {
-      Ok(file) => {
-        use std::os::fd::AsRawFd;
-        let ident = file.as_raw_fd() as usize;
-        change_one(
-          self.kq.as_raw_fd(),
-          ident,
-          libc::EVFILT_VNODE,
-          libc::EV_ADD | libc::EV_CLEAR,
-          vnode_notes(),
-        )?;
-        self.seen.insert(key);
-        self.nodes.insert(
-          ident,
-          MacNode {
-            path: report,
-            is_dir,
-            _file: file,
-          },
-        );
-        Ok(true)
-      }
-      Err(error)
-        if !required
-          && (later || error.kind() == std::io::ErrorKind::NotFound) =>
-      {
-        Ok(false)
-      }
-      Err(error) => Err(FsError::io(error)),
-    }
-  }
-
-  fn note_cap(&mut self, shared: &WatchShared) {
-    if self.cap_announced {
-      return;
-    }
-    self.cap_announced = true;
-    push_event(shared, FsEvent::rescan());
-  }
-
-  fn on_vnode(&mut self, ident: usize, fflags: u32, shared: &WatchShared) {
-    let Some(node) = self.nodes.get(&ident) else {
-      return;
-    };
-    let path = node.path.clone();
-    let is_dir = node.is_dir;
-    push_event(
-      shared,
-      FsEvent::kind(vnode_kind(fflags), vec![display_path(&path)]),
-    );
-    let scan = is_dir
-      && self.recursive
-      && fflags & (libc::NOTE_WRITE | libc::NOTE_EXTEND | libc::NOTE_LINK) != 0
-      && fflags & (libc::NOTE_DELETE | libc::NOTE_REVOKE | libc::NOTE_RENAME)
-        == 0;
-    if !scan {
-      return;
-    }
-    let children = child_dirs(&path, true).unwrap_or_default();
-    for child in children {
-      if self.watch_tree(shared, &child, false, true).is_err() {
-        return;
+  /// Spells `path` under the path the caller watched.
+  fn spelled(&self, path: &Path) -> String {
+    for (real, asked) in &self.roots {
+      if let Ok(rest) = path.strip_prefix(real) {
+        if rest.as_os_str().is_empty() {
+          return display_path(asked);
+        }
+        return display_path(&asked.join(rest));
       }
     }
+    display_path(path)
   }
 }
 
 #[cfg(target_os = "macos")]
 impl Backend for MacBackend {
-  fn run(mut self, shared: Arc<WatchShared>) {
-    use std::os::fd::AsRawFd;
-    let kq = self.kq.as_raw_fd();
-    loop {
-      let mut events: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
-      let count = unsafe {
-        libc::kevent(
-          kq,
-          std::ptr::null(),
-          0,
-          events.as_mut_ptr(),
-          events.len() as libc::c_int,
-          std::ptr::null(),
-        )
+  fn run(self, shared: Arc<WatchShared>) {
+    while let Ok(MacMessage::Event(result)) = self.receiver.recv() {
+      let Ok(event) = result else {
+        continue;
       };
-      if count < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() == std::io::ErrorKind::Interrupted {
-          continue;
-        }
-        break;
-      }
-      let mut stop = false;
-      for event in events.iter().take(count as usize) {
-        let (ident, filter, flags, fflags, _) = read_kevent(event);
-        if filter == libc::EVFILT_READ {
-          stop = true;
-          continue;
-        }
-        if flags & libc::EV_ERROR != 0 || filter != libc::EVFILT_VNODE {
-          continue;
-        }
-        self.on_vnode(ident, fflags, &shared);
-      }
-      if stop {
-        break;
-      }
-    }
-    drop(self.reader);
-  }
-}
-
-#[cfg(target_os = "macos")]
-fn open_evtonly(path: &Path) -> std::io::Result<std::fs::File> {
-  use std::os::unix::fs::OpenOptionsExt;
-  std::fs::OpenOptions::new()
-    .read(true)
-    .custom_flags(libc::O_EVTONLY)
-    .open(path)
-}
-
-#[cfg(target_os = "macos")]
-fn vnode_notes() -> u32 {
-  libc::NOTE_DELETE
-    | libc::NOTE_WRITE
-    | libc::NOTE_EXTEND
-    | libc::NOTE_ATTRIB
-    | libc::NOTE_LINK
-    | libc::NOTE_RENAME
-    | libc::NOTE_REVOKE
-}
-
-#[cfg(target_os = "macos")]
-fn vnode_kind(fflags: u32) -> &'static str {
-  if fflags & (libc::NOTE_DELETE | libc::NOTE_REVOKE) != 0 {
-    "remove"
-  } else if fflags & libc::NOTE_RENAME != 0 {
-    "rename"
-  } else if fflags & (libc::NOTE_WRITE | libc::NOTE_EXTEND) != 0 {
-    "modify"
-  } else {
-    "other"
-  }
-}
-
-#[cfg(target_os = "macos")]
-fn change_one(
-  kq: std::os::fd::RawFd,
-  ident: usize,
-  filter: i16,
-  flags: u16,
-  fflags: u32,
-) -> Result<(), FsError> {
-  let mut change = unsafe { std::mem::zeroed::<libc::kevent>() };
-  write_kevent(&mut change, ident, filter, flags, fflags);
-  // A null timeout waits forever. Registration only needs the change applied.
-  let timeout = unsafe { std::mem::zeroed::<libc::timespec>() };
-  loop {
-    let mut out = unsafe { std::mem::zeroed::<libc::kevent>() };
-    let rc = unsafe { libc::kevent(kq, &change, 1, &mut out, 1, &timeout) };
-    if rc < 0 {
-      let error = std::io::Error::last_os_error();
-      if error.kind() == std::io::ErrorKind::Interrupted {
+      if event.need_rescan() {
+        push_event(&shared, FsEvent::rescan());
         continue;
       }
-      return Err(FsError::io(error));
+      let paths = event.paths.iter().map(|path| self.spelled(path)).collect();
+      push_event(&shared, FsEvent::kind(event_kind(event.kind), paths));
     }
-    if rc > 0 {
-      let (_, _, flags, _, data) = read_kevent(&out);
-      if flags & libc::EV_ERROR != 0 && data != 0 {
-        return Err(FsError::io(std::io::Error::from_raw_os_error(
-          data as i32,
-        )));
-      }
-    }
-    return Ok(());
-  }
-}
-
-/// `kevent` is packed. Field references are misaligned, so the bytes are
-/// copied from the struct base.
-#[cfg(target_os = "macos")]
-fn write_kevent(
-  event: &mut libc::kevent,
-  ident: usize,
-  filter: i16,
-  flags: u16,
-  fflags: u32,
-) {
-  unsafe {
-    let base = (event as *mut libc::kevent).cast::<u8>();
-    std::ptr::write_unaligned(base.cast::<usize>(), ident);
-    let filter_at = base.add(std::mem::size_of::<usize>());
-    std::ptr::write_unaligned(filter_at.cast::<i16>(), filter);
-    std::ptr::write_unaligned(filter_at.add(2).cast::<u16>(), flags);
-    std::ptr::write_unaligned(filter_at.add(4).cast::<u32>(), fflags);
+    drop(self.watcher);
   }
 }
 
 #[cfg(target_os = "macos")]
-fn read_kevent(event: &libc::kevent) -> (usize, i16, u16, u32, isize) {
-  unsafe {
-    let base = (event as *const libc::kevent).cast::<u8>();
-    let ident = std::ptr::read_unaligned(base.cast::<usize>());
-    let filter_at = base.add(std::mem::size_of::<usize>());
-    let filter = std::ptr::read_unaligned(filter_at.cast::<i16>());
-    let flags = std::ptr::read_unaligned(filter_at.add(2).cast::<u16>());
-    let fflags = std::ptr::read_unaligned(filter_at.add(4).cast::<u32>());
-    let data =
-      std::ptr::read_unaligned(filter_at.add(8).cast::<libc::intptr_t>());
-    (ident, filter, flags, fflags, data as isize)
+fn event_kind(kind: notify::EventKind) -> &'static str {
+  use notify::EventKind;
+  use notify::event::ModifyKind;
+  match kind {
+    EventKind::Any => "any",
+    EventKind::Access(_) => "access",
+    EventKind::Create(_) => "create",
+    EventKind::Modify(ModifyKind::Name(_)) => "rename",
+    EventKind::Modify(_) => "modify",
+    EventKind::Remove(_) => "remove",
+    EventKind::Other => "other",
   }
 }
 

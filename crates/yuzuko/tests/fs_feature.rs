@@ -651,6 +651,24 @@ try {
   watcher.close();
 }
 
+// A change to the contents of a file in a watched directory names the file.
+Yuzuko.writeTextFileSync("watched/existing.txt", "before");
+const contents = Yuzuko.watchFs("watched");
+try {
+  Yuzuko.writeTextFileSync("watched/existing.txt", "after");
+  for (;;) {
+    const { value } = await nextEvent(contents);
+    if (
+      value.kind === "modify" &&
+      value.paths.some((path) => path.endsWith("existing.txt"))
+    ) {
+      break;
+    }
+  }
+} finally {
+  contents.close();
+}
+
 if (Yuzuko.build.os === "linux" || Yuzuko.build.os === "windows") {
   // `sub` holds a directory, so the rename below fails on Windows when the
   // watcher keeps a handle open inside the tree.

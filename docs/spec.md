@@ -877,7 +877,7 @@ On Unix the change then names the entry through that descriptor with `unlinkat`,
 
 `readFile`, `readTextFile`, `stat`, `lstat`, `readDir`, `realPath`, `readLink`, and `watchFs` require `read`.
 
-On Linux and macOS a recursive `watchFs` does not watch a subdirectory that is not readable. On Windows one subtree watch covers the whole tree. An event whose paths are all unreadable is not delivered, and an event drops its unreadable paths.
+On Linux a recursive `watchFs` does not watch a subdirectory that is not readable. On macOS and Windows one watch covers the whole tree. An event whose paths are all unreadable is not delivered, and an event drops its unreadable paths.
 
 - `open` requires `read` when `read` is set and `write` when the flags write, append, truncate, or create. An open that sets neither `read` nor any of those flags is not checked.
 - `create` requires `read` and `write`.
@@ -4845,11 +4845,11 @@ One action can produce several events.
 
 #### Watch behavior by operating system
 
-On macOS the watch is a kqueue vnode watch. A directory event names that directory, not the child that changed. On Linux the watch is inotify and names the child.
+On macOS the watch is FSEvents, as in Deno. An event names the entry that changed, including a change to a file's contents, under the path the caller watched. FSEvents can report a change made shortly before the watch started, and one change can carry the kinds of earlier changes to the same entry. On Linux the watch is inotify and names the child.
 
 On Windows the watch is one `ReadDirectoryChangesW` handle per path, recursive through the subtree when `recursive` is true. The watcher holds no handle inside the tree, so a directory in it can still be renamed. On Windows, more than 60 paths throws `NotSupported` with `Too many watch paths.` before the paths are checked. A file is watched through its parent, and only that file's events are reported. A file with no parent throws `NotSupported` with `The path has no parent directory.`
 
-On Linux and macOS, a recursive watch that would add more than 4096 directories reports one `{ kind: "any", flag: "rescan", paths: [] }` and stops adding watches. An operating system other than Linux, macOS, and Windows throws `NotSupported` with `watchFs is not supported on this operating system.` before the paths are checked.
+On Linux, a recursive watch that would add more than 4096 directories reports one `{ kind: "any", flag: "rescan", paths: [] }` and stops adding watches. An operating system other than Linux, macOS, and Windows throws `NotSupported` with `watchFs is not supported on this operating system.` before the paths are checked.
 
 An option named `signal` is ignored. Unknown option fields are ignored.
 

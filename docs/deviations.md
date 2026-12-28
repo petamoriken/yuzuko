@@ -1669,7 +1669,6 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - A sandboxed process throws `NotCapable` before the operating-system call when the read or write permission is not granted.
 - Operating-system permissions still apply.
 - `chmod`, `chown`, `umask`, `link`, `symlink`, `readLink`, `utime`, `watchFs`, and `FsFile` `lock`, `tryLock`, `unlock`, `utime`, `setRaw`, `isTerminal`, `readable`, and `writable` are present.
-- macOS `watchFs` reports the watched directory rather than the child path.
 - Windows accepts at most 60 watch paths.
 - `chown` throws `NotSupported` on Windows without touching the file system.
 - Windows `chmod` changes only the read-only attribute from the owner write bit.

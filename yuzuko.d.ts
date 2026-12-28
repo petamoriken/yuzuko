@@ -6256,7 +6256,7 @@ declare namespace Yuzuko {
       | "rename"
       | "any"
       | "other";
-    /** Absolute paths. A directory watch on macOS names the directory. */
+    /** Absolute paths of the entries the event names. */
     readonly paths: readonly string[];
     readonly flag?: "rescan";
   }
@@ -6267,8 +6267,8 @@ declare namespace Yuzuko {
    *
    * Installed with {@link FsFile} when the runtime is built with `fs`. An
    * open watcher keeps the process alive until {@link FsWatcher.close} or
-   * {@link FsWatcher.return}. On macOS a directory event names the watched
-   * directory. On Windows, more than 60 paths throws {@link errors.NotSupported}.
+   * {@link FsWatcher.return}. On macOS it can report a change made shortly
+   * before the watch started. On Windows, more than 60 paths throws {@link errors.NotSupported}.
    */
   class FsWatcher {
     private constructor();
@@ -7114,8 +7114,8 @@ declare namespace Yuzuko {
    * Watches `paths` and returns immediately.
    *
    * `paths` is a string, a file URL, or an array of those. The paths must
-   * exist. `recursive` defaults to true. On macOS a directory watch reports
-   * the watched directory. On Windows, more than 60 paths throws
+   * exist. `recursive` defaults to true. An event names the entry that
+   * changed, including a change to the contents of a file. On Windows, more than 60 paths throws
    * {@link errors.NotSupported} before existence is checked.
    *
    * @throws {@link TypeError} When `paths` is empty or not a path, or when
