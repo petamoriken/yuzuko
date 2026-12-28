@@ -203,11 +203,11 @@ pub fn install(scope: &mut v8::PinScope) {
 }
 
 pub fn install_test(scope: &mut v8::PinScope, api: v8::Local<v8::Object>) {
-  let function = v8::Function::builder(test_gamepad)
-    .length(1)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .expect("gamepad");
+  let function = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(test_gamepad)
+      .length(1)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let name = v8::String::new(scope, "gamepad").unwrap();
   api.set(scope, name.into(), function.into());
 }
@@ -1309,9 +1309,7 @@ fn js_array(scope: &mut v8::PinScope, array: v8::Local<v8::Array>) -> Js {
 }
 
 fn resolve_text(scope: &mut v8::PinScope, text: &str) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let text = v8::String::new(scope, text).unwrap();
   resolver.resolve(scope, text.into());
@@ -1558,9 +1556,7 @@ fn disconnected(scope: &mut v8::PinScope) -> Js {
 fn open_promise(
   scope: &mut v8::PinScope,
 ) -> (v8::Global<v8::PromiseResolver>, Js) {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   let promise: v8::Local<v8::Value> = promise.into();

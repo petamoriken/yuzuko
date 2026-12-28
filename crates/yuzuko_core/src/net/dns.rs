@@ -165,7 +165,7 @@ fn settle(
   scope: &mut v8::PinScope,
   work: impl FnOnce() -> Result<Found, LookupError> + Send + 'static,
 ) -> Result<crate::op::Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_("The socket operation failed."));
   };
   let promise = resolver.get_promise(scope);

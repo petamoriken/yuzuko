@@ -368,10 +368,10 @@ fn listen_abort(
     return;
   };
   let data = v8::Number::new(scope, id as f64);
-  let Some(function) = v8::Function::builder(on_abort)
-    .data(data.into())
-    .build(scope)
-  else {
+  let Ok(function) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(on_abort).data(data.into()),
+  ) else {
     return;
   };
   let Some(stream) = (unsafe { host_ref::<WebSocketStream>(scope, stream) })
@@ -954,9 +954,11 @@ fn set_function(
   id: u64,
 ) -> Option<()> {
   let data = v8::Number::new(scope, id as f64);
-  let function = v8::Function::builder(callback)
-    .data(data.into())
-    .build(scope)?;
+  let function = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(callback).data(data.into()),
+  )
+  .ok()?;
   define_data(scope, object, name, function.into());
   Some(())
 }

@@ -3053,7 +3053,7 @@ fn resolved<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   value: v8::Local<'s, v8::Value>,
 ) -> v8::Local<'s, v8::Value> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return value;
   };
   resolver.resolve(scope, value);

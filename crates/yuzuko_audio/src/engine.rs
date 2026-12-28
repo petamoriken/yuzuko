@@ -2334,7 +2334,9 @@ fn touch_playback_stats(scope: &mut v8::PinScope, id: u64) {
   if fresh {
     return;
   }
-  let Some(function) = v8::Function::new(scope, release_playback_task) else {
+  let Ok(function) =
+    yuzuko_core::op::try_function(scope, release_playback_task)
+  else {
     return;
   };
   let arm = CONTEXTS.with(|contexts| {
@@ -5289,7 +5291,7 @@ pub fn ensure_worklet(scope: &mut v8::PinScope, id: u64) -> Result<(), Fault> {
 /// uses the same clock as the main realm. The constructor stays off the
 /// main realm and a dedicated worker.
 fn install_worklet_performance(scope: &mut v8::PinScope) -> Result<(), String> {
-  let Some(now) = v8::Function::new(scope, worklet_now) else {
+  let Ok(now) = yuzuko_core::op::try_function(scope, worklet_now) else {
     return Err("performance.now could not be installed".to_string());
   };
   let name = v8::String::new(scope, "now").unwrap();
@@ -5381,10 +5383,10 @@ fn define_fn(
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
   data: v8::Local<v8::Number>,
 ) {
-  let Some(function) = v8::Function::builder(callback)
-    .data(data.into())
-    .build(scope)
-  else {
+  let Ok(function) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(callback).data(data.into()),
+  ) else {
     return;
   };
   let key = v8::String::new(scope, name).unwrap();

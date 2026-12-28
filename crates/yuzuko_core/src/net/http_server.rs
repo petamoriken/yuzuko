@@ -1519,7 +1519,7 @@ fn settle_respond(
   extra: Vec<(String, String)>,
   body: Vec<u8>,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(NO_PROMISE));
   };
   let promise = resolver.get_promise(scope);

@@ -43,7 +43,7 @@ fn demux(
   let promise = match promise {
     Ok(promise) => v8::Local::new(scope, &promise.0),
     Err(error) => {
-      let Some(resolver) = v8::PromiseResolver::new(scope) else {
+      let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
         return OpException::throw(error, scope);
       };
       reject(scope, resolver, error);
@@ -524,6 +524,8 @@ fn ensure_cursor(scope: &mut v8::PinScope) {
   if yuzuko_core::op::cached_template::<ReadCursor>(scope).is_some() {
     return;
   }
+  // A template builder cannot fail. Clippy names it like the function one.
+  #[allow(clippy::disallowed_methods)]
   let templ =
     v8::FunctionTemplate::builder(yuzuko_core::op::illegal_constructor)
       .build(scope);
@@ -539,12 +541,13 @@ fn open_stream(
   cursor: v8::Local<v8::Object>,
 ) -> Result<Js, OpError> {
   ensure_cursor(scope);
-  let Some(pull) = v8::Function::builder(on_pull)
-    .data(cursor.into())
-    .length(1)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-  else {
+  let Ok(pull) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(on_pull)
+      .data(cursor.into())
+      .length(1)
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  ) else {
     return Err(OpError::dom("EncodingError", COPY_FAILED));
   };
   let source = v8::Object::new(scope);

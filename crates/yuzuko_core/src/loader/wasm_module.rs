@@ -60,11 +60,11 @@ fn evaluate_bridge<'s>(
   v8::callback_scope!(unsafe outer, context);
   {
     let scope = &mut v8::ContextScope::new(outer, context);
-    let note = v8::Function::new(scope, note_instance)?;
+    let note = crate::op::try_function(scope, note_instance).ok()?;
     let note_name = v8::String::new(scope, "noteInstance")?;
     note.set_name(note_name);
     module.set_synthetic_module_export(scope, note_name, note.into())?;
-    let exports = v8::Function::new(scope, instance_exports)?;
+    let exports = crate::op::try_function(scope, instance_exports).ok()?;
     let exports_name = v8::String::new(scope, "instanceExports")?;
     exports.set_name(exports_name);
     module.set_synthetic_module_export(scope, exports_name, exports.into())?;

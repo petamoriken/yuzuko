@@ -22,7 +22,8 @@ pub fn set_function(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let function = v8::Function::new(scope, callback)
+  let function = crate::op::try_function(scope, callback)
+    .ok()
     .unwrap_or_else(|| panic!("create function {name}"));
   let key = v8::String::new(scope, name).unwrap();
   object.set(scope, key.into(), function.into());
@@ -161,12 +162,13 @@ pub fn define_readonly(
   let Some(key) = v8::String::new(scope, name) else {
     return;
   };
-  let Some(getter) = v8::Function::builder(readonly_get)
-    .length(0)
-    .data(value)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-  else {
+  let Ok(getter) = crate::op::try_build(
+    scope,
+    v8::Function::builder(readonly_get)
+      .length(0)
+      .data(value)
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  ) else {
     return;
   };
   if let Some(getter_name) = v8::String::new(scope, &format!("get {name}")) {
@@ -319,11 +321,12 @@ fn install_host_function(
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
   failure: InstallFailure,
 ) -> bool {
-  let Some(function) = v8::Function::builder(callback)
-    .length(length)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-  else {
+  let Ok(function) = crate::op::try_build(
+    scope,
+    v8::Function::builder(callback)
+      .length(length)
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  ) else {
     return host_function_failed(name, failure);
   };
   let Some(label) = v8::String::new(scope, name) else {

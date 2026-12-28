@@ -47,9 +47,7 @@ enum Alpha {
 
 pub fn install(scope: &mut v8::PinScope) {
   let global = scope.get_current_context().global(scope);
-  let function = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, create_image_bitmap)
-  });
+  let function = yuzuko_core::op::function(scope, create_image_bitmap);
   let name = v8::String::new(scope, "createImageBitmap").unwrap();
   global.set(scope, name.into(), function.into());
 }
@@ -321,9 +319,7 @@ fn reject_unreadable(
 fn pending_promise<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> (v8::Global<v8::PromiseResolver>, v8::Local<'s, v8::Value>) {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   (v8::Global::new(scope, resolver), promise.into())
 }
@@ -837,9 +833,7 @@ fn reject_now<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   error: Reject,
 ) -> v8::Local<'s, v8::Value> {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   reject_local(scope, resolver, error);
   promise.into()

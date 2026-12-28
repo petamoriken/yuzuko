@@ -118,7 +118,7 @@ fn complete<'scope, T>(
 
 macro_rules! settle {
   ($scope:expr, $work:expr, $finish:expr) => {{
-    match ::v8::PromiseResolver::new($scope) {
+    match crate::op::try_resolver($scope).ok() {
       None => Err(crate::fs::error::FsError::failed().into_op_error($scope)),
       Some(__resolver) => {
         let __promise = __resolver.get_promise($scope);
@@ -309,9 +309,7 @@ fn install_streams(scope: &mut v8::PinScope) {
   let value = script.run(scope).expect("file streams");
   let function =
     v8::Local::<v8::Function>::try_from(value).expect("file streams");
-  let check = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, is_fs_file)
-  });
+  let check = crate::op::function(scope, is_fs_file);
   let global = scope.get_current_context().global(scope);
   function
     .call(scope, global.into(), &[check.into()])

@@ -263,20 +263,20 @@ pub fn define_event_handlers(
     let type_name = v8::String::new(scope, event).unwrap();
     let attribute = format!("on{event}");
     let key = v8::String::new(scope, &attribute).unwrap();
-    let getter = v8::Function::builder(read_event_handler)
-      .data(type_name.into())
-      .length(0)
-      .constructor_behavior(v8::ConstructorBehavior::Throw)
-      .build(scope)
-      .unwrap();
+    let getter = yuzuko_core::op::build(scope, |_| {
+      v8::Function::builder(read_event_handler)
+        .data(type_name.into())
+        .length(0)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+    });
     let getter_label = format!("get {attribute}");
     getter.set_name(v8::String::new(scope, &getter_label).unwrap());
-    let setter = v8::Function::builder(write_event_handler)
-      .data(type_name.into())
-      .length(1)
-      .constructor_behavior(v8::ConstructorBehavior::Throw)
-      .build(scope)
-      .unwrap();
+    let setter = yuzuko_core::op::build(scope, |_| {
+      v8::Function::builder(write_event_handler)
+        .data(type_name.into())
+        .length(1)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+    });
     let setter_label = format!("set {attribute}");
     setter.set_name(v8::String::new(scope, &setter_label).unwrap());
     let mut descriptor =
@@ -959,9 +959,7 @@ fn install_window_event(
   // A JavaScript accessor, not a V8 native one: assigning to a native
   // accessor reenters its setter. `[Replaceable]` turns that assignment
   // into an own data property.
-  let getter = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, read_window_event)
-  });
+  let getter = yuzuko_core::op::function(scope, read_window_event);
   let source = v8::String::new(
     scope,
     r#"(getter) => {

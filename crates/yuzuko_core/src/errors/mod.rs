@@ -129,7 +129,7 @@ pub(crate) fn reject(
   message: &str,
   no_promise: &str,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(no_promise));
   };
   let error = construct(scope, name, message);

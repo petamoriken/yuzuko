@@ -895,6 +895,70 @@ pub fn even_terminating<'s, 'i, T>(
   value.expect("V8 handle")
 }
 
+/// Why V8 returned no handle: the script is being ended.
+///
+/// It has no `Debug`, so a `Result` that holds it cannot be unwrapped.
+pub struct Terminating;
+
+/// A promise resolver, or `Terminating` when the caller can simply return.
+#[allow(clippy::disallowed_methods)]
+pub fn try_resolver<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> Result<v8::Local<'s, v8::PromiseResolver>, Terminating> {
+  v8::PromiseResolver::new(scope).ok_or(Terminating)
+}
+
+/// A promise resolver that the host cannot do without.
+#[track_caller]
+pub fn resolver<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+) -> v8::Local<'s, v8::PromiseResolver> {
+  even_terminating(scope, |scope| try_resolver(scope).ok())
+}
+
+/// A host function, or `Terminating` when the caller can simply return.
+#[allow(clippy::disallowed_methods)]
+pub fn try_function<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  callback: impl v8::MapFnTo<v8::FunctionCallback>,
+) -> Result<v8::Local<'s, v8::Function>, Terminating> {
+  v8::Function::new(scope, callback).ok_or(Terminating)
+}
+
+/// A host function that the host cannot do without.
+#[track_caller]
+pub fn function<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  callback: impl v8::MapFnTo<v8::FunctionCallback> + Copy,
+) -> v8::Local<'s, v8::Function> {
+  even_terminating(scope, |scope| try_function(scope, callback).ok())
+}
+
+/// The function of `builder`, or `Terminating` when the caller can simply
+/// return.
+#[allow(clippy::disallowed_methods)]
+pub fn try_build<'s>(
+  scope: &v8::PinScope<'s, '_>,
+  builder: v8::FunctionBuilder<'s, v8::Function>,
+) -> Result<v8::Local<'s, v8::Function>, Terminating> {
+  builder.build(scope).ok_or(Terminating)
+}
+
+/// The function of a builder that the host cannot do without. `builder` runs
+/// again when the first attempt is interrupted.
+#[track_caller]
+pub fn build<'s, 'i>(
+  scope: &mut v8::PinScope<'s, 'i>,
+  mut builder: impl FnMut(
+    &mut v8::PinScope<'s, 'i>,
+  ) -> v8::FunctionBuilder<'s, v8::Function>,
+) -> v8::Local<'s, v8::Function> {
+  even_terminating(scope, |scope| {
+    let builder = builder(scope);
+    try_build(scope, builder).ok()
+  })
+}
+
 #[inline]
 pub fn traced<'s, T>(
   scope: &mut v8::PinScope<'s, '_>,

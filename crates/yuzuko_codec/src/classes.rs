@@ -1869,7 +1869,7 @@ fn resolve_support(
   supported: bool,
   config: v8::Local<v8::Object>,
 ) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   let object = v8::Object::new(scope);
@@ -1882,7 +1882,7 @@ fn resolve_support(
 }
 
 fn reject_support(scope: &mut v8::PinScope, error: OpError) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   let rejected = support_error(scope, error);

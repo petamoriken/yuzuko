@@ -282,11 +282,11 @@ fn install_surface(scope: &mut v8::PinScope) {
     attach_accessible_root,
   );
 
-  let getter = v8::Function::builder(accessible_root)
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .expect("accessibleRoot");
+  let getter = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(accessible_root)
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let getter_name = v8::String::new(scope, "get accessibleRoot").unwrap();
   getter.set_name(getter_name);
   let root_key = v8::String::new(scope, "accessibleRoot").unwrap();
@@ -464,9 +464,7 @@ fn queue_computed(
   if window_closed(window) {
     return Err(fail(forest::Fail::Closed));
   }
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {
@@ -477,9 +475,7 @@ fn queue_computed(
 }
 
 pub(super) fn queue_refresh(scope: &mut v8::PinScope, window: u64) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let resolver = v8::Global::new(scope, resolver);
   yuzuko_core::enqueue(move |scope| {

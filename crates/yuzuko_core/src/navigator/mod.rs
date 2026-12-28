@@ -159,7 +159,7 @@ fn define_test_fn(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let function = v8::Function::new(scope, callback).expect(name);
+  let function = crate::op::function(scope, callback);
   let key = v8::String::new(scope, name).unwrap();
   let _ = object.create_data_property(scope, key.into(), function.into());
 }

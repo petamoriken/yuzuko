@@ -110,6 +110,7 @@ People read `docs/` too. Keep one topic in a paragraph of at most four sentences
 - Host objects use cppgc. Build the prototype chain so `instanceof` matches the specification.
 - `globalThis` inherits from `EventTarget` and is the execution realm, not a window. Deliver input events to `Yuzuko.Window`. Entries are ES modules only.
 - Do not build an IDL compiler. WebGPU is a handwritten subset in `yuzuko_webgpu`. WebGL is a handwritten subset in `yuzuko_webgl`. Generating every interface would publish methods that must throw `NotSupportedError`.
+- V8 returns no handle while `terminate()` or `Yuzuko.exit` is ending the script. Create a resolver or a function with `yuzuko_core::op`: `resolver`, `function`, and `build` when the host cannot go on without it, and the `try_` forms when it can return. `clippy.toml` refuses the V8 calls.
 - Do not `unwrap` across a callback boundary. Map failure to `TypeError`, `RangeError`, or `DOMException`.
 - Call an extension's `install` once, during isolate initialization.
 

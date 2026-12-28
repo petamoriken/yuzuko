@@ -442,9 +442,7 @@ fn read_codes(
 }
 
 fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let value = exception_value(scope, error);
   resolver.reject(scope, value);

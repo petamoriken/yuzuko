@@ -281,9 +281,7 @@ impl FontFace {
     {
       return Js::new(scope, promise);
     }
-    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-      v8::PromiseResolver::new(scope)
-    });
+    let resolver = yuzuko_core::op::resolver(scope);
     let promise = resolver.get_promise(scope);
     *self.resolver.borrow_mut() = Some(traced(scope, resolver));
     *self.promise.borrow_mut() = Some(traced(scope, promise));
@@ -940,9 +938,7 @@ fn define_iterator_self(
   else {
     return;
   };
-  let function = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, iterator_self)
-  });
+  let function = yuzuko_core::op::function(scope, iterator_self);
   let symbol = v8::Symbol::get_iterator(scope);
   let _ = prototype.define_own_property(
     scope,
@@ -1300,14 +1296,12 @@ fn start_fetch(
     return;
   };
   let data = v8::Number::new(scope, id as f64);
-  let fulfill = v8::Function::builder(fetch_fulfilled)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
-  let reject = v8::Function::builder(fetch_rejected)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
+  let fulfill = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(fetch_fulfilled).data(data.into())
+  });
+  let reject = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(fetch_rejected).data(data.into())
+  });
   let _ = promise.then2(scope, fulfill, reject);
 }
 
@@ -1335,14 +1329,12 @@ fn fetch_fulfilled(
     return;
   };
   let data = v8::Number::new(scope, id as f64);
-  let fulfill = v8::Function::builder(bytes_fulfilled)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
-  let reject = v8::Function::builder(fetch_rejected)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
+  let fulfill = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(bytes_fulfilled).data(data.into())
+  });
+  let reject = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(fetch_rejected).data(data.into())
+  });
   let _ = promise.then2(scope, fulfill, reject);
 }
 

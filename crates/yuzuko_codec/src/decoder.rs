@@ -364,7 +364,7 @@ pub(crate) trait Decoder: Sized + 'static {
     if core.state.get() != State::Configured {
       return core.rejected_flush(scope);
     }
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
       return Err(OpError::type_("Promise is unavailable"));
     };
     let promise = resolver.get_promise(scope);
@@ -390,7 +390,7 @@ pub(crate) trait Decoder: Sized + 'static {
     if core.scheduled.get() {
       return;
     }
-    let Some(function) = v8::Function::new(scope, run_pump) else {
+    let Ok(function) = yuzuko_core::op::try_function(scope, run_pump) else {
       return;
     };
     core.scheduled.set(true);
@@ -673,7 +673,7 @@ fn queue_config_error(
   };
   let callback =
     callback(scope, slot).map(|function| v8::Global::new(scope, function));
-  let Some(function) = v8::Function::new(scope, deliver_error) else {
+  let Ok(function) = yuzuko_core::op::try_function(scope, deliver_error) else {
     return;
   };
   let error = v8::Global::new(scope, error);
@@ -741,7 +741,7 @@ fn rejected_promise(
   scope: &mut v8::PinScope,
   error: v8::Local<v8::Value>,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Err(OpError::type_("Promise is unavailable"));
   };
   let promise = resolver.get_promise(scope);

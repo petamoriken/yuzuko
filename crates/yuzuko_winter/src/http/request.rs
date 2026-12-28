@@ -919,9 +919,7 @@ fn follow_body(
   promise: v8::Global<v8::Promise>,
   finish: impl FnOnce(&mut v8::PinScope, Vec<u8>) -> Js + 'static,
 ) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let outer = resolver.get_promise(scope);
   let stored = v8::Global::new(scope, resolver);
   crate::stream::when_stream_bytes(scope, promise, move |scope, result| {
@@ -950,9 +948,7 @@ fn resolve_text(scope: &mut v8::PinScope, bytes: Vec<u8>) -> Js {
 }
 
 fn reject_syntax(scope: &mut v8::PinScope) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let message = v8::String::new(scope, "The response is not JSON").unwrap();
   resolver.reject(scope, v8::Exception::syntax_error(scope, message));
   let promise = resolver.get_promise(scope);

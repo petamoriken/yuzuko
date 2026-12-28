@@ -376,7 +376,8 @@ pub(crate) fn clear() {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   capture_weak_ref(scope);
-  if let Some(function) = v8::Function::new(scope, add_host_algorithm) {
+  if let Ok(function) = yuzuko_core::op::try_function(scope, add_host_algorithm)
+  {
     yuzuko_core::brand::set_abort_algorithm_hook(scope, function);
   }
   AbortSignal::install(scope);

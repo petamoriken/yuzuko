@@ -879,7 +879,7 @@ fn synthetic_payload(hash: i32) -> Option<SyntheticSource> {
 pub(crate) fn evaluated<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-  let resolver = v8::PromiseResolver::new(scope)?;
+  let resolver = crate::op::try_resolver(scope).ok()?;
   let undefined = v8::undefined(scope);
   resolver.resolve(scope, undefined.into())?;
   Some(resolver.get_promise(scope).into())
@@ -1713,7 +1713,7 @@ fn begin_import<'s>(
   specifier: v8::Local<'s, v8::String>,
   import_attributes: v8::Local<'s, v8::FixedArray>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
-  let resolver = v8::PromiseResolver::new(scope)?;
+  let resolver = crate::op::try_resolver(scope).ok()?;
   let promise = resolver.get_promise(scope);
   let specifier = specifier.to_rust_string_lossy(scope);
   let referrer = resource_name.to_rust_string_lossy(scope);
@@ -1820,7 +1820,8 @@ fn complete_import(
           // the evaluation promise handled keeps it off `unhandledrejection`.
           evaluation.mark_as_handled();
           let reason = evaluation.result(scope);
-          if let Some(swallow) = v8::Function::new(scope, swallow_rejection) {
+          if let Ok(swallow) = crate::op::try_function(scope, swallow_rejection)
+          {
             let _ = evaluation.catch(scope, swallow);
           }
           resolver.reject(scope, reason);
@@ -1974,7 +1975,7 @@ fn settle_rejected_defer(
   // The user promise rejects with the same reason. Mark the inner promise
   // handled so it does not also fire `unhandledrejection`.
   inner.mark_as_handled();
-  if let Some(swallow) = v8::Function::new(scope, swallow_rejection) {
+  if let Ok(swallow) = crate::op::try_function(scope, swallow_rejection) {
     let _ = inner.catch(scope, swallow);
   }
   let reason = inner.result(scope);
@@ -2021,17 +2022,17 @@ fn watch_deferred_import(
 ) {
   let id = alloc_deferred_import(scope, resolver, module);
   let data = v8::Integer::new(scope, id);
-  let Some(fulfill) = v8::Function::builder(defer_import_fulfilled)
-    .data(data.into())
-    .build(scope)
-  else {
+  let Ok(fulfill) = crate::op::try_build(
+    scope,
+    v8::Function::builder(defer_import_fulfilled).data(data.into()),
+  ) else {
     abandon_deferred_import(scope, resolver, inner, id);
     return;
   };
-  let Some(reject) = v8::Function::builder(defer_import_rejected)
-    .data(data.into())
-    .build(scope)
-  else {
+  let Ok(reject) = crate::op::try_build(
+    scope,
+    v8::Function::builder(defer_import_rejected).data(data.into()),
+  ) else {
     abandon_deferred_import(scope, resolver, inner, id);
     return;
   };
@@ -2048,7 +2049,7 @@ fn abandon_deferred_import(
 ) {
   drop_deferred_import(id);
   inner.mark_as_handled();
-  if let Some(swallow) = v8::Function::new(scope, swallow_rejection) {
+  if let Ok(swallow) = crate::op::try_function(scope, swallow_rejection) {
     let _ = inner.catch(scope, swallow);
   }
   reject_message(scope, resolver, "failed to defer module evaluation", false);
@@ -2848,11 +2849,14 @@ fn import_meta_resolve_function<'s>(
   url: &str,
 ) -> Option<v8::Local<'s, v8::Function>> {
   let data = v8::String::new(scope, url)?;
-  let function = v8::Function::builder(on_import_meta_resolve)
-    .data(data.into())
-    .length(1)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)?;
+  let function = crate::op::try_build(
+    scope,
+    v8::Function::builder(on_import_meta_resolve)
+      .data(data.into())
+      .length(1)
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  )
+  .ok()?;
   let name = v8::String::new(scope, "resolve")?;
   function.set_name(name);
   Some(function)

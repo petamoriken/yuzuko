@@ -19,9 +19,7 @@ pub(crate) fn resolve(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
 ) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   resolver.resolve(scope, value);
   let promise = resolver.get_promise(scope);
   Js::new(scope, promise)
@@ -30,9 +28,7 @@ pub(crate) fn resolve(
 /// A promise already rejected with `error`. A thrown value becomes a
 /// `TypeError`.
 pub(crate) fn reject(scope: &mut v8::PinScope, error: OpError) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let exception = match error {
     OpError::Thrown(_) => {
       let text = v8::String::new(scope, "The operation failed").unwrap();

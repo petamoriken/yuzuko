@@ -3329,12 +3329,12 @@ pub fn install(scope: &mut v8::PinScope) {
   let subtle = traced(scope, subtle);
   let crypto =
     unsafe { yuzuko_core::op::wrap_instance(scope, Crypto { subtle }) };
-  let getter = v8::Function::builder(crate::util::global_attribute)
-    .data(crypto.into())
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .unwrap();
+  let getter = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(crate::util::global_attribute)
+      .data(crypto.into())
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let getter_name = v8::String::new(scope, "get crypto").unwrap();
   getter.set_name(getter_name);
   let global = scope.get_current_context().global(scope);

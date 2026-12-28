@@ -286,9 +286,7 @@ impl GpuBuffer {
     object: v8::Local<v8::Object>,
     action: PendingAction,
   ) -> Js {
-    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-      v8::PromiseResolver::new(scope)
-    });
+    let resolver = yuzuko_core::op::resolver(scope);
     let promise = resolver.get_promise(scope);
     let generation = self.map_generation.get().wrapping_add(1);
     self.map_generation.set(generation);

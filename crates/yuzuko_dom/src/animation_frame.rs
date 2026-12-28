@@ -68,7 +68,9 @@ fn request(
   });
   if !ARMED.with(Cell::get) {
     ARMED.with(|armed| armed.set(true));
-    if let Some(wake) = v8::Function::builder(fire).build(scope) {
+    if let Ok(wake) =
+      yuzuko_core::op::try_build(scope, v8::Function::builder(fire))
+    {
       schedule_animation_callback(scope, wake, frame_interval());
     }
   }

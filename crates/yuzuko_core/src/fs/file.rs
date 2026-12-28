@@ -517,7 +517,7 @@ pub(super) fn async_dispose(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     error::throw(scope, FsError::failed());
     return;
   };

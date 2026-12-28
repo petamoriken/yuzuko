@@ -128,7 +128,7 @@ pub fn install(scope: &mut v8::PinScope) {
     let _ = global.create_data_property(scope, symbol.into(), api.into());
   }
   if let Some(symbol) = registry_symbol(scope, false, LOGS_KEY)
-    && let Some(gateway) = v8::Function::new(scope, logs_gateway)
+    && let Ok(gateway) = yuzuko_core::op::try_function(scope, logs_gateway)
   {
     let _ = global.create_data_property(scope, symbol.into(), gateway.into());
   }
@@ -1262,7 +1262,7 @@ fn context_bind(
     ret.set(target);
     return;
   };
-  let Some(bound) = v8::Function::new(scope, bound_call) else {
+  let Ok(bound) = yuzuko_core::op::try_function(scope, bound_call) else {
     return;
   };
   let object = v8::Local::<v8::Object>::from(bound);
@@ -2708,7 +2708,7 @@ fn method(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let Some(function) = v8::Function::new(scope, callback) else {
+  let Ok(function) = yuzuko_core::op::try_function(scope, callback) else {
     return;
   };
   define_data(scope, object, name, function.into());

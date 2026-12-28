@@ -1065,7 +1065,7 @@ pub(crate) fn resolved_count(
   scope: &mut v8::PinScope,
   count: usize,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(NO_PROMISE));
   };
   let value = v8::Number::new(scope, count as f64).into();

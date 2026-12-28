@@ -659,9 +659,7 @@ fn set_function(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let function = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, callback)
-  });
+  let function = yuzuko_core::op::function(scope, callback);
   let key = v8::String::new(scope, name).unwrap();
   object.set(scope, key.into(), function.into());
 }

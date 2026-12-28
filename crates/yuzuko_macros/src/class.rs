@@ -375,6 +375,8 @@ fn expand_result(
       #(#inners)*
       #(#callbacks)*
 
+      // A template builder cannot fail. Clippy names it like the function one.
+      #[allow(clippy::disallowed_methods)]
       pub fn template<'s>(
         scope: &mut ::v8::PinScope<'s, '_>,
       ) -> ::v8::Local<'s, ::v8::FunctionTemplate> {
@@ -474,18 +476,18 @@ fn accessor_quotes(members: &[Member]) -> syn::Result<Vec<TokenStream>> {
         let setter_label = format!("set {js_name}");
         quote! {
           let key = ::v8::String::new(scope, #js_name).unwrap();
-          let getter = ::v8::Function::builder(Self::#getter)
+          let getter = ::yuzuko_core::op::build(scope, |_| {
+            ::v8::Function::builder(Self::#getter)
             .length(0)
             .constructor_behavior(::v8::ConstructorBehavior::Throw)
-            .build(scope)
-            .unwrap();
+          });
           let getter_name = ::v8::String::new(scope, #getter_label).unwrap();
           getter.set_name(getter_name);
-          let setter = ::v8::Function::builder(Self::#setter)
+          let setter = ::yuzuko_core::op::build(scope, |_| {
+            ::v8::Function::builder(Self::#setter)
             .length(1)
             .constructor_behavior(::v8::ConstructorBehavior::Throw)
-            .build(scope)
-            .unwrap();
+          });
           let setter_name = ::v8::String::new(scope, #setter_label).unwrap();
           setter.set_name(setter_name);
           let get: ::v8::Local<::v8::Value> = getter.into();
@@ -499,11 +501,11 @@ fn accessor_quotes(members: &[Member]) -> syn::Result<Vec<TokenStream>> {
       }
       None => quote! {
         let key = ::v8::String::new(scope, #js_name).unwrap();
-        let getter = ::v8::Function::builder(Self::#getter)
+        let getter = ::yuzuko_core::op::build(scope, |_| {
+          ::v8::Function::builder(Self::#getter)
           .length(0)
           .constructor_behavior(::v8::ConstructorBehavior::Throw)
-          .build(scope)
-          .unwrap();
+          });
         let getter_name = ::v8::String::new(scope, #getter_label).unwrap();
         getter.set_name(getter_name);
         let get: ::v8::Local<::v8::Value> = getter.into();
@@ -964,7 +966,7 @@ fn arity_check(promise: bool, length: i32) -> TokenStream {
 
 fn reject_type(message: &str) -> TokenStream {
   quote! {
-    let resolver = ::v8::PromiseResolver::new(scope).unwrap();
+    let resolver = ::yuzuko_core::op::resolver(scope);
     let message = ::v8::String::new(scope, #message).unwrap();
     let error = ::v8::Exception::type_error(scope, message);
     resolver.reject(scope, error);

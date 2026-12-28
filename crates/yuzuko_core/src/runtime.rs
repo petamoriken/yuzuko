@@ -1143,7 +1143,7 @@ fn report_rejected_module(
   let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) else {
     return;
   };
-  if let Some(report) = v8::Function::new(scope, report_module_rejection) {
+  if let Ok(report) = crate::op::try_function(scope, report_module_rejection) {
     let _ = promise.catch(scope, report);
   }
 }
@@ -1369,9 +1369,7 @@ fn execute_test(
   let function = v8::Local::new(scope, &test.function);
   let receiver = scope.get_current_context().global(scope);
   let test_context = v8::Object::new(scope);
-  let step = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, step_callback)
-  });
+  let step = crate::op::function(scope, step_callback);
   let step_name = v8::String::new(scope, "step").unwrap();
   let _ =
     test_context.create_data_property(scope, step_name.into(), step.into());
@@ -2265,12 +2263,8 @@ fn teardown_realm() {
 
 fn install_wasm_async(scope: &mut v8::PinScope<'_, '_>) {
   let global = crate::js::global(scope);
-  let enter = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, wasm_enter)
-  });
-  let leave = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, wasm_leave)
-  });
+  let enter = crate::op::function(scope, wasm_enter);
+  let leave = crate::op::function(scope, wasm_leave);
   let enter_key = v8::String::new(scope, "__yuzukoWasmEnter").unwrap();
   let leave_key = v8::String::new(scope, "__yuzukoWasmLeave").unwrap();
   global.set(scope, enter_key.into(), enter.into());
@@ -2439,9 +2433,7 @@ fn install_namespace_instance(scope: &mut v8::PinScope<'_, '_>) {
   let Ok(webassembly) = v8::Local::<v8::Object>::try_from(value) else {
     return;
   };
-  let function = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, namespace_instance)
-  });
+  let function = crate::op::function(scope, namespace_instance);
   let name = v8::String::new(scope, "namespaceInstance").unwrap();
   function.set_name(name);
   webassembly.set(scope, name.into(), function.into());
@@ -3049,15 +3041,9 @@ fn console_format(
 
 fn install_test_api(scope: &mut v8::PinScope<'_, '_>) {
   let yuzuko = crate::js::namespace(scope, "Yuzuko");
-  let test = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, register_test)
-  });
-  let ignore = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, register_ignored_test)
-  });
-  let only = crate::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, register_only_test)
-  });
+  let test = crate::op::function(scope, register_test);
+  let ignore = crate::op::function(scope, register_ignored_test);
+  let only = crate::op::function(scope, register_only_test);
   let ignore_name = v8::String::new(scope, "ignore").unwrap();
   let only_name = v8::String::new(scope, "only").unwrap();
   test.set(scope, ignore_name.into(), ignore.into());
@@ -3461,7 +3447,7 @@ fn on_dynamic_import_phase<'s>(
 fn reject_worklet_import<'s>(
   scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Promise>> {
-  let resolver = v8::PromiseResolver::new(scope)?;
+  let resolver = crate::op::try_resolver(scope).ok()?;
   let promise = resolver.get_promise(scope);
   let message =
     v8::String::new(scope, "Dynamic import is not allowed in an AudioWorklet")?;

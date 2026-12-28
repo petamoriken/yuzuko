@@ -96,7 +96,7 @@ pub fn offload<T: Send + 'static>(
     Result<T, ()>,
   ) + 'static,
 ) -> Result<crate::op::Js, crate::op::OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(crate::op::OpError::type_("Promise failed"));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -129,7 +129,7 @@ pub(crate) fn settle<T: Send + 'static, F: Send + 'static, D: 'static>(
   ) -> Result<v8::Local<'s, v8::Value>, F>,
   reject: for<'s> fn(&mut v8::PinScope<'s, '_>, &F) -> v8::Local<'s, v8::Value>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(crate::op::OpError::type_(no_promise));
   };
   let promise = resolver.get_promise(scope);
@@ -233,7 +233,7 @@ pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
   ) -> Result<v8::Local<'s, v8::Value>, F>,
   reject: for<'s> fn(&mut v8::PinScope<'s, '_>, &F) -> v8::Local<'s, v8::Value>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(crate::op::OpError::type_(no_promise));
   };
   let promise = resolver.get_promise(scope);

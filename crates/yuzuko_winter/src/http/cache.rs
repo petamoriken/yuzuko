@@ -1362,11 +1362,13 @@ fn watch(
   on_err: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
   let data: v8::Local<v8::Value> = v8::Number::new(scope, id as f64).into();
-  let Some(fulfilled) = v8::Function::builder(on_ok).data(data).build(scope)
+  let Ok(fulfilled) =
+    yuzuko_core::op::try_build(scope, v8::Function::builder(on_ok).data(data))
   else {
     return;
   };
-  let Some(rejected) = v8::Function::builder(on_err).data(data).build(scope)
+  let Ok(rejected) =
+    yuzuko_core::op::try_build(scope, v8::Function::builder(on_err).data(data))
   else {
     return;
   };
@@ -1376,9 +1378,7 @@ fn watch(
 fn promise_pair(
   scope: &mut v8::PinScope,
 ) -> (v8::Global<v8::PromiseResolver>, Js) {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let value: v8::Local<v8::Value> = promise.into();
   (
@@ -1427,12 +1427,12 @@ pub fn install(scope: &mut v8::PinScope) {
   Cache::install(scope);
   CacheStorage::install(scope);
   let caches = unsafe { yuzuko_core::op::wrap_instance(scope, CacheStorage) };
-  let getter = v8::Function::builder(crate::util::global_attribute)
-    .data(caches.into())
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .unwrap();
+  let getter = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(crate::util::global_attribute)
+      .data(caches.into())
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let getter_name = v8::String::new(scope, "get caches").unwrap();
   getter.set_name(getter_name);
   let global = scope.get_current_context().global(scope);
@@ -1467,9 +1467,7 @@ fn reject_op(scope: &mut v8::PinScope, error: OpError) -> Js {
     error.throw(tc);
     tc.exception().map(|value| v8::Global::new(tc, value))
   };
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   if let Some(error) = captured {
     let error = v8::Local::new(scope, &error);

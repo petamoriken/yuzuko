@@ -739,7 +739,7 @@ impl Window {
       crate::shell::dialog::Picker::Save { .. }
         | crate::shell::dialog::Picker::Directory
     );
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
       return Err(OpError::type_("Promise is unavailable"));
     };
     let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -1142,7 +1142,7 @@ fn promise(
   scope: &mut v8::PinScope,
   result: Result<(), (String, String)>,
 ) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   let promise = resolver.get_promise(scope);
@@ -1665,7 +1665,7 @@ impl Window {
     match self.show_picker(caught, options) {
       Ok(promise) => promise,
       Err(error) => {
-        let Some(resolver) = v8::PromiseResolver::new(caught) else {
+        let Ok(resolver) = yuzuko_core::op::try_resolver(caught) else {
           return Js::null(caught);
         };
         let promise: v8::Local<v8::Value> = resolver.get_promise(caught).into();

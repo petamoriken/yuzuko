@@ -118,7 +118,7 @@ pub(super) fn schedule(scope: &mut v8::PinScope) {
   if SCHEDULED.get() || changed < LIVE.get().max(MIN_RELEASED) {
     return;
   }
-  let Some(function) = v8::Function::new(scope, run) else {
+  let Ok(function) = yuzuko_core::op::try_function(scope, run) else {
     return;
   };
   SCHEDULED.set(true);

@@ -1185,7 +1185,7 @@ fn settle(
   scope: &mut v8::PinScope,
   result: Result<Vec<PlaneLayoutOut>, OpError>,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Err(OpError::type_("Promise is unavailable"));
   };
   let promise = resolver.get_promise(scope);

@@ -676,7 +676,7 @@ impl GpuQueue {
       Ok(handle) => handle,
       Err(error) => return js::promise_rejected(scope, error),
     };
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
       return js::promise_rejected(scope, OpError::type_("Promise failed"));
     };
     let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -1118,9 +1118,7 @@ fn open_device(
   };
   let id = state::next_device_id();
   let lost = Arc::new(AtomicBool::new(false));
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let queue_object = unsafe {
     yuzuko_core::op::wrap_instance(
       scope,
@@ -1653,12 +1651,13 @@ fn install_adapter_info_getters(scope: &mut v8::PinScope) {
       continue;
     };
     let index = v8::Integer::new_from_unsigned(scope, index as u32);
-    let Some(getter) = v8::Function::builder(adapter_info_getter)
-      .length(0)
-      .constructor_behavior(v8::ConstructorBehavior::Throw)
-      .data(index.into())
-      .build(scope)
-    else {
+    let Ok(getter) = yuzuko_core::op::try_build(
+      scope,
+      v8::Function::builder(adapter_info_getter)
+        .length(0)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .data(index.into()),
+    ) else {
       continue;
     };
     let Some(label) = v8::String::new(scope, &format!("get {name}")) else {
@@ -2524,12 +2523,13 @@ fn install_limit_getters(scope: &mut v8::PinScope) {
       continue;
     };
     let index = v8::Integer::new_from_unsigned(scope, index as u32);
-    let Some(getter) = v8::Function::builder(limit_getter)
-      .length(0)
-      .constructor_behavior(v8::ConstructorBehavior::Throw)
-      .data(index.into())
-      .build(scope)
-    else {
+    let Ok(getter) = yuzuko_core::op::try_build(
+      scope,
+      v8::Function::builder(limit_getter)
+        .length(0)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .data(index.into()),
+    ) else {
       continue;
     };
     let Some(label) = v8::String::new(scope, &format!("get {name}")) else {

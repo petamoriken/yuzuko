@@ -121,7 +121,8 @@ pub(super) fn install(scope: &mut v8::PinScope) {
     Ok(api) => api,
     Err(text) => panic!("stream transfer helper: {text}"),
   };
-  let Some(unit_size) = v8::Function::new(scope, unit_size_callback) else {
+  let Ok(unit_size) = yuzuko_core::op::try_function(scope, unit_size_callback)
+  else {
     panic!("stream transfer helper: the unit size function is missing");
   };
   let unit_size = v8::Global::new(scope, unit_size);

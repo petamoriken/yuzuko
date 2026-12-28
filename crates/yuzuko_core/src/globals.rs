@@ -83,10 +83,10 @@ fn queue_microtask(
     return;
   };
   let data: v8::Local<v8::Value> = callback.into();
-  let Some(function) = v8::Function::builder(run_queued_microtask)
-    .data(data)
-    .build(scope)
-  else {
+  let Ok(function) = crate::op::try_build(
+    scope,
+    v8::Function::builder(run_queued_microtask).data(data),
+  ) else {
     scope.enqueue_microtask(callback);
     return;
   };
@@ -276,11 +276,11 @@ fn define_navigator_getter(
   name: &str,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let getter = v8::Function::builder(callback)
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .unwrap();
+  let getter = crate::op::build(scope, |_| {
+    v8::Function::builder(callback)
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let label = format!("get {name}");
   let getter_name = v8::String::new(scope, &label).unwrap();
   getter.set_name(getter_name);

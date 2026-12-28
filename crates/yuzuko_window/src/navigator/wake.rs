@@ -143,7 +143,7 @@ fn new_sentinel<'s>(
 /// Waits for the platform assertion, which one job takes for every request
 /// made meanwhile.
 fn request_later(scope: &mut v8::PinScope) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return reject(scope, "NotAllowedError", REFUSED);
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();

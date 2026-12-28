@@ -788,11 +788,11 @@ fn install_supported_entry_types(scope: &mut v8::PinScope) {
   let constructor = PerformanceObserver::template(scope)
     .get_function(scope)
     .expect("PerformanceObserver");
-  let getter = v8::Function::builder(supported_entry_types)
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .unwrap();
+  let getter = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(supported_entry_types)
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  });
   let getter_name = v8::String::new(scope, "get supportedEntryTypes").unwrap();
   getter.set_name(getter_name);
   let object: v8::Local<v8::Object> = constructor.into();

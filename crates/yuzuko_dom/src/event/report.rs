@@ -40,9 +40,7 @@ impl Drop for ReportingGuard {
 pub(crate) fn install(scope: &mut v8::PinScope) {
   capture_console(scope);
   let global = scope.get_current_context().global(scope);
-  let report = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, report_error_callback)
-  });
+  let report = yuzuko_core::op::function(scope, report_error_callback);
   let _ = global.define_own_property(
     scope,
     key(scope, "reportError").into(),
@@ -59,9 +57,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     global,
     &["unhandledrejection", "rejectionhandled"],
   );
-  let hook = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, rejection_callback)
-  });
+  let hook = yuzuko_core::op::function(scope, rejection_callback);
   yuzuko_core::set_rejection_hook(scope, hook);
 }
 
@@ -306,7 +302,8 @@ fn set_onerror(
   let Ok(handler) = v8::Local::<v8::Function>::try_from(value) else {
     return;
   };
-  let Some(wrapper) = v8::Function::new(scope, onerror_adapter) else {
+  let Ok(wrapper) = yuzuko_core::op::try_function(scope, onerror_adapter)
+  else {
     return;
   };
   if target::add_listener(scope, global, "error", wrapper.into(), None).is_err()

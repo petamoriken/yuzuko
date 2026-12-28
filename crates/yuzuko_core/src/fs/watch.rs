@@ -327,7 +327,7 @@ fn queue_waiter(
   id: u64,
   shared: &Arc<WatchShared>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(FsError::failed().into_op_error(scope));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -346,7 +346,7 @@ fn resolve_now(
   scope: &mut v8::PinScope,
   event: Option<FsEvent>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(FsError::failed().into_op_error(scope));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();

@@ -111,7 +111,7 @@ pub(super) fn read_whole(
   source: BlobSource,
 ) -> Result<v8::Global<v8::Promise>, OpError> {
   let _reader = super::acquire_reader(scope, id)?;
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Err(OpError::type_("Promise failed"));
   };
   let promise = resolver.get_promise(scope);

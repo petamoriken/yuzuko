@@ -1905,9 +1905,11 @@ fn set_callback(
   let stream = v8::BigInt::new_from_u64(scope, stream);
   let _ = yuzuko_core::define_element(scope, data.into(), 0, session.into());
   let _ = yuzuko_core::define_element(scope, data.into(), 1, stream.into());
-  let function = v8::Function::builder(callback)
-    .data(data.into())
-    .build(scope)?;
+  let function = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(callback).data(data.into()),
+  )
+  .ok()?;
   define_data(scope, object, name, function.into());
   Some(())
 }

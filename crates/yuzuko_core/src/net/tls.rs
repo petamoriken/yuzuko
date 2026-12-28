@@ -338,7 +338,7 @@ fn start_op(
   }
   let name =
     ServerName::try_from(host).map_err(|_| OpError::type_(HOST_INVALID))?;
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(NO_PROMISE));
   };
   let taken = {

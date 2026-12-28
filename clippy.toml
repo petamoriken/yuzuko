@@ -1,0 +1,7 @@
+# V8 returns no handle while `terminate()` or `Yuzuko.exit` is ending the
+# script, and a callback cannot unwind. `yuzuko_core::op` has a helper for each.
+disallowed-methods = [
+  { path = "v8::PromiseResolver::new", reason = "use yuzuko_core::op::resolver or try_resolver" },
+  { path = "v8::Function::new", reason = "use yuzuko_core::op::function or try_function" },
+  { path = "v8::FunctionBuilder::build", reason = "use yuzuko_core::op::build or try_build" },
+]

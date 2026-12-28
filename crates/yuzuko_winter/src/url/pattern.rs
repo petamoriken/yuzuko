@@ -449,11 +449,12 @@ fn define_has_regexp_groups(scope: &mut v8::PinScope) {
     return;
   };
   let name = v8::String::new(scope, "hasRegExpGroups").unwrap();
-  let Some(function) = v8::Function::builder(has_regexp_groups_getter)
-    .length(0)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-  else {
+  let Ok(function) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(has_regexp_groups_getter)
+      .length(0)
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  ) else {
     return;
   };
   function.set_name(name);

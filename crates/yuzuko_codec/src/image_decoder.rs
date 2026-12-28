@@ -248,7 +248,7 @@ impl ImageDecoder {
     if self.ready.get() {
       return self.finish_decode(scope, index);
     }
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
       return Js::null(scope);
     };
     let promise = resolver.get_promise(scope);
@@ -263,7 +263,7 @@ impl ImageDecoder {
   #[promise]
   #[length(1)]
   fn is_type_supported(scope: &mut v8::PinScope, mime: String) -> Js {
-    let Some(resolver) = v8::PromiseResolver::new(scope) else {
+    let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
       return Js::null(scope);
     };
     let value: v8::Local<v8::Value> =
@@ -995,15 +995,17 @@ fn defer(
   object: v8::Local<v8::Object>,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return;
   };
   let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
   resolver.resolve(scope, undefined);
   let promise = resolver.get_promise(scope);
   let data: v8::Local<v8::Value> = object.into();
-  let Some(function) = v8::Function::builder(callback).data(data).build(scope)
-  else {
+  let Ok(function) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(callback).data(data),
+  ) else {
     return;
   };
   let _ = promise.then(scope, function);
@@ -1071,13 +1073,16 @@ fn read_chunk(
   let _ = yuzuko_core::define_element(scope, pack.into(), 0, decoder.into());
   let _ = yuzuko_core::define_element(scope, pack.into(), 1, reader.into());
   let pack: v8::Local<v8::Value> = pack.into();
-  let Some(ok) = v8::Function::builder(on_chunk).data(pack).build(scope) else {
+  let Ok(ok) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(on_chunk).data(pack),
+  ) else {
     return;
   };
-  let Some(err) = v8::Function::builder(on_stream_error)
-    .data(pack)
-    .build(scope)
-  else {
+  let Ok(err) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(on_stream_error).data(pack),
+  ) else {
     return;
   };
   let _ = promise.then2(scope, ok, err);
@@ -1237,7 +1242,7 @@ fn resolve_frame(
   timestamp: f64,
   duration: Option<f64>,
 ) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   let frame = unsafe {
@@ -1314,13 +1319,14 @@ fn promise_pair<'s>(
   ),
   OpError,
 > {
-  let resolver = v8::PromiseResolver::new(scope)
+  let resolver = yuzuko_core::op::try_resolver(scope)
+    .ok()
     .ok_or_else(|| OpError::type_("Promise is unavailable"))?;
   Ok((resolver.get_promise(scope), resolver))
 }
 
 fn rejected_error(scope: &mut v8::PinScope, error: OpError) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   reject_with(scope, resolver, error);

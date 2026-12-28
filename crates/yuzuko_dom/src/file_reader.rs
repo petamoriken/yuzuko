@@ -385,9 +385,7 @@ fn queue_step(
   step: i32,
   generation: u32,
 ) {
-  let function = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, reader_step)
-  });
+  let function = yuzuko_core::op::function(scope, reader_step);
   let step = v8::Integer::new(scope, step);
   let generation = v8::Integer::new(scope, generation as i32);
   yuzuko_core::schedule_callback(

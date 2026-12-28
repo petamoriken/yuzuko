@@ -635,7 +635,7 @@ where
   {
     return Ok(Js(v8::Global::new(scope, local)));
   }
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(FAILED));
   };
   let promise = resolver.get_promise(scope);
@@ -965,7 +965,7 @@ where
   };
   slot.busy = true;
   drop(slot);
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     let mut slot = lock(slot_of(shared));
     slot.pipe = Some(pipe);
     slot.busy = false;
@@ -1081,7 +1081,7 @@ fn write_stdin(
   };
   slot.busy = true;
   drop(slot);
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     let mut slot = lock(&shared.stdin);
     slot.pipe = Some(pipe);
     slot.busy = false;
@@ -1179,7 +1179,7 @@ fn resolve_number(
   value: f64,
   fail: &'static str,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(fail));
   };
   let number = v8::Number::new(scope, value);
@@ -1191,7 +1191,7 @@ fn resolve_null(
   scope: &mut v8::PinScope,
   fail: &'static str,
 ) -> Result<Js, OpError> {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(OpError::type_(fail));
   };
   let _ = resolver.resolve(scope, v8::null(scope).into());
@@ -1434,11 +1434,12 @@ fn listen_abort(
   };
   let object = v8::Local::new(scope, signal);
   let data = v8::External::new(scope, bits as *mut std::ffi::c_void);
-  let Some(function) = v8::Function::builder(abort_child)
-    .data(data.into())
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-  else {
+  let Ok(function) = crate::op::try_build(
+    scope,
+    v8::Function::builder(abort_child)
+      .data(data.into())
+      .constructor_behavior(v8::ConstructorBehavior::Throw),
+  ) else {
     return Err(OpError::type_(SIGNAL_ABORT));
   };
   if !crate::brand::add_abort_algorithm(scope, object, function) {
@@ -1970,11 +1971,11 @@ fn stream_callback<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) -> v8::Local<'s, v8::Function> {
-  v8::Function::builder(callback)
-    .length(1)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .build(scope)
-    .expect("child streams")
+  crate::op::build(scope, |_| {
+    v8::Function::builder(callback)
+      .length(1)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+  })
 }
 
 /// Closes the host end of a canceled `stdout` or `stderr`. The receiver is the

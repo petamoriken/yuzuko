@@ -518,12 +518,13 @@ fn build_symbols(
       return Err(plain_error(scope, OPEN_FAIL));
     };
     let data = v8::External::new(scope, bits as *mut c_void);
-    let Some(function) = v8::Function::builder(symbol_callback)
-      .data(data.into())
-      .length(item.signature.arity())
-      .constructor_behavior(v8::ConstructorBehavior::Throw)
-      .build(scope)
-    else {
+    let Ok(function) = crate::op::try_build(
+      scope,
+      v8::Function::builder(symbol_callback)
+        .data(data.into())
+        .length(item.signature.arity())
+        .constructor_behavior(v8::ConstructorBehavior::Throw),
+    ) else {
       return Err(plain_error(scope, OPEN_FAIL));
     };
     let Some(name) = v8::String::new(scope, &item.name) else {

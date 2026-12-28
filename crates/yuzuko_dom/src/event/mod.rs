@@ -269,9 +269,7 @@ impl Event {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   Event::install(scope);
-  let getter = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, is_trusted_getter)
-  });
+  let getter = yuzuko_core::op::function(scope, is_trusted_getter);
   IS_TRUSTED.with(|slot| {
     *slot.borrow_mut() = Some(v8::Global::new(scope, getter));
   });

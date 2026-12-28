@@ -1405,9 +1405,7 @@ fn read_off_thread(
 }
 
 fn reject_read(scope: &mut v8::PinScope, error: OpError) -> ReadPromise {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let exception = match error {
     OpError::Dom { name, message } => {
@@ -1433,9 +1431,7 @@ fn queue_read(
   bytes: Vec<u8>,
   kind: ReadKind,
 ) -> ReadPromise {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   JOBS.with(|jobs| {
     jobs.borrow_mut().push(ReadJob {
@@ -1444,9 +1440,7 @@ fn queue_read(
       kind,
     });
   });
-  let function = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::Function::new(scope, finish_read)
-  });
+  let function = yuzuko_core::op::function(scope, finish_read);
   scope.enqueue_microtask(function);
   ReadPromise(v8::Global::new(scope, promise))
 }

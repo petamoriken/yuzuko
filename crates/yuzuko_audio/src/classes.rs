@@ -33,9 +33,7 @@ fn promise_of(
   scope: &mut v8::PinScope,
   settle: impl FnOnce(&mut v8::PinScope, v8::Local<v8::PromiseResolver>),
 ) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   settle(scope, resolver);
   Js::new(scope, promise)
@@ -1556,7 +1554,7 @@ impl BaseAudioContext {
     let success = callback_at(scope, args, 1);
     let failure = callback_at(scope, args, 2);
     if buffer.was_detached() {
-      let Some(resolver) = v8::PromiseResolver::new(scope) else {
+      let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
         return Err(OpError::type_("Promise failed"));
       };
       let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -2693,13 +2691,17 @@ fn module_fetched(
     return;
   };
   let data = args.data();
-  let Some(ok) = v8::Function::builder(module_text).data(data).build(scope)
-  else {
+  let Ok(ok) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(module_text).data(data),
+  ) else {
     fail_job(scope, id);
     return;
   };
-  let Some(err) = v8::Function::builder(module_failed).data(data).build(scope)
-  else {
+  let Ok(err) = yuzuko_core::op::try_build(
+    scope,
+    v8::Function::builder(module_failed).data(data),
+  ) else {
     fail_job(scope, id);
     return;
   };
@@ -2777,17 +2779,17 @@ fn start_fetch(scope: &mut v8::PinScope, id: u64, url: &str) {
   match call_fetch(scope, url) {
     Ok(fetch) => {
       let data = v8::Number::new(scope, id as f64);
-      let Some(ok) = v8::Function::builder(module_fetched)
-        .data(data.into())
-        .build(scope)
-      else {
+      let Ok(ok) = yuzuko_core::op::try_build(
+        scope,
+        v8::Function::builder(module_fetched).data(data.into()),
+      ) else {
         fail_job(scope, id);
         return;
       };
-      let Some(err) = v8::Function::builder(module_failed)
-        .data(data.into())
-        .build(scope)
-      else {
+      let Ok(err) = yuzuko_core::op::try_build(
+        scope,
+        v8::Function::builder(module_failed).data(data.into()),
+      ) else {
         fail_job(scope, id);
         return;
       };

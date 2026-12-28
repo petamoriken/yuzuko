@@ -52,9 +52,7 @@ pub(super) fn clear() {
 }
 
 pub(super) fn bind_set(scope: &mut v8::PinScope, set: v8::Local<v8::Object>) {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   resolver.resolve(scope, set.into());
   BOOK.with(|slot| {
@@ -68,9 +66,7 @@ pub(super) fn bind_set(scope: &mut v8::PinScope, set: v8::Local<v8::Object>) {
 pub(super) fn ready(scope: &mut v8::PinScope) -> Js {
   let stored = BOOK.with(|slot| slot.borrow().ready.clone());
   let Some(stored) = stored else {
-    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-      v8::PromiseResolver::new(scope)
-    });
+    let resolver = yuzuko_core::op::resolver(scope);
     let promise = resolver.get_promise(scope);
     resolver.resolve(scope, v8::undefined(scope).into());
     return Js::new(scope, promise);
@@ -100,9 +96,7 @@ pub(super) fn load(
   font: String,
   text: Option<String>,
 ) -> Js {
-  let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-    v8::PromiseResolver::new(scope)
-  });
+  let resolver = yuzuko_core::op::resolver(scope);
   let promise = resolver.get_promise(scope);
   let id = NEXT_LOAD.fetch_add(1, Ordering::Relaxed);
   LOAD_JOBS.with(|slot| {
@@ -116,10 +110,9 @@ pub(super) fn load(
     );
   });
   let data = v8::Number::new(scope, id as f64);
-  let callback = v8::Function::builder(run_load)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
+  let callback = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(run_load).data(data.into())
+  });
   queue_microtask(scope, callback);
   Js::new(scope, promise)
 }
@@ -239,9 +232,7 @@ pub(super) fn switch_to_loaded(scope: &mut v8::PinScope) {
 fn switch_to_loading(scope: &mut v8::PinScope) {
   let pending = BOOK.with(|slot| slot.borrow().ready_pending);
   if !pending {
-    let resolver = yuzuko_core::op::even_terminating(scope, |scope| {
-      v8::PromiseResolver::new(scope)
-    });
+    let resolver = yuzuko_core::op::resolver(scope);
     let promise = resolver.get_promise(scope);
     BOOK.with(|slot| {
       let mut book = slot.borrow_mut();
@@ -331,14 +322,12 @@ fn run_load(
       .insert(wait, v8::Global::new(scope, resolver));
   });
   let data = v8::Number::new(scope, wait as f64);
-  let fulfill = v8::Function::builder(load_resolved)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
-  let reject = v8::Function::builder(load_rejected)
-    .data(data.into())
-    .build(scope)
-    .unwrap();
+  let fulfill = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(load_resolved).data(data.into())
+  });
+  let reject = yuzuko_core::op::build(scope, |_| {
+    v8::Function::builder(load_rejected).data(data.into())
+  });
   let _ = all.then2(scope, fulfill, reject);
 }
 

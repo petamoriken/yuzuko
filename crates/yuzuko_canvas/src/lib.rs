@@ -290,7 +290,7 @@ fn convert_to_blob(
       "The canvas has no pixels",
     ));
   };
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Err(OpError::type_("Promise failed"));
   };
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
@@ -860,7 +860,7 @@ fn expand_encoded(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
 }
 
 fn reject(scope: &mut v8::PinScope, name: &str, message: &str) -> Js {
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return Js::null(scope);
   };
   let promise = resolver.get_promise(scope);

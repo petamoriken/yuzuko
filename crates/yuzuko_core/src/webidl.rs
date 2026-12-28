@@ -195,6 +195,8 @@ fn install_collection(
   if host::with(|state| state.webidl.index_of(name).is_some()) {
     return;
   }
+  // A template builder cannot fail. Clippy names it like the function one.
+  #[allow(clippy::disallowed_methods)]
   let templ = v8::FunctionTemplate::builder(op::illegal_constructor)
     .length(0)
     .build(scope);
@@ -327,12 +329,12 @@ fn method<'s>(
   index: u32,
 ) -> v8::Local<'s, v8::Function> {
   let data = v8::Integer::new_from_unsigned(scope, index);
-  let function = v8::Function::builder(callback)
-    .length(length)
-    .constructor_behavior(v8::ConstructorBehavior::Throw)
-    .data(data.into())
-    .build(scope)
-    .expect(name);
+  let function = crate::op::build(scope, |_| {
+    v8::Function::builder(callback)
+      .length(length)
+      .constructor_behavior(v8::ConstructorBehavior::Throw)
+      .data(data.into())
+  });
   let label = v8::String::new(scope, name).expect(name);
   function.set_name(label);
   function

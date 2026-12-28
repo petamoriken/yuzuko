@@ -189,7 +189,7 @@ fn auto_update(
       return;
     }
   };
-  let Some(resolver) = v8::PromiseResolver::new(scope) else {
+  let Ok(resolver) = yuzuko_core::op::try_resolver(scope) else {
     return;
   };
   let promise = resolver.get_promise(scope);
