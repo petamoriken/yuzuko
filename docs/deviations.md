@@ -1678,7 +1678,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - Advisory locks are per process on Unix.
 - Unlocking a file that is not locked throws a plain `Error` on Windows.
 - A pull of `readable` reads at most 16384 bytes.
-- `readDir` returns an unsorted array, not an iterator.
+- An abort while `readFile` or `writeFile` runs rejects when the call ends. It does not stop the read or the write.
 - `signal` is not observed.
 - Synchronous methods block the calling thread.
 - A relative path uses the process current directory, not the entry directory.

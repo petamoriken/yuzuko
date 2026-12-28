@@ -4689,7 +4689,9 @@ The functions are `open`, `create`, `readFile`, `readTextFile`, `writeFile`, `wr
 
 `create` and `createSync` take only a path and open it for read and write, with create and truncate, as in Deno. They require both `read` and `write`.
 
-`readDir` returns an array of `{ name, isFile, isDirectory, isSymlink }`. The array and each entry are frozen. The array is not sorted and is not an iterator. Directory entry types do not follow a symlink.
+`readDir` returns an async iterable of `{ name, isFile, isDirectory, isSymlink }`, and `readDirSync` returns an iterator of them, as in Deno. Each entry is frozen, the order is not sorted, and entry types do not follow a symlink. A failure of `readDir` is thrown by the iteration.
+
+An asynchronous file function rejects with what its synchronous twin throws, including a bad argument and a denied permission. `readFile`, `readTextFile`, `writeFile`, and `writeTextFile` take `signal`. A signal that is already aborted rejects with its reason and nothing is read or written. An abort while the call runs does not interrupt it, and the call rejects with the reason when it ends. A `signal` that is not an `AbortSignal` rejects `TypeError` with `The signal must be an AbortSignal.`
 
 ### FsFile methods
 

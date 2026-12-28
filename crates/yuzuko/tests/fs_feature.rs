@@ -238,7 +238,47 @@ try {
 }
 check(directory, "directory");
 
-const names = Yuzuko.readDirSync(".").map((entry) => entry.name);
+const names = [...Yuzuko.readDirSync(".")].map((entry) => entry.name);
+const listed = [];
+for await (const entry of Yuzuko.readDir(".")) listed.push(entry.name);
+check(listed.sort().join() === [...names].sort().join(), "async readDir");
+
+// An asynchronous function rejects where the synchronous one throws.
+for (
+  const call of [
+    () => Yuzuko.readFile(1),
+    () => Yuzuko.stat("absent"),
+    () => Yuzuko.readDir("absent")[Symbol.asyncIterator]().next(),
+  ]
+) {
+  const promise = call();
+  check(promise instanceof Promise, "promise " + call);
+  let rejected = false;
+  await promise.catch(() => rejected = true);
+  check(rejected, "rejects " + call);
+}
+Yuzuko.readDir("absent");
+
+const aborted = AbortSignal.abort(new Error("stop"));
+for (
+  const call of [
+    () => Yuzuko.readFile("note.txt", { signal: aborted }),
+    () => Yuzuko.readTextFile("note.txt", { signal: aborted }),
+    () => Yuzuko.writeFile("aborted", new Uint8Array(1), { signal: aborted }),
+    () => Yuzuko.writeTextFile("aborted", "x", { signal: aborted }),
+  ]
+) {
+  let reason;
+  await call().catch((error) => reason = error);
+  check(reason === aborted.reason, "aborted " + call);
+}
+check(!names.includes("aborted"), "nothing written");
+const during = new AbortController();
+const reading = Yuzuko.readTextFile("note.txt", { signal: during.signal });
+during.abort();
+let during_name;
+await reading.catch((error) => during_name = error.name);
+check(during_name === "AbortError", "abort while reading " + during_name);
 check(
   names.includes("note.txt") && names.includes("sub"),
   "readDir " + names.join(","),

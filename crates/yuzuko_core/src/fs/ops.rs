@@ -13,56 +13,216 @@ use crate::op::{Bytes, Js, New, OpError, OpException, ToV8};
 
 pub(super) fn define(scope: &mut v8::PinScope) {
   let yuzuko = crate::namespace(scope, "Yuzuko");
-  define_fn(scope, yuzuko, "open", 1, open);
+  define_async(scope, yuzuko, "open", 1, None, open);
   define_fn(scope, yuzuko, "openSync", 1, open_sync);
-  define_fn(scope, yuzuko, "create", 1, create);
+  define_async(scope, yuzuko, "create", 1, None, create);
   define_fn(scope, yuzuko, "createSync", 1, create_sync);
-  define_fn(scope, yuzuko, "file", 1, file);
+  define_async(scope, yuzuko, "file", 1, None, file);
   define_fn(scope, yuzuko, "fileSync", 1, file_sync);
-  define_fn(scope, yuzuko, "readFile", 1, read_file);
+  define_async(scope, yuzuko, "readFile", 1, Some(1), read_file);
   define_fn(scope, yuzuko, "readFileSync", 1, read_file_sync);
-  define_fn(scope, yuzuko, "readTextFile", 1, read_text_file);
+  define_async(scope, yuzuko, "readTextFile", 1, Some(1), read_text_file);
   define_fn(scope, yuzuko, "readTextFileSync", 1, read_text_file_sync);
-  define_fn(scope, yuzuko, "writeFile", 2, write_file);
+  define_async(scope, yuzuko, "writeFile", 2, Some(2), write_file);
   define_fn(scope, yuzuko, "writeFileSync", 2, write_file_sync);
-  define_fn(scope, yuzuko, "writeTextFile", 2, write_text_file);
+  define_async(scope, yuzuko, "writeTextFile", 2, Some(2), write_text_file);
   define_fn(scope, yuzuko, "writeTextFileSync", 2, write_text_file_sync);
-  define_fn(scope, yuzuko, "mkdir", 1, mkdir);
+  define_async(scope, yuzuko, "mkdir", 1, None, mkdir);
   define_fn(scope, yuzuko, "mkdirSync", 1, mkdir_sync);
-  define_fn(scope, yuzuko, "remove", 1, remove);
+  define_async(scope, yuzuko, "remove", 1, None, remove);
   define_fn(scope, yuzuko, "removeSync", 1, remove_sync);
-  define_fn(scope, yuzuko, "rename", 2, rename);
+  define_async(scope, yuzuko, "rename", 2, None, rename);
   define_fn(scope, yuzuko, "renameSync", 2, rename_sync);
-  define_fn(scope, yuzuko, "stat", 1, stat);
+  define_async(scope, yuzuko, "stat", 1, None, stat);
   define_fn(scope, yuzuko, "statSync", 1, stat_sync);
-  define_fn(scope, yuzuko, "lstat", 1, lstat);
+  define_async(scope, yuzuko, "lstat", 1, None, lstat);
   define_fn(scope, yuzuko, "lstatSync", 1, lstat_sync);
-  define_fn(scope, yuzuko, "readDir", 1, read_dir);
+  define_async(scope, yuzuko, "readDir", 1, None, read_dir);
   define_fn(scope, yuzuko, "readDirSync", 1, read_dir_sync);
-  define_fn(scope, yuzuko, "copyFile", 2, copy_file);
+  define_async(scope, yuzuko, "copyFile", 2, None, copy_file);
   define_fn(scope, yuzuko, "copyFileSync", 2, copy_file_sync);
-  define_fn(scope, yuzuko, "realPath", 1, real_path);
+  define_async(scope, yuzuko, "realPath", 1, None, real_path);
   define_fn(scope, yuzuko, "realPathSync", 1, real_path_sync);
-  define_fn(scope, yuzuko, "truncate", 1, truncate);
+  define_async(scope, yuzuko, "truncate", 1, None, truncate);
   define_fn(scope, yuzuko, "truncateSync", 1, truncate_sync);
-  define_fn(scope, yuzuko, "makeTempDir", 0, make_temp_dir);
+  define_async(scope, yuzuko, "makeTempDir", 0, None, make_temp_dir);
   define_fn(scope, yuzuko, "makeTempDirSync", 0, make_temp_dir_sync);
-  define_fn(scope, yuzuko, "makeTempFile", 0, make_temp_file);
+  define_async(scope, yuzuko, "makeTempFile", 0, None, make_temp_file);
   define_fn(scope, yuzuko, "makeTempFileSync", 0, make_temp_file_sync);
-  define_fn(scope, yuzuko, "chmod", 2, chmod);
+  define_async(scope, yuzuko, "chmod", 2, None, chmod);
   define_fn(scope, yuzuko, "chmodSync", 2, chmod_sync);
-  define_fn(scope, yuzuko, "chown", 3, chown);
+  define_async(scope, yuzuko, "chown", 3, None, chown);
   define_fn(scope, yuzuko, "chownSync", 3, chown_sync);
   define_fn(scope, yuzuko, "umask", 0, umask);
-  define_fn(scope, yuzuko, "link", 2, link);
+  define_async(scope, yuzuko, "link", 2, None, link);
   define_fn(scope, yuzuko, "linkSync", 2, link_sync);
-  define_fn(scope, yuzuko, "symlink", 2, symlink);
+  define_async(scope, yuzuko, "symlink", 2, None, symlink);
   define_fn(scope, yuzuko, "symlinkSync", 2, symlink_sync);
-  define_fn(scope, yuzuko, "readLink", 1, read_link);
+  define_async(scope, yuzuko, "readLink", 1, None, read_link);
   define_fn(scope, yuzuko, "readLinkSync", 1, read_link_sync);
-  define_fn(scope, yuzuko, "utime", 3, utime);
+  define_async(scope, yuzuko, "utime", 3, None, utime);
   define_fn(scope, yuzuko, "utimeSync", 3, utime_sync);
   define_fn(scope, yuzuko, "watchFs", 1, watch_fs);
+  iterate_directories(scope, yuzuko);
+}
+
+/// Installs a function that returns a promise. What the call would throw
+/// rejects that promise instead, as in Deno.
+///
+/// `signal_in` is the argument whose `signal` aborts the call.
+fn define_async(
+  scope: &mut v8::PinScope,
+  target: v8::Local<v8::Object>,
+  name: &str,
+  length: i32,
+  signal_in: Option<i32>,
+  callback: impl v8::MapFnTo<v8::FunctionCallback> + Copy,
+) {
+  let inner = crate::op::function(scope, callback);
+  let options = v8::Integer::new(scope, signal_in.unwrap_or(-1));
+  let elements = [inner.into(), options.into()];
+  let data = v8::Array::new_with_elements(scope, &elements);
+  let outer = crate::op::build(scope, |_| {
+    v8::Function::builder(run_async)
+      .data(data.into())
+      .length(length)
+  });
+  let key = v8::String::new(scope, name).unwrap();
+  outer.set_name(key);
+  let _ = target.set(scope, key.into(), outer.into());
+}
+
+fn run_async(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  v8::tc_scope!(let tc, scope);
+  match call_async(tc, &args) {
+    Some(value) => ret.set(value),
+    None => {
+      if !tc.can_continue() {
+        tc.rethrow();
+        return;
+      }
+      let Some(error) = tc.exception() else {
+        return;
+      };
+      tc.reset();
+      let resolver = crate::op::resolver(tc);
+      let _ = resolver.reject(tc, error);
+      ret.set(resolver.get_promise(tc).into());
+    }
+  }
+}
+
+fn call_async<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  args: &v8::FunctionCallbackArguments,
+) -> Option<v8::Local<'s, v8::Value>> {
+  let data = v8::Local::<v8::Array>::try_from(args.data()).ok()?;
+  let inner = data.get_index(scope, 0)?;
+  let inner = v8::Local::<v8::Function>::try_from(inner).ok()?;
+  let options = data.get_index(scope, 1)?.int32_value(scope)?;
+  let signal = match options {
+    -1 => None,
+    index => abort_signal(scope, args.get(index))?,
+  };
+  let list: Vec<_> = (0..args.length()).map(|index| args.get(index)).collect();
+  let result = inner.call(scope, args.this().into(), &list)?;
+  let Some(signal) = signal else {
+    return Some(result);
+  };
+  // The operating-system call is not interrupted. An abort while it runs
+  // rejects when it ends.
+  let promise = v8::Local::<v8::Promise>::try_from(result).ok()?;
+  let then = crate::op::build(scope, |_| {
+    v8::Function::builder(unless_aborted).data(signal.into())
+  });
+  Some(promise.then(scope, then)?.into())
+}
+
+/// The `signal` of `options`. An already aborted one throws its reason.
+fn abort_signal<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  options: v8::Local<v8::Value>,
+) -> Option<Option<v8::Local<'s, v8::Object>>> {
+  let Ok(options) = v8::Local::<v8::Object>::try_from(options) else {
+    return Some(None);
+  };
+  let key = v8::String::new(scope, "signal")?;
+  let value = options.get(scope, key.into())?;
+  if value.is_null_or_undefined() {
+    return Some(None);
+  }
+  let signal = v8::Local::<v8::Object>::try_from(value).ok();
+  let Some((signal, reason)) = signal.and_then(|signal| {
+    Some((signal, crate::brand::signal_reason(scope, signal)?))
+  }) else {
+    crate::js::throw_type(scope, "The signal must be an AbortSignal.");
+    return None;
+  };
+  if crate::brand::signal_aborted(scope, signal) {
+    scope.throw_exception(reason);
+    return None;
+  }
+  Some(Some(signal))
+}
+
+fn unless_aborted(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  if let Ok(signal) = v8::Local::<v8::Object>::try_from(args.data())
+    && crate::brand::signal_aborted(scope, signal)
+    && let Some(reason) = crate::brand::signal_reason(scope, signal)
+  {
+    scope.throw_exception(reason);
+    return;
+  }
+  ret.set(args.get(0));
+}
+
+/// Gives `readDir` and `readDirSync` the iterables `Deno.readDir` returns.
+const DIRECTORIES: &str = r#"(function (yuzuko) {
+  "use strict";
+  const list = yuzuko.readDir;
+  const listSync = yuzuko.readDirSync;
+  const reflectApply = Reflect.apply;
+  const then = Promise.prototype.then;
+  const values = Array.prototype.values;
+  yuzuko.readDir = function readDir(path) {
+    const entries = list(path);
+    // A failure belongs to the iteration, so it is not unhandled before it.
+    reflectApply(then, entries, [undefined, () => {}]);
+    return {
+      async *[Symbol.asyncIterator]() {
+        const found = await entries;
+        for (let index = 0; index < found.length; index++) {
+          yield found[index];
+        }
+      },
+    };
+  };
+  yuzuko.readDirSync = function readDirSync(path) {
+    return reflectApply(values, listSync(path), []);
+  };
+})"#;
+
+fn iterate_directories(
+  scope: &mut v8::PinScope,
+  yuzuko: v8::Local<v8::Object>,
+) {
+  let source = v8::String::new(scope, DIRECTORIES).unwrap();
+  let install = v8::Script::compile(scope, source, None)
+    .and_then(|script| script.run(scope))
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    .expect("directory script");
+  let receiver = v8::undefined(scope);
+  install
+    .call(scope, receiver.into(), &[yuzuko.into()])
+    .expect("directory script");
 }
 
 use crate::js::define_function as define_fn;

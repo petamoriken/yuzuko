@@ -45,7 +45,7 @@ Yuzuko.test("host arrays define elements past an Array.prototype setter", () => 
   target.dispatchEvent(new Event("x"));
   assert(ownFirst(path, "composedPath") === target, "composedPath value");
 
-  const entries = withPoisonedIndex(() => Yuzuko.readDirSync("."));
+  const entries = withPoisonedIndex(() => [...Yuzuko.readDirSync(".")]);
   assert(entries.leaked.length === 0, "readDir leaked");
   assert(
     typeof (ownFirst(entries.result, "readDir") as { name: string }).name

@@ -100,10 +100,8 @@ Yuzuko.test("statSync freezes FileInfo and leaves dates mutable", () => {
   }
 });
 
-Yuzuko.test("readDirSync freezes the array and each entry", () => {
-  const entries = Yuzuko.readDirSync("tests/runtime");
-  assert(entries.length > 0, "entries");
-  assert(Object.isFrozen(entries), "array");
+Yuzuko.test("readDirSync yields frozen entries", () => {
+  const entries = [...Yuzuko.readDirSync("tests/runtime")];
   const entry = entries[0];
   if (entry === undefined) {
     throw new Error("entry");
@@ -116,11 +114,6 @@ Yuzuko.test("readDirSync freezes the array and each entry", () => {
   });
   assert(assigned instanceof TypeError, text(assigned));
   assert(entry.name === name, "name");
-  const pushed = throws(() => {
-    entries.push(entry);
-  });
-  assert(pushed instanceof TypeError, text(pushed));
-  assert(entries.length > 0, "length");
 });
 
 Yuzuko.test("an operating-system error code is a readonly accessor", () => {

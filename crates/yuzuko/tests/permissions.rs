@@ -3280,7 +3280,9 @@ await probe("benign", async () => (await Yuzuko.readTextFile("keep/../inside-roo
 await probe("inside", async () => (await Yuzuko.readTextFile("keep/sub/ident.env")).trim());
 await probe("escape", () => Yuzuko.readTextFile("keep/sub/link/../ident.env"));
 await probe("bytes", () => Yuzuko.readFile("keep/sub/link/../ident.env"));
-await probe("dir", () => Yuzuko.readDir("keep/sub/link/.."));
+await probe("dir", async () => {{
+  for await (const entry of Yuzuko.readDir("keep/sub/link/..")) return entry.name;
+}});
 await probe("real", () => Yuzuko.realPath("keep/sub/link/../ident.env"));
 await probe("stat", () => Yuzuko.stat("keep/sub/link/../ident.env"));
 await probe("write", () => Yuzuko.writeTextFile("keep/sub/link/../pwned-canary.txt", "PWNED"));

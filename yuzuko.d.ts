@@ -6580,7 +6580,7 @@ declare namespace Yuzuko {
   /**
    * One {@link readDir} result.
    *
-   * The entry and the array that contains it are frozen.
+   * The entry is frozen.
    */
   interface DirEntry {
     readonly name: string;
@@ -6617,11 +6617,20 @@ declare namespace Yuzuko {
     signal?: unknown;
   }
 
+  /** Options for {@link readFile} and {@link readTextFile}. */
+  interface ReadFileOptions {
+    /**
+     * Aborts the read, which rejects with the reason. A read that already
+     * started is not interrupted, and rejects when it ends. The synchronous
+     * forms ignore it.
+     */
+    signal?: AbortSignal;
+  }
+
   /**
    * Options for {@link writeFile} and {@link writeTextFile}.
    *
-   * The file is created and truncated unless `append` is set. `signal` is
-   * ignored.
+   * The file is created and truncated unless `append` is set.
    */
   interface WriteFileOptions {
     /** @defaultValue false */
@@ -6635,8 +6644,12 @@ declare namespace Yuzuko {
      * applies. Ignored on Windows.
      */
     mode?: number;
-    /** Ignored. */
-    signal?: unknown;
+    /**
+     * Aborts {@link writeFile} or {@link writeTextFile}, which rejects with
+     * the reason. A write that already started is not interrupted, and
+     * rejects when it ends. The synchronous forms ignore it.
+     */
+    signal?: AbortSignal;
   }
 
   /** Options for {@link mkdir}. */
@@ -6754,7 +6767,10 @@ declare namespace Yuzuko {
    * @throws {@link errors.IsADirectory} When `path` is a directory.
    * @throws {@link errors.NotFound} When no file is at `path`.
    */
-  function readFile(path: string | URL): Promise<Uint8Array<ArrayBuffer>>;
+  function readFile(
+    path: string | URL,
+    options?: ReadFileOptions,
+  ): Promise<Uint8Array<ArrayBuffer>>;
 
   /** Synchronous {@link readFile}. It blocks the caller. */
   function readFileSync(path: string | URL): Uint8Array<ArrayBuffer>;
@@ -6769,7 +6785,10 @@ declare namespace Yuzuko {
    * @throws {@link errors.InvalidData} When the bytes are not UTF-8.
    * @throws {@link errors.IsADirectory} When `path` is a directory.
    */
-  function readTextFile(path: string | URL): Promise<string>;
+  function readTextFile(
+    path: string | URL,
+    options?: ReadFileOptions,
+  ): Promise<string>;
 
   /** Synchronous {@link readTextFile}. It blocks the caller. */
   function readTextFileSync(path: string | URL): string;
@@ -6894,15 +6913,15 @@ declare namespace Yuzuko {
   /**
    * Lists `path`.
    *
-   * The array is not sorted.
+   * The entries are not sorted. A failure is thrown by the iteration.
    *
    * @throws {@link TypeError} When `path` is not a string or a file URL.
    * @throws {@link errors.NotADirectory} When `path` is not a directory.
    */
-  function readDir(path: string | URL): Promise<DirEntry[]>;
+  function readDir(path: string | URL): AsyncIterable<DirEntry>;
 
   /** Synchronous {@link readDir}. It blocks the caller. */
-  function readDirSync(path: string | URL): DirEntry[];
+  function readDirSync(path: string | URL): ArrayIterator<DirEntry>;
 
   /**
    * Copies `from` onto `to`, overwriting `to`.
