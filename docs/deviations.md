@@ -1134,7 +1134,7 @@ IME is disabled by default. `setImeAllowed` and `setCompositionCaret` are `Windo
 ### Deeply nested SVG and long WGSL expressions are refused
 
 - An SVG file whose elements nest more than 1024 deep is rejected by `createImageBitmap`.
-- `createShaderModule` throws `NotSupportedError` when more than 1024 binary operators and member accesses appear between two of `;`, `{`, and `}`.
+- `createShaderModule` throws `NotSupportedError` for a chain longer than 1024. A chain counts the binary operators, member accesses, and stacked unary operators between two of `;`, `{`, and `}`, plus the `else` arms of the enclosing `if` statements.
 
 The specifications set no such limit. The parsers recurse once per level, and an overflowed stack would end the process.
 

@@ -14,6 +14,7 @@ use yuzuko_macros::op;
 use crate::js;
 use crate::label::ObjectLabel;
 use crate::state::Handle;
+use crate::wgsl;
 
 struct MappedView {
   /// Offset from the start of the buffer.
@@ -2356,7 +2357,7 @@ pub fn create_shader(
   check_compilation_hints(scope, object)?;
   let label = optional_label(scope, object)?;
   // Refused before any parse, the first of which is the rewrite below.
-  if operator_chain(&code) > MAX_OPERATOR_CHAIN {
+  if !wgsl::within_limit(&code) {
     return Err(OpError::dom(
       "NotSupportedError",
       "An expression in the shader is too long",
@@ -4105,7 +4106,7 @@ fn fragment_state(
 /// The fragment entry point returns `@builtin(sample_mask)`. A parse failure
 /// leaves the check to wgpu, which rejects the shader on its own.
 fn fragment_outputs_sample_mask(source: &str, entry: Option<&str>) -> bool {
-  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+  let Some(module) = wgsl::parse(source) else {
     return false;
   };
   module.entry_points.iter().any(|point| {
@@ -4304,7 +4305,7 @@ fn fragment_color_output_invalid(
   if targets.iter().all(Option::is_none) {
     return false;
   }
-  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+  let Some(module) = wgsl::parse(source) else {
     return false;
   };
   let outputs = match fragment_entry(&module, entry) {
@@ -4387,11 +4388,10 @@ fn inter_stage_type_invalid(
   // shader compilation does, then compare the locations.
   let vertex_source = admit_subgroup_enable(vertex_source);
   let fragment_source = admit_subgroup_enable(fragment_source);
-  let Ok(vertex) = naga::front::wgsl::parse_str(vertex_source.as_ref()) else {
+  let Some(vertex) = wgsl::parse(vertex_source.as_ref()) else {
     return false;
   };
-  let Ok(fragment) = naga::front::wgsl::parse_str(fragment_source.as_ref())
-  else {
+  let Some(fragment) = wgsl::parse(fragment_source.as_ref()) else {
     return false;
   };
   let FragmentEntry::One(vertex_function) =
@@ -4428,14 +4428,14 @@ fn shader_module_source<'a>(
   else {
     return source;
   };
-  if naga::front::wgsl::parse_str(source.as_ref()).is_err() {
+  if wgsl::parse(source.as_ref()).is_none() {
     return source;
   }
   let Some(blanked) = blank_high_group_declarations(source.as_ref(), limit)
   else {
     return source;
   };
-  if naga::front::wgsl::parse_str(&blanked).is_ok() {
+  if wgsl::parse(&blanked).is_some() {
     return Cow::Owned(blanked);
   }
   Cow::Owned(
@@ -4565,7 +4565,7 @@ fn bind_group_index_exceeds(
     return false;
   };
   let source = admit_subgroup_enable(source);
-  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+  let Some(module) = wgsl::parse(source.as_ref()) else {
     return false;
   };
   let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
@@ -4688,7 +4688,7 @@ fn stage_globals(
   stage: naga::ShaderStage,
 ) -> Option<(naga::Module, Vec<naga::Handle<naga::GlobalVariable>>)> {
   let source = admit_subgroup_enable(source);
-  let module = naga::front::wgsl::parse_str(source.as_ref()).ok()?;
+  let module = wgsl::parse(source.as_ref())?;
   let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
     return None;
   };
@@ -4750,7 +4750,7 @@ fn workgroup_storage_exceeds(
     return false;
   };
   let source = admit_subgroup_enable(source);
-  let Ok(module) = naga::front::wgsl::parse_str(source.as_ref()) else {
+  let Some(module) = wgsl::parse(source.as_ref()) else {
     return false;
   };
   let FragmentEntry::One(function) =
@@ -4905,7 +4905,7 @@ fn depth_filtering_sample_invalid(
   stage: naga::ShaderStage,
   groups: Option<&[GroupSampleFacts]>,
 ) -> bool {
-  let Ok(module) = naga::front::wgsl::parse_str(source) else {
+  let Some(module) = wgsl::parse(source) else {
     return false;
   };
   let FragmentEntry::One(function) = stage_entry(&module, stage, entry) else {
@@ -6796,45 +6796,8 @@ pub(crate) fn optional_label(
     .transpose()
 }
 
-/// Most binary operators and member accesses between two of `;{}`. naga
-/// recurses once for each.
-const MAX_OPERATOR_CHAIN: usize = 1024;
-
-/// Stack for one shader module. It holds `MAX_OPERATOR_CHAIN` levels.
+/// Stack for one shader module. It holds the longest chain `wgsl` admits.
 const SHADER_STACK: usize = 32 * 1024 * 1024;
-
-fn operator_chain(source: &str) -> usize {
-  let mut longest = 0;
-  let mut chain = 0;
-  // Whether the last token ends an operand, which makes `-` binary.
-  let mut operand = false;
-  let mut number = false;
-  for byte in source.bytes() {
-    match byte {
-      b';' | b'{' | b'}' => {
-        chain = 0;
-        operand = false;
-      }
-      b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'.' => {
-        // The point of a number is not an access.
-        if operand && !(byte == b'.' && number) {
-          chain += 1;
-          longest = longest.max(chain);
-        }
-        operand = byte == b'.' && number;
-      }
-      byte if byte.is_ascii_whitespace() => {
-        number = false;
-      }
-      byte => {
-        let word = byte.is_ascii_alphanumeric() || byte == b'_';
-        number = byte.is_ascii_digit() && (number || !operand);
-        operand = word || byte == b')' || byte == b']';
-      }
-    }
-  }
-  longest
-}
 
 fn required_string(
   scope: &mut v8::PinScope,

@@ -12,6 +12,7 @@ mod js;
 mod label;
 mod resource;
 mod state;
+mod wgsl;
 mod worker_device;
 
 use std::sync::Once;

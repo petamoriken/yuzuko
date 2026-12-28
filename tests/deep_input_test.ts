@@ -31,6 +31,21 @@ Yuzuko.test("a long WGSL expression is refused", async () => {
     name = (error as Error).name;
   }
   assert(name === "NotSupportedError", name);
+  for (
+    const body of [
+      `let x = ${"- ".repeat(30_000)}1.0;`,
+      `let x = ${"!".repeat(30_000)}true;`,
+      `if false {} ${"else if false {} ".repeat(30_000)}`,
+    ]
+  ) {
+    let refused = "";
+    try {
+      device.createShaderModule({ code: `fn f() { ${body} }` });
+    } catch (error) {
+      refused = (error as Error).name;
+    }
+    assert(refused === "NotSupportedError", refused);
+  }
   // Within the limit, the module and its pipeline do not overflow a stack.
   const module = device.createShaderModule({
     code: "@compute @workgroup_size(1) fn main() { var a = 1.0; var b = a"

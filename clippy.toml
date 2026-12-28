@@ -4,4 +4,7 @@ disallowed-methods = [
   { path = "v8::PromiseResolver::new", reason = "use yuzuko_core::op::resolver or try_resolver" },
   { path = "v8::Function::new", reason = "use yuzuko_core::op::function or try_function" },
   { path = "v8::FunctionBuilder::build", reason = "use yuzuko_core::op::build or try_build" },
+  # `yuzuko_webgpu` checks a shader of the caller's before naga recurses on it.
+  { path = "naga::front::wgsl::parse_str", reason = "use crate::wgsl::parse" },
+  { path = "naga::front::wgsl::Frontend::parse", reason = "use crate::wgsl::parse" },
 ]
