@@ -290,6 +290,7 @@ fn create_args(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<std::path::PathBuf, OpError> {
   let path = anchored_path(scope, args)?;
+  crate::permissions::check_read(&path)?;
   crate::permissions::check_write(&path)?;
   Ok(path)
 }

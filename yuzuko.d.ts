@@ -6930,7 +6930,7 @@ declare namespace Yuzuko {
   function openSync(path: string | URL, options?: OpenOptions): FsFile;
 
   /**
-   * Opens `path` for write, creating or truncating it.
+   * Opens `path` for read and write, creating or truncating it.
    *
    * @throws {@link TypeError} When `path` is not a string or a file URL.
    */

@@ -872,7 +872,8 @@ On Unix the change then names the entry through that descriptor with `unlinkat`,
 On Linux and macOS a recursive `watchFs` does not watch a subdirectory that is not readable. On Windows one subtree watch covers the whole tree. An event whose paths are all unreadable is not delivered, and an event drops its unreadable paths.
 
 - `open` requires `read` when `read` is set and `write` when the flags write, append, truncate, or create. An open that sets neither `read` nor any of those flags is not checked.
-- `create`, `writeFile`, `writeTextFile`, `mkdir`, `remove`, `truncate`, `chmod`, `chown`, and `utime` require `write`.
+- `create` requires `read` and `write`.
+- `writeFile`, `writeTextFile`, `mkdir`, `remove`, `truncate`, `chmod`, `chown`, and `utime` require `write`.
 - `copyFile` requires `read` of the source and `write` of the destination.
 - `rename` requires `read` and `write` of both paths.
 
@@ -4676,7 +4677,7 @@ A synchronous call blocks the calling thread, including the main event loop. An 
 
 The functions are `open`, `create`, `readFile`, `readTextFile`, `writeFile`, `writeTextFile`, `mkdir`, `remove`, `rename`, `stat`, `lstat`, `readDir`, `copyFile`, `realPath`, `truncate`, `makeTempDir`, `makeTempFile`, `chmod`, `chown`, `link`, `symlink`, `readLink`, and `utime`. Each of those has a synchronous twin whose name ends in `Sync`. `umask` is synchronous and has no twin. `watchFs` returns an `FsWatcher` immediately.
 
-`create` and `createSync` take only a path and open it for write, with create and truncate, and without read.
+`create` and `createSync` take only a path and open it for read and write, with create and truncate, as in Deno. They require both `read` and `write`.
 
 `readDir` returns an array of `{ name, isFile, isDirectory, isSymlink }`. The array and each entry are frozen. The array is not sorted and is not an iterator. Directory entry types do not follow a symlink.
 

@@ -109,3 +109,14 @@ Yuzuko.test("an options object reads only when it says so", () =>
     }
     assert(message !== "", "an empty object opened the file");
   }));
+
+Yuzuko.test("a created file can be read back", () =>
+  withFile(async (path) => {
+    using file = await Yuzuko.create(path);
+    await file.write(new TextEncoder().encode("new"));
+    await file.seek(0, Yuzuko.SeekMode.Start);
+    const bytes = new Uint8Array(8);
+    assert(await file.read(bytes) === 3, "not read back");
+    using again = Yuzuko.createSync(path);
+    assert(again.readSync(bytes) === null, "not truncated");
+  }));

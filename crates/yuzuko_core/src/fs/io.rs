@@ -40,10 +40,10 @@ impl OpenFlags {
     }
   }
 
-  /// `create` and `createSync`: write, create, and truncate.
+  /// `create` and `createSync`: read, write, create, and truncate.
   pub(super) fn create_file() -> Self {
     Self {
-      read: false,
+      read: true,
       write: true,
       append: false,
       truncate: true,
