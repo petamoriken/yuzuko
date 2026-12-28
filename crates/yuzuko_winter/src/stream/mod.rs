@@ -903,12 +903,34 @@ pub(crate) fn text_stream_from_file(
   object
 }
 
+/// Releases the producer of a push byte stream.
+pub(crate) type StopProducer = Box<dyn FnOnce()>;
+
+/// A push byte stream the host fills. `start` starts the producer of the
+/// stream it is given, and returns what releases that producer. The release
+/// runs once, when the stream is canceled or errored.
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn open_byte_stream(
   scope: &mut v8::PinScope,
+  start: impl FnOnce(u64) -> StopProducer,
 ) -> v8::Global<v8::Object> {
   gc::schedule(scope);
-  wrap_stream(scope, byte_stream::new_push_stream())
+  let id = byte_stream::new_push_stream();
+  let object = wrap_stream(scope, id);
+  byte_stream::stop_on_cancel(id, start(id));
+  object
+}
+
+/// A byte stream with no bytes and no producer, already closed.
+#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+pub(crate) fn closed_byte_stream(
+  scope: &mut v8::PinScope,
+) -> v8::Global<v8::Object> {
+  gc::schedule(scope);
+  let id = byte_stream::new_push_stream();
+  let object = wrap_stream(scope, id);
+  finish_byte_stream(scope, id);
+  object
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
@@ -957,11 +979,10 @@ pub(crate) fn resume_byte_stream(id: u64, resume: impl FnOnce() + 'static) {
   byte_stream::resume_on_pull(id, Box::new(resume));
 }
 
-/// Runs `stop` once, when the push byte stream `id` is canceled or errored.
-/// Replaces an earlier registration.
+/// Replaces the release of a producer that was started again.
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
-pub(crate) fn stop_byte_stream(id: u64, stop: impl FnOnce() + 'static) {
-  byte_stream::stop_on_cancel(id, Box::new(stop));
+pub(crate) fn stop_byte_stream(id: u64, stop: StopProducer) {
+  byte_stream::stop_on_cancel(id, stop);
 }
 
 #[cfg_attr(not(feature = "fetch"), allow(dead_code))]

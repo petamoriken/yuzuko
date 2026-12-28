@@ -629,11 +629,7 @@ impl Response {
         headers: RefCell::new(Some(traced(scope, headers))),
       });
     }
-    let stream = crate::stream::open_byte_stream(scope);
-    let stream_id = crate::stream::byte_stream_id(scope, &stream);
-    if let Some(abort) = &abort {
-      bind_abort_stream(abort.0, stream_id);
-    }
+    let abort_id = abort.as_ref().map(|abort| abort.0);
     remember_resource(
       response.body.id(),
       PendingResource {
@@ -648,7 +644,14 @@ impl Response {
         encoded: response.encoded_body_size,
       },
     );
-    arm_http_body(stream_id, response.body);
+    let body = response.body;
+    let stream = crate::stream::open_byte_stream(scope, move |stream| {
+      arm_http_body(stream, body)
+    });
+    let stream_id = crate::stream::byte_stream_id(scope, &stream);
+    if let Some(abort_id) = abort_id {
+      bind_abort_stream(abort_id, stream_id);
+    }
     let response = Response {
       status: response.status,
       status_text: response.status_text,
@@ -707,12 +710,7 @@ impl Response {
     }
     let object = match self.body.borrow_mut().take() {
       Some(source) => crate::stream::stream_from_source(scope, source),
-      None => {
-        let object = crate::stream::open_byte_stream(scope);
-        let id = crate::stream::byte_stream_id(scope, &object);
-        crate::stream::finish_byte_stream(scope, id);
-        object
-      }
+      None => crate::stream::closed_byte_stream(scope),
     };
     self.cache_stream(scope, object);
     Ok(())
@@ -1897,7 +1895,12 @@ fn abort_reason_value<'s>(
   })
 }
 
-fn arm_http_body(stream: u64, body: crate::http::HttpBody) {
+/// Waits for the next note of a response body, and returns what stops the
+/// download when its stream is canceled.
+fn arm_http_body(
+  stream: u64,
+  body: crate::http::HttpBody,
+) -> crate::stream::StopProducer {
   let retained = body.clone();
   // A download in progress keeps its stream, because a pending read may have
   // nothing else that does.
@@ -1911,17 +1914,17 @@ fn arm_http_body(stream: u64, body: crate::http::HttpBody) {
   // A silent server sends nothing that would wake the pump, so a cancel does.
   let stopped = Arc::clone(&slot);
   let stopping = body.clone();
-  crate::stream::stop_byte_stream(stream, move || {
-    stopping.stop();
-    if let Some(listen) = stopped.lock().expect("http body wake").take() {
-      listen.notify();
-    }
-  });
   body.listen(Arc::new(move || {
     if let Some(listen) = wake.lock().expect("http body wake").take() {
       listen.notify();
     }
   }));
+  Box::new(move || {
+    stopping.stop();
+    if let Some(listen) = stopped.lock().expect("http body wake").take() {
+      listen.notify();
+    }
+  })
 }
 
 /// Bytes a response body may queue in its stream before the pump waits for
@@ -2014,7 +2017,8 @@ fn pump_http_body(
     finish_pending(scope, id);
     return;
   }
-  arm_http_body(stream, body);
+  let stop = arm_http_body(stream, body);
+  crate::stream::stop_byte_stream(stream, stop);
 }
 
 fn remember_resource(id: u64, pending: PendingResource) {
