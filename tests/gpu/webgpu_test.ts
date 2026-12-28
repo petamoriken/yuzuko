@@ -80,6 +80,24 @@ async function anotherAdapter(
   return adapter;
 }
 
+// A time limit that does not outlive the wait it bounds.
+function limit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
+// `work`, or `null` after `ms`, without leaving the timer behind.
+function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 Yuzuko.test("webgpu constructors keep their intrinsic errors", () => {
   const TypeErrorCtor = TypeError;
   const StringCtor = String;
@@ -3379,12 +3397,7 @@ Yuzuko.test("an uncaptured validation error is an event", async () => {
   const encoder = device.createCommandEncoder();
   encoder.copyBufferToBuffer(source, 0, destination, 0, 16);
   device.queue.submit([encoder.finish()]);
-  const event = await Promise.race([
-    seen,
-    new Promise<Event | null>((resolve) =>
-      setTimeout(() => resolve(null), 1000)
-    ),
-  ]);
+  const event = await within(seen, 1000);
   assert(event instanceof GPUUncapturedErrorEvent, "event type");
   if (!(event instanceof GPUUncapturedErrorEvent)) {
     throw new Error("event type");
@@ -3410,12 +3423,7 @@ Yuzuko.test(
       device.addEventListener("uncapturederror", resolve, { once: true });
     });
     device.createBuffer({ size: 1024, usage: 0xffff });
-    const event = await Promise.race([
-      seen,
-      new Promise<Event | null>((resolve) =>
-        setTimeout(() => resolve(null), 1000)
-      ),
-    ]);
+    const event = await within(seen, 1000);
     assert(event instanceof GPUUncapturedErrorEvent, "uncaptured");
     if (!(event instanceof GPUUncapturedErrorEvent)) {
       throw new Error("uncaptured");
@@ -3514,12 +3522,7 @@ Yuzuko.test("an out-of-range draw records a validation error", async () => {
     next.addEventListener("uncapturederror", resolve, { once: true });
   });
   next.createBuffer({ size: 1024, usage: 0xffff });
-  const event = await Promise.race([
-    seen,
-    new Promise<Event | null>((resolve) =>
-      setTimeout(() => resolve(null), 1000)
-    ),
-  ]);
+  const event = await within(seen, 1000);
   assert(event instanceof GPUUncapturedErrorEvent, "uncaptured after draw");
   next.destroy();
 });
@@ -8014,12 +8017,15 @@ Yuzuko.test(
     const worker = new Worker(
       "data:text/javascript," + encodeURIComponent(source),
     );
-    const message = await new Promise<{ value?: number; error?: string }>(
-      (resolve, reject) => {
-        worker.onmessage = (event: MessageEvent) => resolve(event.data);
-        worker.onerror = () => reject(new Error("worker error"));
-        setTimeout(() => reject(new Error("worker timed out")), 60000);
-      },
+    const message = await limit(
+      new Promise<{ value?: number; error?: string }>(
+        (resolve, reject) => {
+          worker.onmessage = (event: MessageEvent) => resolve(event.data);
+          worker.onerror = () => reject(new Error("worker error"));
+        },
+      ),
+      60000,
+      "worker timed out",
     );
     worker.terminate();
     assert(message.error === undefined, String(message.error));

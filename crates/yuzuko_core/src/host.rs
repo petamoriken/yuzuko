@@ -127,6 +127,8 @@ pub struct HostState {
   pub templates: HashMap<std::any::TypeId, v8::Global<v8::FunctionTemplate>>,
   /// Whether an error no script handled ends the process.
   pub exit_on_uncaught: bool,
+  /// Ids `setTimeout` and `setInterval` returned while a test ran.
+  pub test_timers: std::collections::HashSet<i32>,
   /// The unhandled rejection that ended the process.
   pub fatal_rejection: Option<String>,
   pub unhandled: HashMap<i32, String>,
@@ -224,6 +226,7 @@ impl HostState {
       wasm_bridge: None,
       templates: HashMap::new(),
       exit_on_uncaught: false,
+      test_timers: Default::default(),
       fatal_rejection: None,
       unhandled: HashMap::new(),
       deferred_rejections: HashMap::new(),

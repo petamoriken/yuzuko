@@ -31,6 +31,15 @@ function nextMessage(worker: Worker): Promise<unknown> {
   });
 }
 
+// A time limit that does not outlive the wait it bounds.
+function limit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 Yuzuko.test("dedicated workers stay off the window global", async () => {
   assert(
     String(new DOMMatrix()) === "matrix(1, 0, 0, 1, 0, 0)",
@@ -108,12 +117,15 @@ Yuzuko.test("module workers, nested workers, and errors", async () => {
   classic.terminate();
 
   const failing = new Worker(script("throw.js"));
-  const message = await new Promise<string>((resolve, reject) => {
-    failing.onerror = (
-      event: ErrorEvent,
-    ) => (event.preventDefault(), resolve(event.message || ""));
-    setTimeout(() => reject(new Error("error event timed out")), 5000);
-  });
+  const message = await limit(
+    new Promise<string>((resolve) => {
+      failing.onerror = (
+        event: ErrorEvent,
+      ) => (event.preventDefault(), resolve(event.message || ""));
+    }),
+    5000,
+    "error event timed out",
+  );
   assert(message.includes("worker-boom"), message);
   failing.terminate();
 });
@@ -787,12 +799,15 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   named.terminate();
 
   const empty = new Worker("");
-  const emptyKind = await new Promise<string>((resolve, reject) => {
-    empty.onerror = (
-      event: Event,
-    ) => (event.preventDefault(), resolve(event.constructor.name));
-    setTimeout(() => reject(new Error("empty worker timed out")), 5000);
-  });
+  const emptyKind = await limit(
+    new Promise<string>((resolve) => {
+      empty.onerror = (
+        event: Event,
+      ) => (event.preventDefault(), resolve(event.constructor.name));
+    }),
+    5000,
+    "empty worker timed out",
+  );
   assert(emptyKind === "Event", emptyKind);
   empty.terminate();
 
@@ -802,12 +817,15 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   decoded.terminate();
 
   const parsed = new Worker("data:text/javascript,function(");
-  const parsedKind = await new Promise<string>((resolve, reject) => {
-    parsed.onerror = (
-      event: Event,
-    ) => (event.preventDefault(), resolve(event.constructor.name));
-    setTimeout(() => reject(new Error("parse error timed out")), 5000);
-  });
+  const parsedKind = await limit(
+    new Promise<string>((resolve) => {
+      parsed.onerror = (
+        event: Event,
+      ) => (event.preventDefault(), resolve(event.constructor.name));
+    }),
+    5000,
+    "parse error timed out",
+  );
   assert(parsedKind === "Event", parsedKind);
   parsed.terminate();
 
@@ -858,32 +876,38 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   const nested = new Worker(
     "data:text/javascript,importScripts('data:text/javascript,function(')",
   );
-  const nestedFile = await new Promise<string>((resolve, reject) => {
-    nested.onerror = (event: Event) => {
-      event.preventDefault();
-      const filename = "filename" in event
-        ? String((event as ErrorEvent).filename)
-        : "";
-      resolve(filename);
-    };
-    setTimeout(() => reject(new Error("nested import timed out")), 5000);
-  });
+  const nestedFile = await limit(
+    new Promise<string>((resolve) => {
+      nested.onerror = (event: Event) => {
+        event.preventDefault();
+        const filename = "filename" in event
+          ? String((event as ErrorEvent).filename)
+          : "";
+        resolve(filename);
+      };
+    }),
+    5000,
+    "nested import timed out",
+  );
   assert(nestedFile.includes("function("), nestedFile);
   nested.terminate();
 
   const late = new Worker(
     "data:text/javascript,setTimeout(() => { throw new Error('Throw in timeout'); }, 0)",
   );
-  const lateMessage = await new Promise<string>((resolve, reject) => {
-    late.onerror = (event: Event) => {
-      event.preventDefault();
-      const message = "message" in event
-        ? String((event as ErrorEvent).message)
-        : "";
-      resolve(message);
-    };
-    setTimeout(() => reject(new Error("timeout error timed out")), 5000);
-  });
+  const lateMessage = await limit(
+    new Promise<string>((resolve) => {
+      late.onerror = (event: Event) => {
+        event.preventDefault();
+        const message = "message" in event
+          ? String((event as ErrorEvent).message)
+          : "";
+        resolve(message);
+      };
+    }),
+    5000,
+    "timeout error timed out",
+  );
   assert(lateMessage.includes("Throw in timeout"), lateMessage);
   late.terminate();
 
@@ -900,16 +924,19 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
       )
     }`,
   );
-  const chainFile = await new Promise<string>((resolve, reject) => {
-    chain.onerror = (event: Event) => {
-      event.preventDefault();
-      const filename = "filename" in event
-        ? String((event as ErrorEvent).filename)
-        : "";
-      resolve(filename);
-    };
-    setTimeout(() => reject(new Error("nested chain timed out")), 5000);
-  });
+  const chainFile = await limit(
+    new Promise<string>((resolve) => {
+      chain.onerror = (event: Event) => {
+        event.preventDefault();
+        const filename = "filename" in event
+          ? String((event as ErrorEvent).filename)
+          : "";
+        resolve(filename);
+      };
+    }),
+    5000,
+    "nested chain timed out",
+  );
   assert(
     chainFile.includes("function(") && !chainFile.includes("importScripts"),
     chainFile,
@@ -931,12 +958,12 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const closed: string[] = [];
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("close timed out")), 5000);
+    let timer = setTimeout(() => reject(new Error("close timed out")), 5000);
     closer.onmessage = (event: MessageEvent) => {
       closed.push(String(event.data));
       if (closed.length === 1) {
         clearTimeout(timer);
-        setTimeout(resolve, 200);
+        timer = setTimeout(resolve, 200);
       }
     };
     closer.onerror = () => reject(new Error("close worker errored"));

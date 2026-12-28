@@ -67,6 +67,15 @@ async function readAll(conn: Yuzuko.TcpConn): Promise<Uint8Array> {
   return bytes;
 }
 
+// A time limit that does not outlive the wait it bounds.
+function limit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 Yuzuko.test("SIGHUP is caught on Unix and rejected on Windows", async () => {
   if (Yuzuko.build.os === "windows") {
     const error = throws(() => Yuzuko.addSignalListener("SIGHUP", () => {}));
@@ -84,12 +93,7 @@ Yuzuko.test("SIGHUP is caught on Unix and rejected on Windows", async () => {
   Yuzuko.addSignalListener("SIGHUP", listener);
   try {
     Yuzuko.raiseSignal("SIGHUP");
-    await Promise.race([
-      done,
-      new Promise<void>((_, reject) => {
-        setTimeout(() => reject(new Error("SIGHUP timed out")), 5000);
-      }),
-    ]);
+    await limit(done, 5000, "SIGHUP timed out");
   } finally {
     Yuzuko.removeSignalListener("SIGHUP", listener);
   }

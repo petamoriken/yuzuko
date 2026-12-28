@@ -1377,10 +1377,10 @@ fn execute_test(
   host::with_mut(|state| {
     state.in_test = true;
     state.test_error = None;
+    state.test_timers.clear();
     state.unhandled.clear();
   });
   let delayed_before = host::queue().pending_delayed();
-  let timers_before = crate::event_loop::timers::count();
   // Held until the test and what it left in the loop have run.
   let _narrowed = match &test.permissions {
     Some(wanted) => match crate::permissions::narrow(wanted) {
@@ -1435,24 +1435,29 @@ fn execute_test(
   };
   let outcome = (|| {
     let result = v8::Local::new(scope, result?);
-    match test.timeout {
-      Some(timeout) => settle_within(scope, result, timeout)?,
-      None => settle(scope, result)?,
-    }
+    let settled = match test.timeout {
+      Some(timeout) => settle_within(scope, result, timeout),
+      None => settle(scope, result),
+    };
     // A step still running when its parent ends fails the test.
     let receiver = v8::undefined(scope);
     finish.call(scope, receiver.into(), &[]);
+    scope.perform_microtask_checkpoint();
+    bail_if_exit()?;
+    // A timer the test started and did not end fails it, and is cleared so
+    // that the loop can empty.
+    let left = crate::event_loop::timers::left_by_test();
+    crate::event_loop::timers::clear_ids(&left);
+    settled?;
     drain(scope)?;
-    if host::queue().pending_delayed() > delayed_before
-      || crate::event_loop::timers::count() > timers_before
-    {
+    if let Some(error) = host::with_mut(|state| state.test_error.take()) {
+      return Err(RuntimeError::message(error));
+    }
+    if !left.is_empty() || host::queue().pending_delayed() > delayed_before {
       return Err(RuntimeError::message(format!(
         "{} left a timer running",
         test.name
       )));
-    }
-    if let Some(error) = host::with_mut(|state| state.test_error.take()) {
-      return Err(RuntimeError::message(error));
     }
     report_unhandled()?;
     Ok(())

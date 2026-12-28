@@ -18,18 +18,6 @@ pub fn install(scope: &mut v8::PinScope) {
   js::set_function(scope, global, "clearInterval", clear_timer);
 }
 
-/// Every timer but the host timers that [`unref_host_timer`] marked, which
-/// nothing waits for.
-pub fn count() -> usize {
-  host::with(|state| {
-    state
-      .timers
-      .iter()
-      .filter(|timer| timer.id > 0 || !state.timer_unref.contains(&timer.id))
-      .count()
-  })
-}
-
 /// Referenced `setTimeout` and `setInterval` timers. Host timers use a
 /// negative id and do not count, and neither does a timer passed to
 /// `unrefTimer`.
@@ -41,6 +29,33 @@ pub fn referenced_timeouts() -> usize {
       .filter(|timer| timer.id > 0 && !state.timer_unref.contains(&timer.id))
       .count()
   })
+}
+
+/// The timers the running test started with `setTimeout` or `setInterval`
+/// that have not ended. The runtime's own timers are not among them.
+pub(crate) fn left_by_test() -> Vec<i32> {
+  host::with_mut(|state| {
+    let started = std::mem::take(&mut state.test_timers);
+    state
+      .timers
+      .iter()
+      .map(|timer| timer.id)
+      .filter(|id| started.contains(id))
+      .collect()
+  })
+}
+
+/// Clears these timers, as `clearTimeout` does.
+pub(crate) fn clear_ids(ids: &[i32]) {
+  host::with_mut(|state| {
+    state.timers.retain(|timer| !ids.contains(&timer.id));
+    for id in ids {
+      state.timer_unref.remove(id);
+      if state.firing_timers.contains(id) {
+        state.cleared_timers.insert(*id);
+      }
+    }
+  });
 }
 
 pub fn has_pending() -> bool {
@@ -531,6 +546,9 @@ fn schedule(
       continuation,
       nesting: state.timer_nesting.saturating_add(1),
     });
+    if state.in_test {
+      state.test_timers.insert(id);
+    }
     id
   });
   ret.set(v8::Integer::new(scope, id).into());

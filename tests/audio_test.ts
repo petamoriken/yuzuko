@@ -89,6 +89,15 @@ function sineSample(
   return Math.sin((2 * Math.PI * frequency * frame) / sampleRate);
 }
 
+// A time limit that does not outlive the wait it bounds.
+function limit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer));
+}
+
 Yuzuko.test("decodeAudioData reads WAV, FLAC, MP3, Vorbis, and Opus", async () => {
   const wav = await decodeTone("tone.wav", 44100);
   assert(wav.getChannelData(0).length > 0, "wav samples");
@@ -637,13 +646,16 @@ Yuzuko.test("a constant source fires ended when it is not connected", async () =
   const context = new OfflineAudioContext(1, 16 * numberOfFrames, sampleRate);
   const source = new ConstantSourceNode(context);
   let fired = false;
-  const ended = new Promise<void>((resolve, reject) => {
-    source.onended = () => {
-      fired = true;
-      resolve();
-    };
-    setTimeout(() => reject(new Error("ended did not fire")), 1000);
-  });
+  const ended = limit(
+    new Promise<void>((resolve) => {
+      source.onended = () => {
+        fired = true;
+        resolve();
+      };
+    }),
+    1000,
+    "ended did not fire",
+  );
   source.start();
   source.stop(numberOfFrames / context.sampleRate);
   const rendering = context.startRendering();

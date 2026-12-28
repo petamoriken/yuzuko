@@ -127,3 +127,26 @@ Yuzuko.test("late", (t) => {
   assert!(stderr.contains("step bad failed: Error: boom"), "{stderr}");
   assert!(stderr.contains("Didn't complete before parent"), "{stderr}");
 }
+
+#[test]
+fn a_test_that_leaves_a_timer_fails() {
+  let dir = scratch("timers");
+  std::fs::write(
+    dir.join("main_test.js"),
+    "Yuzuko.test('interval', () => { setInterval(() => {}, 5); });\n\
+     Yuzuko.test('timeout', async () => { setTimeout(() => {}, 60000); });\n\
+     Yuzuko.test('cleared', () => clearTimeout(setTimeout(() => {}, 5)));\n\
+     Yuzuko.test('awaited', () => new Promise((r) => setTimeout(r, 5)));\n",
+  )
+  .unwrap();
+  let output = run(&dir, &["test", "main_test.js"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  for line in [
+    "failed | interval",
+    "failed | timeout",
+    "ok | cleared",
+    "ok | awaited",
+  ] {
+    assert!(stdout.contains(line), "{line}\n{stdout}");
+  }
+}
