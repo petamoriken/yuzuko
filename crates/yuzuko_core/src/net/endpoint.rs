@@ -108,7 +108,7 @@ pub(crate) fn destination(
   }
   if host.eq_ignore_ascii_case("localhost") {
     return Ok(Target::Addr {
-      addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+      addr: localhost(port)?,
       #[cfg(feature = "tcp")]
       host,
     });
@@ -135,8 +135,17 @@ pub(crate) fn checked_host(
   port: u16,
 ) -> Result<SocketAddr, OpError> {
   crate::permissions::check_net(hostname, port)?;
-  let ip = parse_host(hostname)?;
-  Ok(SocketAddr::new(ip, port))
+  if hostname.eq_ignore_ascii_case("localhost") {
+    return localhost(port);
+  }
+  Ok(SocketAddr::new(parse_host(hostname)?, port))
+}
+
+/// The address `localhost` stands for, unless that address is denied.
+fn localhost(port: u16) -> Result<SocketAddr, OpError> {
+  let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+  crate::permissions::check_net_not_denied(addr)?;
+  Ok(addr)
 }
 
 fn to_port(
@@ -157,9 +166,6 @@ fn to_port(
 }
 
 fn parse_host(hostname: &str) -> Result<IpAddr, OpError> {
-  if hostname.eq_ignore_ascii_case("localhost") {
-    return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
-  }
   hostname
     .parse::<IpAddr>()
     .map_err(|_| OpError::type_(HOSTNAME))

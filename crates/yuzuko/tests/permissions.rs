@@ -559,6 +559,53 @@ fn fetch_probe(url: &str) -> String {
   )
 }
 
+#[cfg(all(feature = "tcp", feature = "udp"))]
+#[test]
+fn a_deny_of_an_address_covers_localhost() {
+  let dir = scratch("localhost-deny");
+  write(
+    &dir.join("main.ts"),
+    r#"const tries = [
+  () => Yuzuko.connectTcp({ hostname: "localhost", port: 9 }),
+  () => Yuzuko.listenTcp({ hostname: "localhost", port: 0 }),
+  () => Yuzuko.listenDatagram({ hostname: "localhost", port: 0 }),
+];
+for (const run of tries) {
+  try {
+    await run();
+    console.log("opened");
+  } catch (error) {
+    console.log(error.name);
+  }
+}
+"#,
+  );
+  let denied = run(
+    &dir,
+    &[
+      "run",
+      "--no-prompt",
+      "--allow-net",
+      "--deny-net=127.0.0.1",
+      "main.ts",
+    ],
+  );
+  assert_eq!(denied.status.code(), Some(0), "{}", text(&denied.stderr));
+  assert_eq!(text(&denied.stdout), "NotCapable\nNotCapable\nNotCapable\n");
+
+  // The grant of the name is enough.
+  let allowed = run(
+    &dir,
+    &["run", "--no-prompt", "--allow-net=localhost", "main.ts"],
+  );
+  assert_eq!(allowed.status.code(), Some(0), "{}", text(&allowed.stderr));
+  assert!(
+    !text(&allowed.stdout).contains("NotCapable"),
+    "{}",
+    text(&allowed.stdout)
+  );
+}
+
 #[cfg(feature = "fetch")]
 #[test]
 fn an_ipv4_mapped_address_uses_the_ipv4_grant() {

@@ -910,6 +910,26 @@ pub fn check_net(host: &str, port: u16) -> Result<(), OpError> {
   )
 }
 
+/// Refuses `addr` when a deny rule names it. No grant is asked for: this is
+/// the address a checked name stands for, and the grant of that name covers it.
+pub(crate) fn check_net_not_denied(
+  addr: std::net::SocketAddr,
+) -> Result<(), OpError> {
+  let detail = Detail::Net {
+    host: addr.ip().to_string(),
+    port: Some(addr.port()),
+  };
+  let refused = matches!(
+    &*lock(),
+    Mode::Sandbox(sandbox)
+      if matches!(sandbox.classify(Kind::Net, &detail), Ok(State::Denied))
+  );
+  if refused {
+    return Err(denied(Kind::Net, &detail)?);
+  }
+  Ok(())
+}
+
 /// Net access to `host` with no port. A grant of one port does not match.
 pub fn check_net_host(host: &str) -> Result<(), OpError> {
   require(

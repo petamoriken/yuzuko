@@ -746,7 +746,7 @@ An HTTP/3 `Alt-Svc` alternative is checked for that alternative's host and port 
 
 ### Network operations that are checked
 
-`listenDatagram`, `listenTcp`, and `listenHttp` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`. `connectTcp` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
+`listenDatagram`, `listenTcp`, and `listenHttp` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`, and a deny of `127.0.0.1` then refuses it. A grant of `localhost` needs no grant of the address. `connectTcp` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
 
 `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, and `WebTransport` check `http:`, `https:`, `ws:`, and `wss:` against the URL host and its default port. `blob:` and `data:` are not a net check. `file:` fetch is a read check and stays inside the entry directory.
 
