@@ -216,57 +216,86 @@ fn main_module(
 }
 
 /// `Deno.inspect` options that this formatter does not have.
-const UNSUPPORTED_OPTIONS: [&str; 11] = [
-  "breakLength",
-  "compact",
-  "depth",
-  "escapeSequences",
-  "getters",
-  "iterableLimit",
-  "showHidden",
-  "showProxy",
-  "sorted",
-  "strAbbreviateSize",
-  "trailingComma",
-];
+const UNSUPPORTED_OPTIONS: [&str; 4] =
+  ["escapeSequences", "getters", "showHidden", "showProxy"];
 
 fn inspect(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let mut colors = false;
-  if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(1)) {
-    for name in UNSUPPORTED_OPTIONS {
-      let Some(key) = v8::String::new(scope, name) else {
-        return;
-      };
-      let Some(value) = options.get(scope, key.into()) else {
-        return;
-      };
-      if !value.is_undefined() {
-        let message = format!("Yuzuko.inspect does not support {name}.");
-        let error = crate::errors::construct(scope, "NotSupported", &message);
-        scope.throw_exception(error);
-        return;
-      }
-    }
-    let Some(key) = v8::String::new(scope, "colors") else {
-      return;
-    };
-    let Some(value) = options.get(scope, key.into()) else {
-      return;
-    };
-    colors = value.boolean_value(scope);
+  let mut limits = crate::inspect::Limits::default();
+  if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(1))
+    && read_inspect_options(scope, options, &mut limits).is_none()
+  {
+    return;
   }
   let Ok(text) =
-    crate::inspect::format_value_colored(scope, args.get(0), colors)
+    crate::inspect::format_value_limited(scope, args.get(0), limits)
   else {
     return;
   };
   if let Some(text) = v8::String::new(scope, &text) {
     ret.set(text.into());
   }
+}
+
+/// `None` when an exception is pending.
+fn read_inspect_options(
+  scope: &mut v8::PinScope,
+  options: v8::Local<v8::Object>,
+  limits: &mut crate::inspect::Limits,
+) -> Option<()> {
+  let get = |scope: &mut v8::PinScope, name: &str| {
+    let key = v8::String::new(scope, name)?;
+    let value = options.get(scope, key.into())?;
+    Some((!value.is_undefined()).then(|| v8::Global::new(scope, value)))
+  };
+  for name in UNSUPPORTED_OPTIONS {
+    if get(scope, name)?.is_some() {
+      let message = format!("Yuzuko.inspect does not support {name}.");
+      let error = crate::errors::construct(scope, "NotSupported", &message);
+      scope.throw_exception(error);
+      return None;
+    }
+  }
+  for (name, flag) in [
+    ("colors", &mut limits.colors),
+    ("sorted", &mut limits.sorted),
+    ("trailingComma", &mut limits.trailing_comma),
+  ] {
+    if let Some(value) = get(scope, name)? {
+      *flag = v8::Local::new(scope, value).boolean_value(scope);
+    }
+  }
+  if let Some(value) = get(scope, "compact")? {
+    let on = v8::Local::new(scope, value).boolean_value(scope);
+    limits.compact = if on { 3 } else { 0 };
+  }
+  // A negative number or `NaN` counts as zero, and `Infinity` as no limit.
+  let count = |scope: &mut v8::PinScope, name: &str| {
+    let value = get(scope, name)?;
+    match value {
+      Some(value) => {
+        let number = v8::Local::new(scope, value).number_value(scope)?;
+        Some(Some(number as usize))
+      }
+      None => Some(None),
+    }
+  };
+  if let Some(value) = count(scope, "depth")? {
+    limits.depth = i32::try_from(value).unwrap_or(i32::MAX - 1);
+  }
+  if let Some(value) = count(scope, "breakLength")? {
+    limits.break_length = value;
+  }
+  if let Some(value) = count(scope, "iterableLimit")? {
+    limits.iterable = value;
+  }
+  if let Some(value) = count(scope, "strAbbreviateSize")? {
+    limits.string = value;
+  }
+  Some(())
 }
 
 /// The columns and rows of the first standard stream that is a terminal.

@@ -13,13 +13,39 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::repl::color::{self, Ink};
 
-const DEPTH: i32 = 4;
-const COMPACT: i32 = 3;
-const BREAK_LENGTH: usize = 80;
-const MAX_ARRAY_LENGTH: usize = 100;
-const MAX_STRING_LENGTH: usize = 10_000;
-const ITERABLE_LIMIT: usize = 100;
 const MIN_LINE_LENGTH: usize = 16;
+
+/// The options of `Yuzuko.inspect` that change how much is printed, and how.
+pub(crate) struct Limits {
+  pub colors: bool,
+  /// Levels of nesting below the value that are printed.
+  pub depth: i32,
+  /// Entries that may share a line with their braces. Zero puts each entry
+  /// on its own line.
+  pub compact: i32,
+  pub break_length: usize,
+  /// Elements of an array or collection.
+  pub iterable: usize,
+  /// UTF-16 units of a string.
+  pub string: usize,
+  pub sorted: bool,
+  pub trailing_comma: bool,
+}
+
+impl Default for Limits {
+  fn default() -> Self {
+    Self {
+      colors: false,
+      depth: 4,
+      compact: 3,
+      break_length: 80,
+      iterable: 100,
+      string: 10_000,
+      sorted: false,
+      trailing_comma: false,
+    }
+  }
+}
 
 const OBJECT_TYPE: u8 = 0;
 const ARRAY_TYPE: u8 = 1;
@@ -115,8 +141,21 @@ pub(crate) fn format_value_colored(
   value: v8::Local<v8::Value>,
   colors: bool,
 ) -> Result<String, Thrown> {
-  let mut ctx = Ctx {
+  let limits = Limits {
     colors,
+    ..Limits::default()
+  };
+  format_value_limited(scope, value, limits)
+}
+
+pub(crate) fn format_value_limited(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+  limits: Limits,
+) -> Result<String, Thrown> {
+  let mut ctx = Ctx {
+    colors: limits.colors,
+    limits,
     ..Ctx::default()
   };
   format_with(scope, &mut ctx, value, 0)
@@ -148,6 +187,7 @@ struct Ctx {
   prototype_object: bool,
   /// REPL completions set this. `console` leaves it false.
   colors: bool,
+  limits: Limits,
 }
 
 enum Key {
@@ -748,9 +788,9 @@ fn format_string(
     .unwrap_or_else(|_| utf16_length(&text));
   let mut body = text;
   let mut trailer = String::new();
-  if utf16_len > MAX_STRING_LENGTH {
-    let remaining = utf16_len - MAX_STRING_LENGTH;
-    body = slice_utf16(&body, MAX_STRING_LENGTH);
+  if utf16_len > ctx.limits.string {
+    let remaining = utf16_len - ctx.limits.string;
+    body = slice_utf16(&body, ctx.limits.string);
     trailer = format!(
       "... {remaining} more character{}",
       if remaining > 1 { "s" } else { "" }
@@ -758,7 +798,11 @@ fn format_string(
   }
   let body_len = utf16_length(&body);
   if body_len > MIN_LINE_LENGTH
-    && body_len > BREAK_LENGTH.saturating_sub(ctx.indent.max(0) as usize + 4)
+    && body_len
+      > ctx
+        .limits
+        .break_length
+        .saturating_sub(ctx.indent.max(0) as usize + 4)
   {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -1100,7 +1144,7 @@ fn format_search_params(
   }
   let body = printed.join(", ");
   let one = format!("{name} {{ {body} }}");
-  if visible_utf16(&one) <= BREAK_LENGTH {
+  if visible_utf16(&one) <= ctx.limits.break_length {
     return Ok(one);
   }
   Ok(format!("{name} {{\n  {} }}", printed.join(",\n  ")))
@@ -1603,7 +1647,7 @@ fn format_raw(
       if prefix != "RegExp " {
         base = format!("{prefix}{base}");
       }
-      if keys.is_empty() || recurse > DEPTH {
+      if keys.is_empty() || recurse > ctx.limits.depth {
         return Ok(color::paint(Ink::Regexp, &base, ctx.colors));
       }
     } else if value.is_date() {
@@ -1688,7 +1732,7 @@ fn format_raw(
     }
   }
 
-  if recurse > DEPTH && !listed_interface {
+  if recurse > ctx.limits.depth && !listed_interface {
     return Ok(collapsed(
       scope,
       value,
@@ -1702,6 +1746,9 @@ fn format_raw(
   ctx.current_depth = recurse;
   let saved_prototype = ctx.prototype_object;
   ctx.prototype_object = prototype_object;
+  if ctx.limits.sorted {
+    sort_keys(scope, &mut keys);
+  }
   let output = (|| -> Result<Vec<String>, Thrown> {
     let mut output = match kind {
       Kind::None => Vec::new(),
@@ -1719,8 +1766,11 @@ fn format_raw(
       Kind::Namespace => {
         format_namespace(scope, ctx, value, &mut keys, recurse)?
       }
-      Kind::ArrayBuffer => format_array_buffer(scope, value, ctx.colors)?,
+      Kind::ArrayBuffer => format_array_buffer(scope, value, &ctx.limits)?,
     };
+    if ctx.limits.sorted && matches!(kind, Kind::Set | Kind::Map) {
+      output.sort();
+    }
     for key in &keys {
       output.push(format_property(scope, ctx, value, recurse, key, extras)?);
     }
@@ -1740,6 +1790,17 @@ fn format_raw(
     recurse,
     Some(value),
   )
+}
+
+/// Names in order, then symbols by description.
+fn sort_keys(scope: &mut v8::PinScope, keys: &mut [Key]) {
+  keys.sort_by_cached_key(|key| match key {
+    Key::Name(name) => (false, name.clone()),
+    Key::Symbol(symbol) => {
+      let symbol = v8::Local::new(scope, symbol);
+      (true, symbol_text(scope, symbol))
+    }
+  });
 }
 
 fn collapsed(
@@ -2070,7 +2131,7 @@ fn format_array(
   let array = v8::Local::<v8::Array>::try_from(value).unwrap();
   let object: v8::Local<v8::Object> = array.into();
   let length = array.length() as usize;
-  let limit = MAX_ARRAY_LENGTH.min(length);
+  let limit = ctx.limits.iterable.min(length);
   let mut output = Vec::new();
   for index in 0..limit {
     let key = index.to_string();
@@ -2185,7 +2246,7 @@ fn format_set(
     let set = v8::Local::<v8::Set>::try_from(value).unwrap();
     let entries = set.as_array(scope);
     let length = set.size();
-    let limit = ITERABLE_LIMIT.min(length);
+    let limit = ctx.limits.iterable.min(length);
     let mut output = Vec::new();
     for index in 0..limit {
       let item = try_get_index(scope, entries.into(), index as u32)?;
@@ -2211,7 +2272,7 @@ fn format_map(
     let map = v8::Local::<v8::Map>::try_from(value).unwrap();
     let entries = map.as_array(scope);
     let length = map.size();
-    let limit = ITERABLE_LIMIT.min(length);
+    let limit = ctx.limits.iterable.min(length);
     let mut output = Vec::new();
     for index in 0..limit {
       let key = try_get_index(scope, entries.into(), (index * 2) as u32)?;
@@ -2237,7 +2298,7 @@ fn format_typed_array(
   let typed = v8::Local::<v8::TypedArray>::try_from(value).unwrap();
   let object: v8::Local<v8::Object> = typed.into();
   let length = typed.length();
-  let limit = MAX_ARRAY_LENGTH.min(length);
+  let limit = ctx.limits.iterable.min(length);
   let bigint = value.is_big_int64_array() || value.is_big_uint64_array();
   let mut output = Vec::with_capacity(limit);
   for index in 0..limit {
@@ -2271,7 +2332,7 @@ fn format_iterator(
     if key_value {
       braces.0 = mark_entries(&braces.0);
       let length = entries.length() as usize / 2;
-      let limit = MAX_ARRAY_LENGTH.min(length);
+      let limit = ctx.limits.iterable.min(length);
       let mut output = Vec::new();
       for index in 0..limit {
         let key = try_get_index(scope, entries.into(), (index * 2) as u32)?;
@@ -2297,7 +2358,7 @@ fn format_iterator(
       Ok(output)
     } else {
       let length = entries.length() as usize;
-      let limit = MAX_ARRAY_LENGTH.min(length);
+      let limit = ctx.limits.iterable.min(length);
       let mut output = Vec::new();
       for index in 0..limit {
         let item = try_get_index(scope, entries.into(), index as u32)?;
@@ -2365,26 +2426,30 @@ fn format_namespace(
 fn format_array_buffer(
   _scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-  colors: bool,
+  limits: &Limits,
 ) -> Result<Vec<String>, Thrown> {
   if let Ok(buffer) = v8::Local::<v8::ArrayBuffer>::try_from(value) {
     if buffer.was_detached() {
-      return Ok(vec![color::paint(Ink::Special, "(detached)", colors)]);
+      return Ok(vec![color::paint(
+        Ink::Special,
+        "(detached)",
+        limits.colors,
+      )]);
     }
     let length = buffer.byte_length();
-    let shown = MAX_ARRAY_LENGTH.min(length);
+    let shown = limits.iterable.min(length);
     let bytes = copy_optional(buffer.data(), shown);
-    return Ok(vec![contents_line(&bytes, length, colors)]);
+    return Ok(vec![contents_line(&bytes, length, limits.colors)]);
   }
   if let Ok(buffer) = v8::Local::<v8::SharedArrayBuffer>::try_from(value) {
     let length = buffer.byte_length();
-    let shown = MAX_ARRAY_LENGTH.min(length);
+    let shown = limits.iterable.min(length);
     let store = buffer.get_backing_store();
     let available = shown.min(store.byte_length());
     let bytes = copy_optional(store.data(), available);
-    return Ok(vec![contents_line(&bytes, length, colors)]);
+    return Ok(vec![contents_line(&bytes, length, limits.colors)]);
   }
-  Ok(vec![contents_line(&[], 0, colors)])
+  Ok(vec![contents_line(&[], 0, limits.colors)])
 }
 
 fn copy_optional(
@@ -3014,14 +3079,19 @@ fn field_global(
   }
 }
 
-fn is_below_break_length(output: &[String], start: usize, base: &str) -> bool {
+fn is_below_break_length(
+  output: &[String],
+  start: usize,
+  base: &str,
+  break_length: usize,
+) -> bool {
   let mut total = output.len() + start;
-  if total + output.len() > BREAK_LENGTH {
+  if total + output.len() > break_length {
     return false;
   }
   for item in output {
     total += visible_utf16(item);
-    if total > BREAK_LENGTH {
+    if total > break_length {
       return false;
     }
   }
@@ -3039,18 +3109,20 @@ fn reduce_to_single_string(
   recurse: i32,
   value: Option<v8::Local<v8::Value>>,
 ) -> Result<String, Thrown> {
-  if COMPACT >= 1 {
+  if ctx.limits.compact >= 1 {
     let entries = output.len();
     if extras == ARRAY_EXTRAS_TYPE && entries > 6 {
       output = group_array_elements(scope, ctx, output, value);
     }
-    if ctx.current_depth - recurse < COMPACT && entries == output.len() {
+    if ctx.current_depth - recurse < ctx.limits.compact
+      && entries == output.len()
+    {
       let start = output.len()
         + ctx.indent.max(0) as usize
         + visible_utf16(&braces.0)
         + visible_utf16(base)
         + 10;
-      if is_below_break_length(&output, start, base) {
+      if is_below_break_length(&output, start, base, ctx.limits.break_length) {
         let joined = output.join(", ");
         if !joined.contains('\n') {
           let base_part = if base.is_empty() {
@@ -3069,8 +3141,13 @@ fn reduce_to_single_string(
   } else {
     format!("{base} ")
   };
+  let trailing = if ctx.limits.trailing_comma && !output.is_empty() {
+    ","
+  } else {
+    ""
+  };
   Ok(format!(
-    "{base_part}{}{indentation}  {}{indentation}{}",
+    "{base_part}{}{indentation}  {}{trailing}{indentation}{}",
     braces.0,
     output.join(&format!(",{indentation}  ")),
     braces.1
@@ -3099,7 +3176,7 @@ fn group_array_elements(
   let mut total_length = 0usize;
   let mut max_length = 0usize;
   let mut output_length = output.len();
-  if MAX_ARRAY_LENGTH < output.len() {
+  if ctx.limits.iterable < output.len() {
     output_length -= 1;
   }
   let separator_space = 2usize;
@@ -3117,7 +3194,7 @@ fn group_array_elements(
     return output;
   }
   if ((actual_max * 3 + ctx.indent.max(0) as usize) as f64)
-    < BREAK_LENGTH as f64
+    < ctx.limits.break_length as f64
     && ((total_length as f64) / (actual_max as f64) > 5.0 || max_length <= 6)
   {
     let approx_char_heights = 2.5f64;
@@ -3134,11 +3211,11 @@ fn group_array_elements(
         .round();
     let columns = columns_f
       .min(
-        ((BREAK_LENGTH as f64 - ctx.indent.max(0) as f64)
+        ((ctx.limits.break_length as f64 - ctx.indent.max(0) as f64)
           / (actual_max as f64))
           .floor(),
       )
-      .min(COMPACT as f64 * 4.0)
+      .min(f64::from(ctx.limits.compact) * 4.0)
       .min(15.0);
     if columns <= 1.0 {
       return output;
@@ -3205,7 +3282,7 @@ fn group_array_elements(
       grouped.push(line);
       index += columns;
     }
-    if MAX_ARRAY_LENGTH < output.len() {
+    if ctx.limits.iterable < output.len() {
       grouped.push(output[output_length].clone());
     }
     return grouped;

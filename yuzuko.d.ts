@@ -3694,14 +3694,61 @@ declare namespace Yuzuko {
 
   /** Options for {@link inspect}. */
   interface InspectOptions {
-    /** Adds terminal colors. */
+    /**
+     * Adds terminal colors.
+     *
+     * @defaultValue `false`
+     */
     colors?: boolean;
+    /**
+     * Lets several entries share a line.
+     *
+     * @defaultValue `true`
+     */
+    compact?: boolean;
+    /**
+     * Levels of nesting that are printed.
+     *
+     * @defaultValue `4`
+     */
+    depth?: number;
+    /**
+     * The length past which entries are put on separate lines.
+     *
+     * @defaultValue `80`
+     */
+    breakLength?: number;
+    /**
+     * Elements of an array or collection that are printed.
+     *
+     * @defaultValue `100`
+     */
+    iterableLimit?: number;
+    /**
+     * UTF-16 units of a string that are printed.
+     *
+     * @defaultValue `10000`
+     */
+    strAbbreviateSize?: number;
+    /**
+     * Prints property names and the entries of a `Set` or `Map` in order.
+     *
+     * @defaultValue `false`
+     */
+    sorted?: boolean;
+    /**
+     * Ends the last entry of a list on separate lines with a comma.
+     *
+     * @defaultValue `false`
+     */
+    trailingComma?: boolean;
   }
 
   /**
    * The text `console.log` would print for `value`.
    *
-   * @throws {@link errors.NotSupported} For another option `Deno.inspect` has.
+   * @throws {@link errors.NotSupported} For `escapeSequences`, `getters`,
+   * `showHidden`, or `showProxy`.
    */
   function inspect(value: unknown, options?: InspectOptions): string;
 

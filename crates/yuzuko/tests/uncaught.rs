@@ -198,7 +198,22 @@ const fails = (run, name) => {
 check(Yuzuko.mainModule === import.meta.url, Yuzuko.mainModule);
 check(Yuzuko.inspect("a") !== "" && Yuzuko.inspect({ b: 1 }).includes("b: 1"), "inspect");
 check(Yuzuko.inspect(1, { colors: true }).includes("\x1b["), "colors");
-fails(() => Yuzuko.inspect({}, { depth: 0 }), "NotSupported");
+fails(() => Yuzuko.inspect({}, { showHidden: true }), "NotSupported");
+const nested = { b: { c: 1 }, a: [1, 2, 3], s: new Set([2, 1]) };
+check(
+  Yuzuko.inspect(nested, { depth: 0 }) === "{ b: [Object], a: [Array], s: [Set] }",
+  Yuzuko.inspect(nested, { depth: 0 }),
+);
+check(
+  Yuzuko.inspect(nested, { sorted: true, iterableLimit: 2, breakLength: 200 }) ===
+    "{ a: [ 1, 2, ... 1 more item ], b: { c: 1 }, s: Set(2) { 1, 2 } }",
+  Yuzuko.inspect(nested, { sorted: true, iterableLimit: 2, breakLength: 200 }),
+);
+check(
+  Yuzuko.inspect(["abcdef"], { compact: false, trailingComma: true, strAbbreviateSize: 2 }) ===
+    '[\n  "ab"... 4 more characters,\n]',
+  Yuzuko.inspect(["abcdef"], { compact: false, trailingComma: true, strAbbreviateSize: 2 }),
+);
 const { user, system } = Yuzuko.cpuUsage();
 check(user >= 0 && system >= 0 && user + system >= 0, "cpu");
 fails(() => Yuzuko.consoleSize(), "Error");

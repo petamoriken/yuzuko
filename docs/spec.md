@@ -534,7 +534,8 @@ The REPL color policy in CLI still reads the live environment. It is a separate 
 These follow the Deno members of the same names.
 
 - `Yuzuko.mainModule` is the `file:` URL of the entry module, or `undefined` in the REPL.
-- `Yuzuko.inspect(value, options)` returns the text `console.log` would print for `value`. `options.colors` adds terminal colors, and any other option `Deno.inspect` has throws `NotSupported`.
+- `Yuzuko.inspect(value, options)` returns the text `console.log` would print for `value`. The options are `colors`, `compact`, `depth`, `breakLength`, `iterableLimit`, `strAbbreviateSize`, `sorted`, and `trailingComma`, as `Deno.inspect` has them.
+- `escapeSequences`, `getters`, `showHidden`, and `showProxy` of `Deno.inspect` throw `NotSupported`.
 - `Yuzuko.consoleSize()` returns `{ columns, rows }` of the terminal on standard output, error, or input, and throws `Error` when none is a terminal.
 - `Yuzuko.cpuUsage()` returns `{ user, system }`, the processor time of the process in microseconds.
 
