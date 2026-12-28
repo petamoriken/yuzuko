@@ -83,3 +83,47 @@ fn an_uncaught_error_fails_its_test() {
   assert!(stdout.contains("failed | report"), "{stdout}");
   assert!(stdout.contains("ok | next"), "{stdout}");
 }
+
+#[test]
+fn test_steps_follow_deno() {
+  let dir = scratch("steps");
+  std::fs::write(
+    dir.join("main_test.js"),
+    r#"const check = (ok, what) => { if (!ok) throw new Error(what); };
+Yuzuko.test("values", async (t) => {
+  check(t.name === "values" && t.parent === undefined, "root");
+  check(t.origin.endsWith("main_test.js"), t.origin);
+  check(await t.step("a", () => {}) === true, "pass");
+  check(await t.step({ name: "b", ignore: true, fn: () => {} }) === false, "i");
+  check(await t.step(async function c(inner) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    check(inner.name === "c" && inner.parent === t, "nested");
+    check(await inner.step("d", () => {}), "d");
+  }) === true, "async");
+});
+Yuzuko.test("failing", async (t) => {
+  const passed = await t.step("outer", async (inner) => {
+    await inner.step("bad", () => { throw new Error("boom"); });
+  });
+  console.log("outer", passed);
+});
+Yuzuko.test("late", (t) => {
+  t.step("slow", () => new Promise((resolve) => setTimeout(resolve, 5)));
+});
+"#,
+  )
+  .unwrap();
+  let output = run(&dir, &["test", "main_test.js"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  for line in [
+    "ok | values",
+    "failed | failing",
+    "outer false",
+    "failed | late",
+  ] {
+    assert!(stdout.contains(line), "{line}\n{stdout}\n{stderr}");
+  }
+  assert!(stderr.contains("step bad failed: Error: boom"), "{stderr}");
+  assert!(stderr.contains("Didn't complete before parent"), "{stderr}");
+}

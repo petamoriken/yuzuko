@@ -6193,7 +6193,7 @@ Yuzuko.test.ignore("later", () => {});
 Yuzuko.test.only("focus this", () => {});
 ```
 
-The call forms are `(fn)` when the function has a name, `(name, fn)`, `(name, options, fn)`, and `(options)`. `options` is `{ name, fn, ignore, only, timeout, permissions }`. `fn` may be async and receives a `TestContext`. `t.step(name, fn)` registers a nested step. A nested `Yuzuko.test` call throws. Registration happens while the module evaluates, before any test runs.
+The call forms are `(fn)` when the function has a name, `(name, fn)`, `(name, options, fn)`, and `(options)`. `options` is `{ name, fn, ignore, only, timeout, permissions }`. `fn` may be async and receives a `TestContext`. `t.step(name, fn)`, `t.step(fn)`, and `t.step({ name, fn, ignore })` run a nested step as in `Deno.test`: it receives its own context and resolves whether it passed, and `false` when ignored. A failed step fails the test, as does a step still running when its parent ends. A call after the parent ended throws `Error`. A nested `Yuzuko.test` call throws. Registration happens while the module evaluates, before any test runs.
 
 `timeout` and `permissions` follow `Deno.test`:
 

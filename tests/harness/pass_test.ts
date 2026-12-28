@@ -4,8 +4,8 @@ Yuzuko.test("addition", () => {
   }
 });
 
-Yuzuko.test("step", (t) => {
-  t.step("inner", () => {
+Yuzuko.test("step", async (t) => {
+  await t.step("inner", () => {
     if (typeof Yuzuko.build.os !== "string") {
       throw new Error("missing os");
     }

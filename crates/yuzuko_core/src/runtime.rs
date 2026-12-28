@@ -1322,6 +1322,8 @@ fn run_test_file(
     |_| {},
     |scope| {
       host::set_file_root(path);
+      let contexts = test_contexts(scope)?;
+      let origin = modules::file_url(path)?;
       modules::note_program_entry(path);
       let module = modules::compile_entry(scope, path)?;
       let module = v8::Local::new(scope, module);
@@ -1343,7 +1345,7 @@ fn run_test_file(
           print_line(false, &format!("ignored | {}", test.name));
           continue;
         }
-        match execute_test(scope, &test) {
+        match execute_test(scope, &test, &contexts, &origin) {
           Ok(()) => {
             passed += 1;
             print_line(false, &format!("ok | {}", test.name));
@@ -1369,6 +1371,8 @@ fn run_test_file(
 fn execute_test(
   scope: &mut v8::PinScope<'_, '_>,
   test: &RegisteredTest,
+  contexts: &v8::Global<v8::Function>,
+  origin: &str,
 ) -> Result<(), RuntimeError> {
   host::with_mut(|state| {
     state.in_test = true;
@@ -1396,11 +1400,26 @@ fn execute_test(
   };
   let function = v8::Local::new(scope, &test.function);
   let receiver = scope.get_current_context().global(scope);
-  let test_context = v8::Object::new(scope);
-  let step = crate::op::function(scope, step_callback);
-  let step_name = v8::String::new(scope, "step").unwrap();
-  let _ =
-    test_context.create_data_property(scope, step_name.into(), step.into());
+  let (test_context, finish) = {
+    let failed =
+      || RuntimeError::message("the test context failed".to_string());
+    let name = v8::String::new(scope, &test.name).ok_or_else(failed)?;
+    let origin = v8::String::new(scope, origin).ok_or_else(failed)?;
+    let root = v8::Local::new(scope, contexts);
+    let pair = root
+      .call(scope, receiver.into(), &[name.into(), origin.into()])
+      .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+      .ok_or_else(failed)?;
+    let context = pair
+      .get_index(scope, 0)
+      .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+      .ok_or_else(failed)?;
+    let finish = pair
+      .get_index(scope, 1)
+      .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+      .ok_or_else(failed)?;
+    (context, finish)
+  };
   crate::navigator::bind_test_context(scope, test_context);
   crate::extensions::quiesce(scope, false);
   let result = {
@@ -1420,6 +1439,9 @@ fn execute_test(
       Some(timeout) => settle_within(scope, result, timeout)?,
       None => settle(scope, result)?,
     }
+    // A step still running when its parent ends fails the test.
+    let receiver = v8::undefined(scope);
+    finish.call(scope, receiver.into(), &[]);
     drain(scope)?;
     if host::queue().pending_delayed() > delayed_before
       || crate::event_loop::timers::count() > timers_before
@@ -3345,34 +3367,118 @@ fn registered_test(
   }
 }
 
-fn step_callback(
+/// Makes `TestContext`, and `t.step` as `Deno.test` has it. The script runs
+/// before the test module, so a test cannot replace what it uses.
+const TEST_CONTEXT: &str = r#"(function (report) {
+  "use strict";
+  const reflectApply = Reflect.apply;
+  const objectCreate = Object.create;
+  const ErrorCtor = Error;
+  const TypeErrorCtor = TypeError;
+  const AFTER_PARENT = "Cannot run test step after parent scope has finished execution. Ensure any `.step(...)` calls are executed before their parent scope completes execution.";
+  const INCOMPLETE = "Didn't complete before parent. Await step with `await t.step(...)`.";
+
+  function create(name, origin, parent) {
+    const steps = objectCreate(null);
+    let count = 0;
+    const scope = objectCreate(null);
+    scope.finished = false;
+    scope.failed = false;
+
+    async function run(record, fn) {
+      const child = create(record.name, origin, scope.context);
+      try {
+        await reflectApply(fn, undefined, [child.context]);
+        child.finish();
+      } catch (error) {
+        child.finish();
+        child.failed = true;
+        report(record.name, error);
+      }
+      record.done = true;
+      if (child.failed) scope.failed = true;
+      return !child.failed;
+    }
+
+    scope.context = {
+      name,
+      parent,
+      origin,
+      step(first, second) {
+        if (scope.finished) {
+          throw new ErrorCtor(AFTER_PARENT);
+        }
+        let stepName = first;
+        let fn = second;
+        let ignore = false;
+        if (typeof first === "function") {
+          stepName = first.name;
+          fn = first;
+        } else if (typeof first === "object" && first !== null) {
+          stepName = first.name;
+          fn = first.fn;
+          ignore = first.ignore === true;
+        }
+        if (typeof stepName !== "string" || stepName === "" || typeof fn !== "function") {
+          throw new TypeErrorCtor("t.step expected a name and function");
+        }
+        if (ignore) {
+          return (async () => false)();
+        }
+        const record = objectCreate(null);
+        record.name = stepName;
+        record.done = false;
+        steps[count++] = record;
+        return run(record, fn);
+      },
+    };
+    scope.finish = function finish() {
+      scope.finished = true;
+      for (let index = 0; index < count; index++) {
+        if (!steps[index].done) {
+          scope.failed = true;
+          report(steps[index].name, INCOMPLETE);
+        }
+      }
+    };
+    return scope;
+  }
+
+  return function root(name, origin) {
+    const scope = create(name, origin, undefined);
+    return [scope.context, scope.finish];
+  };
+})"#;
+
+/// Returns the function that makes one test's `[context, finish]`.
+fn test_contexts(
+  scope: &mut v8::PinScope,
+) -> Result<v8::Global<v8::Function>, RuntimeError> {
+  let failed = || RuntimeError::message("the test context failed".to_string());
+  let source = v8::String::new(scope, TEST_CONTEXT).ok_or_else(failed)?;
+  let factory = v8::Script::compile(scope, source, None)
+    .and_then(|script| script.run(scope))
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    .ok_or_else(failed)?;
+  let report = crate::op::function(scope, report_step);
+  let receiver = v8::undefined(scope);
+  factory
+    .call(scope, receiver.into(), &[report.into()])
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    .map(|root| v8::Global::new(scope, root))
+    .ok_or_else(failed)
+}
+
+fn report_step(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
-  mut _return: v8::ReturnValue,
+  _return: v8::ReturnValue,
 ) {
-  if args.length() < 2 {
-    let message =
-      v8::String::new(scope, "t.step expected a name and function").unwrap();
-    let error = v8::Exception::type_error(scope, message);
-    scope.throw_exception(error);
-    return;
-  }
   let name = args.get(0).to_rust_string_lossy(scope);
-  let Ok(function) = v8::Local::<v8::Function>::try_from(args.get(1)) else {
-    let message = v8::String::new(scope, "t.step expected a function").unwrap();
-    let error = v8::Exception::type_error(scope, message);
-    scope.throw_exception(error);
-    return;
-  };
-  let global = scope.get_current_context().global(scope);
-  {
-    v8::tc_scope!(let tc, scope);
-    if function.call(tc, global.into(), &[]).is_none() {
-      let message =
-        modules::exception_text!(tc, &format!("step {name} failed"));
-      host::with_mut(|state| state.test_error = Some(message));
-    }
-  }
+  let error = args.get(1);
+  let detail = modules::exception_stack(scope, error)
+    .unwrap_or_else(|| crate::js::rust_string(scope, error));
+  host::note_test_error(format!("step {name} failed: {detail}"));
 }
 
 unsafe extern "C" fn on_wasm_async_resolve(

@@ -5892,14 +5892,36 @@ declare namespace Yuzuko {
    * Argument passed to a test function.
    */
   interface TestContext {
+    /** Name of the test or step. */
+    readonly name: string;
+
+    /** `file:` URL of the test module. */
+    readonly origin: string;
+
+    /** The context this step runs in. Absent for a test. */
+    readonly parent?: TestContext;
+
     /**
-     * Runs `fn` as a nested step.
-     *
-     * A thrown step fails the test.
+     * Runs a nested step, and resolves whether it passed. A failed step fails
+     * the test. An ignored step resolves `false`. Await the result: a step
+     * still running when its parent ends fails the test.
      *
      * @throws {@link TypeError} When the name or function is missing.
+     * @throws {@link Error} When the parent has already finished.
      */
-    step(name: string, fn: () => void | Promise<void>): void;
+    step(
+      name: string,
+      fn: (t: TestContext) => void | Promise<void>,
+    ): Promise<boolean>;
+    step(fn: (t: TestContext) => void | Promise<void>): Promise<boolean>;
+    step(definition: TestStepDefinition): Promise<boolean>;
+  }
+
+  /** Object form of {@link TestContext.step}. */
+  interface TestStepDefinition {
+    name: string;
+    fn: (t: TestContext) => void | Promise<void>;
+    ignore?: boolean;
   }
 
   /**
