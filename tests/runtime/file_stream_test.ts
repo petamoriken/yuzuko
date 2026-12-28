@@ -131,3 +131,9 @@ Yuzuko.test("leaving a using block after the file closed is fine", () =>
     using file = await Yuzuko.open(path);
     file.close();
   }));
+
+Yuzuko.test("cancelling standard input leaves it open", async () => {
+  await Yuzuko.stdin.readable.cancel();
+  // A closed file has no status.
+  await Yuzuko.stdin.stat();
+});

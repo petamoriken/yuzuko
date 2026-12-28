@@ -77,8 +77,9 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   install_seek_mode(scope);
   install_dispose(scope);
   install_async_iterator(scope);
-  install_streams(scope);
+  // The stream script captures `Yuzuko.stdin`.
   install_stdio(scope);
+  install_streams(scope);
 }
 
 pub(crate) fn clear() {
@@ -389,6 +390,8 @@ const STREAMS: &str = r#"(function (isFsFile) {
 
   const FsFile = globalThis.Yuzuko.FsFile;
   const proto = FsFile.prototype;
+  // Deno leaves standard input open when its stream ends.
+  const stdin = globalThis.Yuzuko.stdin;
   const readFile = proto.read;
   const writeFile = proto.write;
   const closeFile = proto.close;
@@ -449,6 +452,12 @@ const STREAMS: &str = r#"(function (isFsFile) {
     } catch {}
   }
 
+  function releaseRead(file) {
+    if (file !== stdin) {
+      release(file);
+    }
+  }
+
   function readableSource(pull, cancel) {
     const source = objectCreate(null);
     source.pull = pull;
@@ -479,11 +488,11 @@ const STREAMS: &str = r#"(function (isFsFile) {
         try {
           n = await reflectApply(readFile, self, [buffer]);
         } catch (error) {
-          release(self);
+          releaseRead(self);
           throw error;
         }
         if (n === null) {
-          release(self);
+          releaseRead(self);
           reflectApply(closeController, controller, []);
           return;
         }
@@ -492,7 +501,7 @@ const STREAMS: &str = r#"(function (isFsFile) {
         }
         reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
       }, function cancel() {
-        release(self);
+        releaseRead(self);
       }));
       reflectApply(weakSet, readableStreams, [self, stream]);
       return stream;

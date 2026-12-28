@@ -4813,6 +4813,8 @@ Cancelling the stream closes the file.
 
 Both streams use the file's current position and the file's one descriptor, so what closes the file through one stream closes it for the other. A file a stream has closed reports `BadResource` from `close`, as after any close. This matches Deno.
 
+The `readable` of `Yuzuko.stdin` is the exception and leaves standard input open, as in Deno.
+
 ### File watching
 
 `watchFs(paths, options)` returns a `Yuzuko.FsWatcher`. There is no public constructor. `paths` is a string, a file URL, or an array of those. An empty array throws `At least one path is required.` A value that is none of those throws `The paths must be a string, a file URL, or an array.` A bad element uses the path error.
