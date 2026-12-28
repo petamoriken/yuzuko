@@ -174,7 +174,7 @@ These names are compiled into every build. They are not Cargo features.
 | `socket` | `WebSocket`, `WebSocketStream`, `WebTransport` | |
 | `udp` | `Yuzuko.listenDatagram` and `Yuzuko.Datagram` | |
 | `tcp` | `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.listenTls`, `Yuzuko.TcpListener`, `Yuzuko.TlsListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
-| `http` | `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | |
+| `http` | `Yuzuko.serve`, `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | `fetch` |
 | `signal` | `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` | |
 | `child` | `Yuzuko.Command` and `Yuzuko.ChildProcess` | |
 | `ffi` | `Yuzuko.dlopen` and `Yuzuko.Library` | |
@@ -5202,11 +5202,43 @@ A poll that is waiting tries again about every 50 ms and does not hold a pool th
 
 The `http` feature installs `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent.
 
-`listenHttp` checks the net permission in Permissions. A process with no policy may accept connections on any address the operating-system user can use. The feature does not enable `tcp` or `fetch`.
+`listenHttp` checks the net permission in Permissions. A process with no policy may accept connections on any address the operating-system user can use. The feature does not enable `tcp`. It enables `fetch`, whose `Request` and `Response` `serve` uses.
 
 The names are not on `globalThis`. `listenHttp` is not a constructor. `Yuzuko.HttpServer` and `Yuzuko.HttpRequest` have no public constructor. `new Yuzuko.HttpServer()` and `new Yuzuko.HttpRequest()` throw `TypeError` with `Illegal constructor`.
 
 Calling a method, or reading `addr`, `method`, `url`, or `body`, on a value that is not that object throws `TypeError` with `illegal invocation`.
+
+### serve
+
+`Yuzuko.serve` follows `Deno.serve`. It takes `(handler)`, `(options, handler)`, or `(options)` with `options.handler`, binds before it returns, and calls `handler(request, info)` for each request. The handler returns a `Response` or a promise of one.
+
+The options are:
+
+- `port`, default 8000, where 0 chooses one.
+- `hostname`, default `0.0.0.0`, under the rules of `listen`.
+- `reusePort`.
+- `cert` and `key`, PEM strings given together, which serve HTTPS.
+- `signal`, whose abort shuts the server down.
+- `onListen(addr)`, which by default prints `Listening on http://0.0.0.0:8000/`.
+- `onError(error)`, which returns the `Response` for a handler that threw or returned no usable `Response`. By default it prints the error and answers 500.
+
+A connection speaks HTTP/1.1 or HTTP/2 and is kept open between requests. TLS chooses with ALPN, and a cleartext connection that starts with the HTTP/2 preface is HTTP/2. A client has 10 seconds to finish a TLS handshake and 30 seconds to send an HTTP/1 request head.
+
+`request.url` is absolute. `request.headers` is immutable and holds every header the client sent. The body streams as it arrives and has no size limit, and an unread body is dropped when the response has been sent. `request.signal` does not abort.
+
+A response body that is a stream is read as the connection takes it. It is canceled when the client leaves. A stream that fails cuts the response off.
+
+`info.remoteAddr` is the client's address. `info.completed` resolves when the connection is done with the response.
+
+The returned object has:
+
+- `addr`, the bound address.
+- `shutdown()`, which stops accepting, lets the requests in flight finish, and returns `finished`.
+- `finished`, which resolves when every connection has ended.
+- `ref()` and `unref()`, which choose whether the server keeps the process alive.
+- `[Symbol.asyncDispose]`, which is `shutdown`.
+
+`serve` needs `net` for the address, and records an OpenTelemetry server span as `listenHttp` does.
 
 ### listenHttp options
 

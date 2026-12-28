@@ -1,0 +1,247 @@
+function assert(value: unknown, message = "assertion failed"): asserts value {
+  if (!value) {
+    throw new Error(message);
+  }
+}
+
+function equals(actual: unknown, expected: unknown) {
+  const a = JSON.stringify(actual);
+  const b = JSON.stringify(expected);
+  assert(a === b, `${a} !== ${b}`);
+}
+
+const quiet = { port: 0, hostname: "127.0.0.1", onListen() {} };
+
+function url(server: Yuzuko.HttpServeServer, path = "/") {
+  return `http://127.0.0.1:${server.addr.port}${path}`;
+}
+
+Yuzuko.test("serve answers a request with what the handler returns", async () => {
+  let peer = "";
+  const server = Yuzuko.serve(quiet, async (request, info) => {
+    peer = info.remoteAddr.hostname;
+    const { pathname, search } = new URL(request.url);
+    return new Response(
+      JSON.stringify([
+        request.method,
+        pathname + search,
+        request.headers.get("x-name"),
+        request.clone().headers.get("cookie"),
+        await request.text(),
+      ]),
+      { status: 201, headers: [["set-cookie", "a=1"], ["set-cookie", "b=2"]] },
+    );
+  });
+  const response = await fetch(url(server, "/path?q=1"), {
+    method: "POST",
+    headers: { "x-name": "value" },
+    body: "sent",
+  });
+  equals(response.status, 201);
+  equals(response.headers.getSetCookie(), ["a=1", "b=2"]);
+  equals(await response.json(), ["POST", "/path?q=1", "value", null, "sent"]);
+  equals(peer, "127.0.0.1");
+  await server.shutdown();
+});
+
+Yuzuko.test("serve streams bodies in both directions", async () => {
+  const server = Yuzuko.serve(quiet, (request) => new Response(request.body));
+  const large = new Uint8Array(3 * 1024 * 1024).fill(7);
+  const response = await fetch(url(server), { method: "POST", body: large });
+  const echoed = new Uint8Array(await response.arrayBuffer());
+  equals(echoed.length, large.length);
+  assert(echoed.every((byte) => byte === 7));
+  await server.shutdown();
+});
+
+Yuzuko.test("serve cancels a streamed response when the client leaves", async () => {
+  const cancelled = Promise.withResolvers<void>();
+  const server = Yuzuko.serve(quiet, () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("first"));
+        },
+        cancel() {
+          cancelled.resolve();
+        },
+      }),
+    ));
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  await conn.write(
+    new TextEncoder().encode("GET / HTTP/1.1\r\nhost: a\r\n\r\n"),
+  );
+  await conn.read(new Uint8Array(1024));
+  conn.close();
+  await cancelled.promise;
+  await server.shutdown();
+});
+
+Yuzuko.test("serve answers several requests on one connection", async () => {
+  let count = 0;
+  const server = Yuzuko.serve(quiet, () => new Response(`n${++count};`));
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  const decoder = new TextDecoder();
+  const buffer = new Uint8Array(1024);
+  for (const expected of ["n1;", "n2;"]) {
+    await conn.write(
+      new TextEncoder().encode("GET / HTTP/1.1\r\nhost: a\r\n\r\n"),
+    );
+    let text = "";
+    while (!text.includes(expected)) {
+      const read = await conn.read(buffer);
+      assert(read !== null, "closed");
+      text += decoder.decode(buffer.subarray(0, read));
+    }
+  }
+  conn.close();
+  await server.shutdown();
+});
+
+Yuzuko.test("serve passes a failure to onError", async () => {
+  const seen: string[] = [];
+  const server = Yuzuko.serve({
+    ...quiet,
+    onError(error) {
+      seen.push((error as Error).name);
+      return new Response("handled", { status: 503 });
+    },
+    handler(request) {
+      if (request.url.endsWith("/throw")) {
+        throw new RangeError("thrown");
+      }
+      return "not a response" as unknown as Response;
+    },
+  });
+  for (const path of ["/throw", "/value"]) {
+    const response = await fetch(url(server, path));
+    equals([response.status, await response.text()], [503, "handled"]);
+  }
+  equals(seen, ["RangeError", "TypeError"]);
+  await server.shutdown();
+});
+
+Yuzuko.test("serve stops on its signal after the requests in flight", async () => {
+  const controller = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let completed = false;
+  const server = Yuzuko.serve(
+    { ...quiet, signal: controller.signal },
+    async (_request, info) => {
+      info.completed.then(() => completed = true);
+      entered.resolve();
+      await release.promise;
+      return new Response("late");
+    },
+  );
+  const pending = fetch(url(server)).then((response) => response.text());
+  await entered.promise;
+  controller.abort();
+  release.resolve();
+  equals(await pending, "late");
+  await server.finished;
+  assert(completed);
+  await fetch(url(server)).then(
+    () => assert(false, "still listening"),
+    () => {},
+  );
+});
+
+async function readUntil(conn: Yuzuko.TcpConn, wanted: string) {
+  const decoder = new TextDecoder("latin1");
+  const buffer = new Uint8Array(4096);
+  let text = "";
+  while (!text.includes(wanted)) {
+    const read = await conn.read(buffer);
+    assert(read !== null, `closed after ${JSON.stringify(text)}`);
+    text += decoder.decode(buffer.subarray(0, read));
+  }
+  return text;
+}
+
+Yuzuko.test("serve speaks cleartext HTTP/2 to a client that starts it", async () => {
+  const server = Yuzuko.serve(
+    quiet,
+    (request) => new Response(`h2 ${new URL(request.url).host}`),
+  );
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  const preface = new TextEncoder().encode("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+  // An empty SETTINGS frame, then GET http://a/ on stream 1.
+  const frames = [
+    [0, 0, 0, 4, 0, 0, 0, 0, 0],
+    [0, 0, 6, 1, 5, 0, 0, 0, 1, 0x82, 0x86, 0x84, 0x41, 1, 0x61],
+  ].flat();
+  await conn.write(new Uint8Array([...preface, ...frames]));
+  await readUntil(conn, "h2 a");
+  conn.close();
+  await server.shutdown();
+});
+
+Yuzuko.test("serve sends no body for HEAD or 204", async () => {
+  const server = Yuzuko.serve(quiet, (request) =>
+    request.method === "HEAD"
+      ? new Response("12345")
+      : new Response(null, { status: 204, statusText: "Nothing Here" }));
+  const head = await fetch(url(server), { method: "HEAD" });
+  equals([head.headers.get("content-length"), await head.text()], ["5", ""]);
+  const none = await fetch(url(server));
+  equals([none.status, await none.text()], [204, ""]);
+  await server.shutdown();
+});
+
+Yuzuko.test("serve answers before it reads the request body", async () => {
+  const server = Yuzuko.serve(quiet, () => new Response("early"));
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  await conn.write(
+    new TextEncoder().encode(
+      "POST / HTTP/1.1\r\nhost: a\r\ncontent-length: 100000\r\n\r\npart",
+    ),
+  );
+  await readUntil(conn, "early");
+  await server.shutdown();
+  conn.close();
+});
+
+Yuzuko.test("serve checks its arguments", () => {
+  for (
+    const call of [
+      () => Yuzuko.serve({} as never),
+      () =>
+        Yuzuko.serve({ ...quiet, cert: "x" } as never, () => new Response()),
+      () => Yuzuko.serve({ ...quiet, port: 70000 }, () => new Response()),
+    ]
+  ) {
+    let name = "";
+    try {
+      call();
+    } catch (error) {
+      name = (error as Error).name;
+    }
+    equals(name, "TypeError");
+  }
+});
+
+Yuzuko.test("serve runs in a dedicated worker", async () => {
+  const worker = new Worker(
+    new URL("../workers/serve.js", import.meta.url),
+    { type: "module" },
+  );
+  const message = () =>
+    new Promise((resolve) => worker.onmessage = (event) => resolve(event.data));
+  const port = await message();
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  equals(await response.text(), "in worker");
+  const stopped = message();
+  worker.postMessage("stop");
+  equals(await stopped, "stopped");
+});
+
+Yuzuko.test("serve keeps answering after unref and ref", async () => {
+  const server = Yuzuko.serve(quiet, () => new Response("back"));
+  server.unref();
+  server.ref();
+  equals(await (await fetch(url(server))).text(), "back");
+  await server.shutdown();
+  await server.shutdown();
+});

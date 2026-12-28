@@ -1895,6 +1895,84 @@ fn abort_reason_value<'s>(
   })
 }
 
+/// The stream of a request body that a server is receiving.
+#[cfg(feature = "serve")]
+pub(crate) fn incoming_stream(
+  scope: &mut v8::PinScope,
+  body: crate::http::HttpBody,
+) -> v8::Global<v8::Object> {
+  crate::stream::open_byte_stream(scope, |id| arm_http_body(id, body))
+}
+
+/// Cancels a request body stream that nothing has read from.
+#[cfg(feature = "serve")]
+pub(crate) fn cancel_unread(
+  scope: &mut v8::PinScope,
+  stream: &v8::Global<v8::Object>,
+) {
+  let Some(id) = crate::stream::stream_id_of(scope, stream) else {
+    return;
+  };
+  if !crate::stream::is_disturbed(id) && !crate::stream::is_locked(id) {
+    let reason: v8::Local<v8::Value> = v8::undefined(scope).into();
+    crate::stream::cancel_stream_object(scope, stream, reason);
+  }
+}
+
+/// What `Yuzuko.serve` sends for a `Response`.
+#[cfg(feature = "serve")]
+pub(crate) struct ServerResponse {
+  pub(crate) status: u16,
+  pub(crate) status_text: String,
+  pub(crate) headers: Vec<(String, String)>,
+  /// `None` when the body has to be read from `Response.body`.
+  pub(crate) body: Option<Vec<u8>>,
+}
+
+#[cfg(feature = "serve")]
+pub(crate) fn server_response(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<ServerResponse, OpError> {
+  const NOT: &str = "The serve handler must return a Response.";
+  const USED: &str = "The response body has already been used.";
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_(NOT))?;
+  let host = unsafe { yuzuko_core::op::host_ref::<Response>(scope, object) }
+    .ok_or_else(|| OpError::type_(NOT))?;
+  let response = host.get();
+  let id = response.stream_id.get();
+  if response.consumed.get()
+    || (id != 0
+      && (crate::stream::is_disturbed(id) || crate::stream::is_locked(id)))
+  {
+    return Err(OpError::type_(USED));
+  }
+  let headers = response.header_pairs(scope);
+  let body = if id != 0 {
+    None
+  } else {
+    let file = response.body.borrow().as_ref().map(|body| body.is_file());
+    match file {
+      None => Some(Vec::new()),
+      Some(true) => None,
+      Some(false) => {
+        response.consumed.set(true);
+        let source = response.body.borrow_mut().take();
+        let bytes = source.map(|body| body.read_all()).transpose();
+        let bytes = bytes.map_err(|_| OpError::type_(USED))?;
+        Some(bytes.unwrap_or_default())
+      }
+    }
+  };
+  Ok(ServerResponse {
+    status: response.status,
+    status_text: response.status_text.clone(),
+    headers,
+    body,
+  })
+}
+
 /// Waits for the next note of a response body, and returns what stops the
 /// download when its stream is canceled.
 fn arm_http_body(

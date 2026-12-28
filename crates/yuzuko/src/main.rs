@@ -32,6 +32,8 @@ fn main() -> ExitCode {
   yuzuko_audio::register();
   #[cfg(feature = "otel")]
   yuzuko_otel::register();
+  #[cfg(feature = "http")]
+  yuzuko_winter::register_serve();
   yuzuko::install_auto_update();
   #[cfg(feature = "otel")]
   if let Err(error) = yuzuko_otel::start() {

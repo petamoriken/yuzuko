@@ -915,3 +915,58 @@ fn pem(label: &str, der: &[u8]) -> String {
     lines.join("\n")
   )
 }
+
+#[test]
+fn serve_answers_https() {
+  let material = material();
+  let dir = scratch("serve-tls");
+  let script = r#"const enc = new TextEncoder();
+const server = Yuzuko.serve(
+  { port: 0, hostname: "127.0.0.1", cert: __CERT__, key: __KEY__, onListen() {} },
+  (request) => new Response(new URL(request.url).protocol),
+);
+const chosen = [];
+let reply = "";
+for (const protocol of ["http/1.1", "h2"]) {
+  const conn = await Yuzuko.connectTls({
+    hostname: "localhost",
+    port: server.addr.port,
+    caCerts: [__CA__],
+    alpnProtocols: [protocol],
+  });
+  chosen.push((await conn.handshake()).alpnProtocol);
+  if (protocol === "http/1.1") {
+    await conn.write(enc.encode("GET / HTTP/1.1\r\nhost: localhost\r\n\r\n"));
+    const buffer = new Uint8Array(1024);
+    const decoder = new TextDecoder();
+    while (!reply.endsWith("https:")) {
+      const n = await conn.read(buffer);
+      if (n === null) break;
+      reply += decoder.decode(buffer.subarray(0, n));
+    }
+  }
+  conn.close();
+}
+await server.shutdown();
+Yuzuko.stdout.writeSync(enc.encode(JSON.stringify(
+  [chosen, reply.split("\r\n")[0], reply.endsWith("https:")],
+)));
+"#;
+  let chain: String = material
+    .chain
+    .iter()
+    .map(|der| pem("CERTIFICATE", der))
+    .collect();
+  let key = pem("PRIVATE KEY", material.key.secret_der());
+  let json = |text: &str| serde_json::to_string(text).unwrap();
+  let script = script
+    .replace("__CERT__", &json(&chain))
+    .replace("__KEY__", &json(&key))
+    .replace("__CA__", &json(&material.ca_pem));
+  fs::write(dir.join("main.ts"), script).unwrap();
+  let output = run(&dir, &["run", "--allow-net", "--no-prompt", "main.ts"]);
+  assert_eq!(
+    stdout_of(&output).trim(),
+    r#"[["http/1.1","h2"],"HTTP/1.1 200 OK",true]"#
+  );
+}

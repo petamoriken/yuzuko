@@ -53,6 +53,49 @@ pub struct Request {
   blob: Option<Arc<BlobUrlLease>>,
 }
 
+/// The `Request` that `Yuzuko.serve` gives its handler.
+#[cfg(feature = "serve")]
+pub(crate) fn server_request<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  method: String,
+  url: String,
+  headers: Vec<(String, String)>,
+  stream: Option<v8::Global<v8::Object>>,
+) -> Result<v8::Local<'s, v8::Object>, OpError> {
+  let mime = headers
+    .iter()
+    .find(|(name, _)| name == "content-type")
+    .map(|(_, value)| value.clone())
+    .unwrap_or_default();
+  let request = Request {
+    method,
+    url,
+    redirect: String::from("follow"),
+    cache: String::from("default"),
+    headers: RefCell::new(None),
+    body: RefCell::new(None),
+    stream: RefCell::new(None),
+    stream_id: Cell::new(0),
+    consumed: Cell::new(false),
+    mime,
+    signal: RefCell::new(None),
+    blob: None,
+  };
+  let object = unsafe { yuzuko_core::op::wrap_instance(scope, request) };
+  let host = unsafe { host_ref::<Request>(scope, object) }
+    .ok_or_else(|| OpError::type_("The request could not be created."))?;
+  let headers =
+    Headers::from_pairs(headers, crate::http::fetch::HeaderGuard::Immutable)?;
+  let headers = unsafe { yuzuko_core::op::wrap_instance(scope, headers) };
+  *host.get().headers.borrow_mut() = Some(traced(scope, headers));
+  if let Some(stream) = stream {
+    host.get().cache_stream(scope, stream);
+  }
+  let signal = dependent_signal(scope, &[])?;
+  *host.get().signal.borrow_mut() = Some(traced(scope, signal));
+  Ok(object)
+}
+
 struct Built {
   request: Request,
 }

@@ -73,6 +73,17 @@ pub use text::mime::{
   is_javascript_mime, is_mime_type, mime_essence, serialized_mime,
 };
 
+/// Adds `Yuzuko.serve`. It is separate from [`register`], because it follows
+/// the window extension, which replaces the `Yuzuko` object.
+#[cfg(feature = "serve")]
+pub fn register_serve() {
+  static ONCE: Once = Once::new();
+  ONCE.call_once(|| {
+    yuzuko_core::add_extension(&http::serve::install);
+    yuzuko_core::on_realm_drop(http::serve::clear);
+  });
+}
+
 pub fn register() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {

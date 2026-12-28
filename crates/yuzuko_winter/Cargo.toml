@@ -23,6 +23,7 @@ fetch = [
   "dep:tower-service",
   "yuzuko_core/dns",
 ]
+serve = ["fetch", "yuzuko_core/http", "hyper-util/server-auto"]
 socket = [
   "dep:quinn",
   "dep:web-transport-quinn",

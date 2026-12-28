@@ -80,7 +80,7 @@ pub use event_loop::idle::{
 };
 pub use event_loop::jobs::{
   Listen, enqueue, enqueue_preferred, listen, offload, pending as jobs_pending,
-  spawn,
+  set_listen_referenced, spawn,
 };
 pub use event_loop::timers::{
   cancel_host, ref_host_timer, referenced_timeouts,
@@ -127,6 +127,8 @@ pub use navigator::locale::{
   languages_array, preferred_languages, primary_language,
 };
 pub use navigator::{HostNotice, on_line, set_notice_handler};
+#[cfg(feature = "http")]
+pub use net::bind_server;
 pub use permissions::{
   PermissionRules, PermissionSpec, authorize_url, check_env, check_env_all,
   check_ffi, check_net, check_net_host, check_read, check_run, check_write,

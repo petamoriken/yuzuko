@@ -5058,6 +5058,80 @@ declare namespace Yuzuko {
    */
   function listenTls(options: ListenTlsOptions): TlsListener;
 
+  /** An address of {@link serve}. */
+  interface ServeAddr {
+    transport: "tcp";
+    hostname: string;
+    port: number;
+  }
+
+  /** Options for {@link serve}. */
+  interface ServeOptions {
+    /** @defaultValue `8000` */
+    port?: number;
+    /** @defaultValue `"0.0.0.0"` */
+    hostname?: string;
+    /** Shares the port with other listeners that set it. */
+    reusePort?: boolean;
+    /** The certificate chain, in PEM. Given with `key`, it serves HTTPS. */
+    cert?: string;
+    /** The private key of the certificate, in PEM. */
+    key?: string;
+    /** Shuts the server down when it aborts. */
+    signal?: AbortSignal;
+    /** Replaces the line that reports the address. */
+    onListen?: (addr: ServeAddr) => void;
+    /** The response for a handler that threw or returned none. */
+    onError?: (error: unknown) => Response | Promise<Response>;
+    /** The handler, when it is not an argument of its own. */
+    handler?: ServeHandler;
+  }
+
+  /** What {@link serve} knows about a request beside the `Request`. */
+  interface ServeHandlerInfo {
+    /** The client. */
+    remoteAddr: ServeAddr;
+    /** Resolves when the connection is done with the response. */
+    completed: Promise<void>;
+  }
+
+  /** Answers one request. */
+  type ServeHandler = (
+    request: Request,
+    info: ServeHandlerInfo,
+  ) => Response | Promise<Response>;
+
+  /** A running server of {@link serve}. */
+  interface HttpServeServer extends AsyncDisposable {
+    /** The bound address. */
+    addr: ServeAddr;
+    /** Resolves when the server has stopped and every connection has ended. */
+    finished: Promise<void>;
+    /** Stops accepting, lets the requests in flight finish, and resolves. */
+    shutdown(): Promise<void>;
+    /** Keeps the process alive while the server runs. */
+    ref(): void;
+    /** Lets the process exit while the server runs. */
+    unref(): void;
+  }
+
+  /**
+   * Serves HTTP/1.1 and HTTP/2, and HTTPS with `cert` and `key`.
+   *
+   * @throws {@link TypeError} When an argument is invalid.
+   * @throws {@link errors.NotCapable} when {@link permissions} does not grant
+   * the address.
+   * @throws {@link errors.AddrInUse} When the port is taken.
+   */
+  function serve(handler: ServeHandler): HttpServeServer;
+  function serve(
+    options: ServeOptions,
+    handler: ServeHandler,
+  ): HttpServeServer;
+  function serve(
+    options: ServeOptions & { handler: ServeHandler },
+  ): HttpServeServer;
+
   /**
    * Bound HTTP server address.
    *

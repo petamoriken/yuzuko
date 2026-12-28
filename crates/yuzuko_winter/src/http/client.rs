@@ -543,7 +543,7 @@ async fn deliver(
   Ok(())
 }
 
-async fn forward_body(
+pub(crate) async fn forward_body(
   mut incoming: hyper::body::Incoming,
   body: HttpBody,
   mut decoder: Option<crate::http::content_coding::ContentDecoder>,

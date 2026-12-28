@@ -409,7 +409,7 @@ pub struct Listen {
 }
 
 impl Listen {
-  pub(crate) fn id(&self) -> u64 {
+  pub fn id(&self) -> u64 {
     self.id
   }
 
@@ -429,6 +429,11 @@ impl Drop for Listen {
   fn drop(&mut self) {
     self.complete();
   }
+}
+
+/// Whether the pending [`listen`] of `id` keeps the process alive.
+pub fn set_listen_referenced(id: u64, referenced: bool) {
+  host::queue().set_job_referenced(id, referenced);
 }
 
 /// Queues `finish` as a task. No background thread runs.
