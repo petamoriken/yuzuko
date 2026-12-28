@@ -3905,7 +3905,7 @@ declare namespace Yuzuko {
    * fetch, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`,
    * `WebTransport`, datagrams, TCP, the HTTP server, an `http:` or `https:`
    * `importScripts`, and {@link autoUpdate}. `env` covers {@link Env}. `run` covers
-   * {@link spawn}. `ffi` covers {@link dlopen}.
+   * {@link Command}. `ffi` covers {@link dlopen}.
    */
   type PermissionName = "read" | "write" | "net" | "env" | "run" | "ffi";
 
@@ -5110,7 +5110,7 @@ declare namespace Yuzuko {
     | "SIGEMT";
 
   /**
-   * A signal {@link Child.kill} can send.
+   * A signal {@link ChildProcess.kill} can send.
    *
    * `"SIGKILL"`, `"SIGSTOP"`, and `"SIGABRT"` can be sent and cannot be
    * caught. On Windows only an omitted name, `"SIGKILL"`, and `"SIGTERM"`
@@ -5206,438 +5206,172 @@ declare namespace Yuzuko {
    */
   function raiseSignal(signal: SignalName): void;
 
-  /**
-   * Arguments for {@link spawn}.
-   *
-   * Omitted `args` passes no arguments. Fields other than `args`, `stdin`,
-   * `stdout`, `stderr`, `env`, `cwd`, `clearEnv`, `uid`, `gid`, and
-   * `signal` are ignored.
-   */
-  interface SpawnOptions {
-    /** Arguments passed to the program. There is no shell. */
+  /** Options of {@link Command}. */
+  interface CommandOptions {
+    /** Arguments passed to the program, at most 4096. There is no shell. */
     args?: string[] | null;
 
     /**
      * Standard input.
      *
-     * `"null"` closes it, `"inherit"` uses the parent's input, and
-     * `"piped"` exposes {@link Child.stdin}. The default is `"null"`.
-     * A string primitive. `"collect"` is rejected.
+     * @defaultValue `"inherit"` for `spawn()`, and `"null"` otherwise.
+     * `output()` and `outputSync()` reject `"piped"`.
      */
-    stdin?: "null" | "inherit" | "piped" | null;
+    stdin?: "piped" | "inherit" | "null" | null;
 
     /**
      * Standard output.
      *
-     * `"collect"` retains the bytes for {@link Child.output}. `"null"`
-     * discards them, `"inherit"` uses the parent's output, and `"piped"`
-     * exposes {@link Child.stdout}. The default is `"collect"`. A string
-     * primitive.
+     * @defaultValue `"inherit"` for `spawn()`, and `"piped"` otherwise.
      */
-    stdout?: "null" | "inherit" | "piped" | "collect" | null;
+    stdout?: "piped" | "inherit" | "null" | null;
+
+    /** Standard error. The same modes and default as `stdout`. */
+    stderr?: "piped" | "inherit" | "null" | null;
 
     /**
-     * Standard error. The same modes as {@link SpawnOptions.stdout}.
-     *
-     * The default is `"collect"`.
+     * Variables laid over the inherited environment. Unless `clearEnv` is
+     * `true`, env access for the whole environment is required. Unless `run`
+     * is granted as a whole, a name beginning with `LD_` or `DYLD_` is
+     * rejected.
      */
-    stderr?: "null" | "inherit" | "piped" | "collect" | null;
+    env?: Record<string, string> | null;
 
-    /**
-     * Environment names to set or remove.
-     *
-     * A string sets that name. `null` removes it. When {@link clearEnv} is
-     * not `true`, the child inherits every variable this object does not
-     * replace, and `spawn` requires env access for the whole environment,
-     * including when `env` is omitted. When {@link clearEnv} is `true`, the
-     * child starts from an empty environment, only these names are
-     * assigned, a removal does nothing, and that whole-environment grant
-     * is not required. On Windows, names are case-insensitive and removals
-     * are applied before assignments. Unless `run` is granted as a whole,
-     * a variable whose name begins with `LD_` or `DYLD_` is rejected.
-     */
-    env?: { [name: string]: string | null } | null;
-
-    /**
-     * Starts the child from an empty environment before `env` is applied.
-     *
-     * Omitted, `null`, `undefined`, and `false` leave the environment
-     * inherited. The boolean primitive `true` clears it. Any other value
-     * throws. The call does not use `ToBoolean`.
-     */
+    /** Starts the child from an empty environment before `env` is applied. */
     clearEnv?: boolean | null;
 
-    /**
-     * User id for the child.
-     *
-     * Omitted, `null`, and `undefined` leave the id unchanged. A present
-     * value is a number primitive and an integer from 0 through
-     * 4294967295. The call does not use `ToNumber`. On Windows a present
-     * id throws {@link errors.NotSupported}.
-     */
+    /** Working directory. The empty string inherits the current one. */
+    cwd?: string | URL | null;
+
+    /** User id of the child. Windows throws {@link errors.NotSupported}. */
     uid?: number | null;
 
-    /**
-     * Group id for the child.
-     *
-     * The same rules as {@link uid}.
-     */
+    /** Group id of the child, as {@link uid}. */
     gid?: number | null;
 
     /**
-     * Aborts the child when this signal aborts.
-     *
-     * Omitted, `null`, and `undefined` leave the child running until it
-     * exits. A signal that is already aborted throws before the process
-     * is created. A later `abort` terminates the child the same way as
-     * {@link Child.kill} with no argument.
+     * Sends `SIGTERM` to the child when aborted. An aborted signal ends the
+     * child as soon as it is created. `outputSync()` ignores it.
      */
     signal?: AbortSignal | null;
 
-    /**
-     * Working directory for the child.
-     *
-     * A string or a `file:` URL. Omitted, `null`, `undefined`, and `""`
-     * inherit the current directory. A relative string is joined to the
-     * process current directory before the read check, and the child uses
-     * that absolute directory.
-     */
-    cwd?: string | URL | null;
+    /** Starts the child in its own session or process group. */
+    detached?: boolean | null;
+
+    /** Passes the arguments to a Windows child without quoting. */
+    windowsRawArguments?: boolean | null;
   }
 
   /**
-   * The exit state and captured output of a {@link Child}.
-   *
-   * `code` is `null` when a signal terminated the process. `signal` is
-   * `null` when the process exited, and it is always `null` on Windows.
-   * A stream that was `"null"` or `"inherit"` is an empty `Uint8Array`.
-   * The object is frozen. `stdout` and `stderr` stay writable views.
-   * Assigning a field leaves the value unchanged. In strict mode that
-   * assignment throws {@link TypeError}. A classic script continues with
-   * the field unchanged.
+   * How a child process ended. `code` is 128 plus the signal number when a
+   * signal ended it. `signal` is always `null` on Windows.
    */
-  interface ChildOutput {
-    readonly code: number | null;
-    readonly signal: number | null;
+  interface CommandStatus {
+    success: boolean;
+    code: number;
+    signal: ChildSignal | null;
+  }
+
+  /**
+   * The exit of a child and what it wrote. Reading a stream that was not
+   * `"piped"` throws {@link TypeError}.
+   */
+  interface CommandOutput extends CommandStatus {
     readonly stdout: Uint8Array<ArrayBuffer>;
     readonly stderr: Uint8Array<ArrayBuffer>;
   }
 
   /**
-   * The exit state of a {@link Child}, without its output.
+   * A program to start, as `Deno.Command`.
    *
-   * `code` is `null` when a signal terminated the process. `signal` is
-   * `null` when the process exited, and it is always `null` on Windows.
-   * The object is frozen. Assigning a field leaves the value unchanged.
-   * In strict mode that assignment throws {@link TypeError}. A classic
-   * script continues with the field unchanged.
+   * Present when the runtime is built with the `child` feature. The
+   * constructor checks nothing. Each method starts a new process, and throws
+   * {@link errors.NotCapable} when {@link permissions} does not grant the
+   * program, the working directory, or the environment,
+   * {@link errors.NotFound} when the program or directory is missing, and
+   * {@link TypeError} for an argument of the wrong type.
+   *
+   * @example
+   * ```ts
+   * const command = new Yuzuko.Command("git", { args: ["status"] });
+   * const { success, stdout } = await command.output();
+   * ```
    */
-  interface ChildStatus {
-    readonly code: number | null;
-    readonly signal: number | null;
+  class Command {
+    constructor(command: string | URL, options?: CommandOptions | null);
+
+    /** Starts the process and returns a handle to it. */
+    spawn(): ChildProcess;
+
+    /**
+     * Runs the process to its end and collects the piped streams. There is no
+     * size limit.
+     */
+    output(): Promise<CommandOutput>;
+
+    /** As {@link output}, blocking the thread. */
+    outputSync(): CommandOutput;
+  }
+
+  /** A piped output stream of a {@link ChildProcess}. */
+  interface SubprocessReadableStream
+    extends ReadableStream<Uint8Array<ArrayBuffer>>
+  {
+    arrayBuffer(): Promise<ArrayBuffer>;
+    bytes(): Promise<Uint8Array<ArrayBuffer>>;
+    // deno-lint-ignore no-explicit-any
+    json(): Promise<any>;
+    text(): Promise<string>;
   }
 
   /**
-   * A child process started by {@link spawn}.
-   *
-   * `output`, `status`, and piped reads and writes run outside the calling
-   * thread. A running child keeps the event loop alive until it exits. A
-   * collected stream keeps it alive until that collection finishes, and a
-   * piped read or write keeps it alive until that promise settles. Dropping
-   * this object does not terminate the process. It closes a piped standard
-   * input that is still open. Realm shutdown terminates a child that is
-   * still running.
+   * A process started by {@link Command.spawn}. It keeps running when the
+   * program that started it ends.
    */
-  class Child {
+  class ChildProcess implements AsyncDisposable {
     private constructor();
 
-    /**
-     * The operating-system process id.
-     *
-     * The value stays after the process exits.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
-     */
     readonly pid: number;
 
-    /**
-     * How standard input was opened: `"null"`, `"inherit"`, or `"piped"`.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
-     */
-    readonly stdinMode: "null" | "inherit" | "piped";
+    /** @throws {@link TypeError} When standard input is not `"piped"`. */
+    readonly stdin: WritableStream<AllowSharedBufferSource>;
+
+    /** @throws {@link TypeError} When standard output is not `"piped"`. */
+    readonly stdout: SubprocessReadableStream;
+
+    /** @throws {@link TypeError} When standard error is not `"piped"`. */
+    readonly stderr: SubprocessReadableStream;
+
+    /** Resolves when the process exits. Each read is the same promise. */
+    readonly status: Promise<CommandStatus>;
 
     /**
-     * How standard output was opened.
+     * Resolves the exit and what the piped streams have left.
      *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
+     * @throws {@link TypeError} When a piped stream is locked.
      */
-    readonly stdoutMode: "null" | "inherit" | "piped" | "collect";
+    output(): Promise<CommandOutput>;
 
     /**
-     * How standard error was opened.
+     * Sends a signal. On Windows only `"SIGKILL"`, `"SIGTERM"`, 9, and 15
+     * are accepted, and each terminates the process.
      *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
+     * @defaultValue `"SIGTERM"`
+     * @throws {@link TypeError} When the process has already ended, or the
+     * signal cannot be sent.
+     * @throws {@link errors.NotSupported} On Windows, for another signal.
      */
-    readonly stderrMode: "null" | "inherit" | "piped" | "collect";
+    kill(signo?: ChildSignal | number): void;
 
-    /**
-     * Byte sink for piped standard input.
-     *
-     * `null` unless {@link Child.stdinMode} is `"piped"`. Each read returns
-     * the same stream. A chunk that is not a buffer source errors the
-     * stream with `The data must be a BufferSource.` A write that returns
-     * no bytes errors it with `The write wrote no bytes.` Closing the
-     * stream closes standard input.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
-     */
-    readonly stdin: WritableStream<AllowSharedBufferSource> | null;
+    /** Keeps the event loop alive while the child runs. The default. */
+    ref(): void;
 
-    /**
-     * Byte stream of piped standard output.
-     *
-     * `null` unless {@link Child.stdoutMode} is `"piped"`. Each read returns
-     * the same stream. A pull reads at most 16384 bytes. There is no byte
-     * cap.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
-     */
-    readonly stdout: ReadableStream<Uint8Array<ArrayBuffer>> | null;
+    /** Lets the program end while the child runs. */
+    unref(): void;
 
-    /**
-     * Byte stream of piped standard error.
-     *
-     * `null` unless {@link Child.stderrMode} is `"piped"`. Each read returns
-     * the same stream. A pull reads at most 16384 bytes.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`.
-     */
-    readonly stderr: ReadableStream<Uint8Array<ArrayBuffer>> | null;
-
-    /**
-     * Collects the exit status and the captured output.
-     *
-     * A second call returns the same promise. A `"collect"` stream holds at
-     * most 1048576 bytes. A larger stream rejects the promise with
-     * {@link Error} `The child output is too large.` and terminates the
-     * process. {@link Child.status} rejects with that same error. Another
-     * collection failure rejects with {@link Error}
-     * `The child process failed.` A piped standard input still allows this
-     * call.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `The child output is not collected.` when standard
-     * output or standard error is `"piped"`. `The child process failed.`
-     * when the promise cannot be created.
-     */
-    output(): Promise<ChildOutput>;
-
-    /**
-     * Resolves when the process exits.
-     *
-     * A second call returns the same promise. This does not read the pipes.
-     * A collected stream that exceeds 1048576 bytes rejects the promise
-     * with {@link Error} `The child output is too large.`
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `The child process failed.` when the promise cannot
-     * be created.
-     */
-    status(): Promise<ChildStatus>;
-
-    /**
-     * Reads piped standard output into `buffer`.
-     *
-     * The promise resolves the number of bytes written into `buffer`, or
-     * `null` at the end of the stream. A zero-length buffer resolves `0`
-     * and does not read. One read can wait.
-     *
-     * @param buffer - Destination bytes. An `ArrayBuffer`, a
-     * `SharedArrayBuffer`, or a view, including a view with a byte offset.
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `Not enough arguments` when `buffer` is missing.
-     * `The data must be a BufferSource.` when it is not one.
-     * `The buffer is detached.` when it is detached.
-     * `The buffer is too large.` when it is longer than 2147483647 bytes.
-     * `The standard output is not piped.` when standard output is not
-     * `"piped"`. `A read is already waiting.` when a read is in progress.
-     * `The bytes could not be read.` when the promise cannot be created.
-     * @throws {@link Error} `The bytes could not be read.` when the read
-     * fails. The process is left running.
-     */
-    readStdout(buffer: AllowSharedBufferSource): Promise<number | null>;
-
-    /**
-     * Reads piped standard error into `buffer`.
-     *
-     * The promise resolves the number of bytes written into `buffer`, or
-     * `null` at the end of the stream. The checks match
-     * {@link Child.readStdout}, with `The standard error is not piped.`
-     * when standard error is not `"piped"`.
-     *
-     * @param buffer - Destination bytes.
-     * @throws {@link TypeError} The same failures as {@link Child.readStdout}
-     * for a missing receiver, a missing or unusable buffer, a read that is
-     * already waiting, or a promise that cannot be created.
-     * `The standard error is not piped.` when standard error is not
-     * `"piped"`.
-     * @throws {@link Error} `The bytes could not be read.` when the read
-     * fails.
-     */
-    readStderr(buffer: AllowSharedBufferSource): Promise<number | null>;
-
-    /**
-     * Writes `data` to piped standard input.
-     *
-     * The bytes are copied before the call returns. The promise resolves
-     * the number of bytes written. One write can wait.
-     *
-     * @param data - Bytes to write.
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `Not enough arguments` when `data` is missing.
-     * `The data must be a BufferSource.` when it is not one.
-     * `The buffer is detached.` when it is detached.
-     * `The buffer is too large.` when it is longer than 2147483647 bytes.
-     * `The standard input is not piped.` when standard input is not
-     * `"piped"`. `The standard input is closed.` when it is already closed.
-     * `A write is already waiting.` when a write is in progress.
-     * `The bytes could not be written.` when the promise cannot be created.
-     * @throws {@link Error} `The bytes could not be written.` when the
-     * write fails.
-     */
-    writeStdin(data: AllowSharedBufferSource): Promise<number>;
-
-    /**
-     * Closes piped standard input.
-     *
-     * A write that is already waiting finishes first, and the pipe then
-     * closes. Dropping the {@link Child} closes an input that is still open.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `The standard input is not piped.` when it is not
-     * `"piped"`. `The standard input is closed.` when it is already closed.
-     */
-    closeStdin(): void;
-
-    /**
-     * Terminates the process if it is still running.
-     *
-     * An omitted argument or `undefined` sends `SIGKILL` on Unix and calls
-     * `TerminateProcess` with exit code 1 on Windows. A process that has
-     * already exited is left alone. That call still checks a present
-     * signal name. Calling `kill` again with no argument succeeds. On Unix
-     * `signal` is a catchable name, `"SIGKILL"`, `"SIGSTOP"`, or
-     * `"SIGABRT"`. On Windows `"SIGKILL"` and `"SIGTERM"` call
-     * `TerminateProcess` with exit code 1. The pipes close, so a blocked
-     * read ends.
-     *
-     * @param signal - Signal name. A string primitive. Omitted and
-     * `undefined` use the default termination.
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Child`. `The signal must be a string.` when `signal` is
-     * `null` or not a string primitive. On Unix,
-     * `The signal is not supported.` when the name cannot be sent.
-     * @throws {@link errors.NotSupported} On Windows,
-     * `Windows cannot signal a child with this signal.` when `signal` is
-     * a string other than `"SIGKILL"` or `"SIGTERM"`.
-     */
-    kill(signal?: ChildSignal): void;
+    /** Sends `SIGTERM` and waits for the exit. */
+    [Symbol.asyncDispose](): Promise<void>;
   }
-
-  /**
-   * Starts `command` as a child process.
-   *
-   * Installed on the main realm and on a dedicated worker when the runtime
-   * is built with the `child` feature, which is enabled by default. Absent
-   * from an `AudioWorklet` processor realm. A build that does not enable
-   * `child` leaves this function and {@link Child} absent. The feature does
-   * not enable `window`. There is no shell. The call throws
-   * {@link errors.NotCapable} when {@link permissions} does not
-   * grant the program, the working directory, or a name in `env`. Unless
-   * `clearEnv` is `true`, it also requires env access for the whole
-   * environment. When `clearEnv` is `true`, the child starts from an empty
-   * environment and only the names in `env` are assigned. Otherwise the
-   * child inherits every variable `options.env` does not replace. A bare
-   * run grant matches a bare
-   * command name. A command that contains `/` or `\` needs a path grant
-   * for the file the operating system would execute. A relative command is
-   * resolved from `cwd` when that option is set. When `run` is not granted
-   * as a whole, that command is passed as an absolute path, including when
-   * the file cannot be resolved. Read access to `cwd` is
-   * checked before the directory is queried. Standard input defaults to
-   * closed. Standard output and standard error are collected unless a
-   * mode selects another disposition. The call blocks only while the
-   * operating system creates the process.
-   *
-   * @param command - Program path or name. A non-empty string primitive.
-   * @param options - Arguments, standard streams, environment, user and
-   * group ids, an abort signal, and the working directory. Omitted,
-   * `null`, and `undefined` pass no arguments and use the defaults.
-   * @throws {@link TypeError} `Not enough arguments` when `command` is
-   * missing. `The command must be a string.` when it is not a string.
-   * `The command must not be empty.` when it is empty.
-   * `Options must be an object.` when `options` is not an object, `null`,
-   * or `undefined`. `The options could not be read.` when the options
-   * cannot be read. `The arguments must be an array of strings.` when
-   * `args` is not an array of string primitives.
-   * `There are too many arguments.` when `args` has more than 4096
-   * elements. `The command and arguments must not contain a null
-   * character.` when one does.
-   * `The standard input must be "null", "inherit", or "piped".` when
-   * `stdin` is another value. `The standard stream must be "null",
-   * "inherit", "piped", or "collect".` when `stdout` or `stderr` is
-   * another value. `The environment must be an object.` when `env` is not
-   * an object. `The name must be a string.`, `The name must not be empty.`,
-   * and `The name must not contain `=` or NUL.` for an environment name.
-   * `The value must be a string or null.` and `The value must not contain
-   * NUL.` for an environment value. `The path must be a string or a file
-   * URL.`, `The URL scheme must be file.`, `The URL is invalid.`,
-   * `The file URL is invalid.`, and `The path must not contain NUL.` for
-   * `cwd`. `clearEnv must be a boolean.` when `clearEnv` is not a boolean.
-   * `The user id must be an integer from 0 through 4294967295.` and
-   * `The group id must be an integer from 0 through 4294967295.` when
-   * `uid` or `gid` is not that integer. `The signal must be an
-   * AbortSignal.` when `signal` is not an `AbortSignal`.
-   * @throws {@link errors.NotCapable} when {@link permissions}
-   * does not grant the program, read access to `cwd`, or a name in `env`.
-   * Unless `clearEnv` is `true`, env access for the whole environment is
-   * also required. A bare run grant matches a bare
-   * command name only when `PATH` finds the executable recorded for that
-   * name. A command with no `/` or `\` does not match a path grant. A
-   * command that contains `/` or `\` needs a path grant for the file that
-   * would run. Unless `run` is granted as a whole, an `LD_` or `DYLD_`
-   * variable in the child environment is rejected with the unscoped run
-   * message. A missing grant for `cwd` does not report whether that
-   * directory exists.
-   * @throws {@link errors.NotSupported} On Windows,
-   * `Windows cannot set a user or group id.` when `uid` or `gid` is a
-   * valid id.
-   * @throws {@link DOMException} `AbortError` with
-   * `The signal has already been aborted.` when `signal` is already
-   * aborted. The process is not created.
-   * @throws {@link errors.NotFound} `The directory was not found.` when a
-   * granted `cwd` is missing.
-   * @throws {@link errors.NotADirectory} `The path is not a directory.`
-   * when a granted `cwd` is not a directory.
-   * @throws {@link Error} `The child process could not be started.` when
-   * the operating system refuses the program and that failure has no
-   * dedicated class. `InvalidInput` throws {@link TypeError} with that
-   * message. Another operating-system failure throws the class Deno uses
-   * for that error, with the same message. `code` is the errno name when
-   * Deno would set one.
-   */
-  function spawn(
-    command: string,
-    options?: SpawnOptions | null,
-  ): Child;
 
   /**
    * A parameter type {@link dlopen} can pass to a C function.

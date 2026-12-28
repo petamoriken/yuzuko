@@ -59,6 +59,14 @@ pub fn spawn<T: Send + 'static>(
   work: impl FnOnce() -> T + Send + 'static,
   finish: impl FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
 ) {
+  spawn_job(work, finish);
+}
+
+/// [`spawn`], returning the id that `set_job_referenced` takes.
+pub(crate) fn spawn_job<T: Send + 'static>(
+  work: impl FnOnce() -> T + Send + 'static,
+  finish: impl FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
+) -> u64 {
   let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
   CALLBACKS.with(|callbacks| {
     callbacks.borrow_mut().insert(
@@ -72,7 +80,7 @@ pub fn spawn<T: Send + 'static>(
     );
   });
   let queue = host::queue();
-  queue.job_started();
+  queue.job_started(id);
   let worker = queue.clone();
   let queued = dispatch(move || {
     let value = catch_unwind(AssertUnwindSafe(work)).map_err(|_| ());
@@ -81,6 +89,7 @@ pub fn spawn<T: Send + 'static>(
   if !queued {
     queue.job_finished(id, Box::new(Err::<T, ()>(())));
   }
+  id
 }
 
 /// Runs `work` on the host pool and returns a promise that `finish` settles.
@@ -279,7 +288,7 @@ pub fn listen(finish: impl FnOnce(&mut v8::PinScope) + 'static) -> Listen {
     );
   });
   let queue = host::queue();
-  queue.job_started();
+  queue.job_started(id);
   Listen {
     id,
     queue,
@@ -294,6 +303,10 @@ pub struct Listen {
 }
 
 impl Listen {
+  pub(crate) fn id(&self) -> u64 {
+    self.id
+  }
+
   pub fn notify(mut self) {
     self.complete();
   }
@@ -339,7 +352,7 @@ fn queue_job(finish: impl FnOnce(&mut v8::PinScope) + 'static, urgent: bool) {
     );
   });
   let queue = host::queue();
-  queue.job_started();
+  queue.job_started(id);
   if urgent {
     queue.job_finished_urgent(id, Box::new(()));
   } else {

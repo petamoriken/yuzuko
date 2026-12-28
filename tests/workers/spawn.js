@@ -1,7 +1,8 @@
 self.onmessage = async (event) => {
   try {
-    const child = Yuzuko.spawn(event.data.command, { args: event.data.args });
-    const output = await child.output();
+    const output = await new Yuzuko.Command(event.data.command, {
+      args: event.data.args,
+    }).output();
     postMessage({
       code: output.code,
       stdout: new TextDecoder().decode(output.stdout),

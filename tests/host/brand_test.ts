@@ -121,39 +121,34 @@ Yuzuko.test("a file URL is the host brand", () => {
   );
 });
 
-Yuzuko.test("spawn accepts only a host AbortSignal", () => {
+Yuzuko.test("Command accepts only a host AbortSignal", async () => {
+  const spawn = (signal: unknown) =>
+    new Yuzuko.Command(Yuzuko.execPath(), {
+      args: ["--help"],
+      stdout: "null",
+      signal: signal as AbortSignal,
+    }).spawn();
   const controller = new AbortController();
-  controller.abort();
+  const children: Yuzuko.ChildProcess[] = [];
   hiding(AbortSignal, () => {
-    const message = throws(() =>
-      Yuzuko.spawn("true", { signal: controller.signal })
-    );
-    assert(message === "The signal has already been aborted.", message);
+    children.push(spawn(controller.signal));
   });
   assert(
-    throws(() =>
-      Yuzuko.spawn("true", { signal: Object.create(AbortSignal.prototype) })
-    ) === "The signal must be an AbortSignal.",
+    throws(() => spawn(Object.create(AbortSignal.prototype)))
+      === "The signal must be an AbortSignal.",
     "prototype",
   );
   claiming(AbortSignal, () => {
     assert(
-      throws(() =>
-        Yuzuko.spawn("true", {
-          // @ts-expect-error An own aborted flag is not an AbortSignal.
-          signal: { aborted: true },
-        })
-      ) === "The signal must be an AbortSignal.",
+      throws(() => spawn({ aborted: true }))
+        === "The signal must be an AbortSignal.",
       "hasInstance",
     );
   });
   const bareSignal = controller.signal;
   Object.setPrototypeOf(bareSignal, null);
-  assert(
-    throws(() => Yuzuko.spawn("true", { signal: bareSignal }))
-      === "The signal has already been aborted.",
-    "null prototype",
-  );
+  children.push(spawn(bareSignal));
+  await Promise.all(children.map((child) => child.status));
 });
 
 Yuzuko.test("pipeTo accepts only a host AbortSignal", async () => {

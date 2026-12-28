@@ -119,13 +119,9 @@ Yuzuko.test("a loaded function returns the sum", async () => {
   const library = join(dir, libraryName());
   Yuzuko.writeTextFileSync(source, SOURCE);
   const command = compileCommand(source, library);
-  const compiler = Yuzuko.spawn(command.command, { args: command.args });
-  let compiled: Yuzuko.ChildOutput;
-  try {
-    compiled = await compiler.output();
-  } finally {
-    compiler.kill();
-  }
+  const compiled = await new Yuzuko.Command(command.command, {
+    args: command.args,
+  }).output();
   const stdout = new TextDecoder().decode(compiled.stdout);
   const stderr = new TextDecoder().decode(compiled.stderr);
   assert(
@@ -584,13 +580,9 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
   const library = join(dir, libraryName());
   Yuzuko.writeTextFileSync(source, WIDE);
   const command = compileCommand(source, library);
-  const compiler = Yuzuko.spawn(command.command, { args: command.args });
-  let compiled: Yuzuko.ChildOutput;
-  try {
-    compiled = await compiler.output();
-  } finally {
-    compiler.kill();
-  }
+  const compiled = await new Yuzuko.Command(command.command, {
+    args: command.args,
+  }).output();
   const stdout = new TextDecoder().decode(compiled.stdout);
   const stderr = new TextDecoder().decode(compiled.stderr);
   assert(

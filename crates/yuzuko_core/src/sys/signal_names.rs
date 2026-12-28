@@ -1,4 +1,4 @@
-//! Names for `addSignalListener` and `Child.kill`.
+//! Names for `addSignalListener` and `ChildProcess.kill`.
 //!
 //! Numbers come from `libc` because `SIGUSR1` is 30 on macOS and 10 on Linux.
 //! Fatal signals stay unnamed so a V8 crash handler is left in place.
@@ -144,7 +144,53 @@ pub(crate) fn signal_number(index: usize) -> libc::c_int {
   }
 }
 
-/// A signal `Child.kill` may send. Fatal faults stay out.
+/// The name of a signal that ended a child.
+#[cfg(all(unix, feature = "child"))]
+pub(crate) fn signal_name(number: libc::c_int) -> Option<&'static str> {
+  const NAMES: &[&str] = &[
+    "SIGHUP",
+    "SIGINT",
+    "SIGQUIT",
+    "SIGPIPE",
+    "SIGALRM",
+    "SIGTERM",
+    "SIGUSR1",
+    "SIGUSR2",
+    "SIGCHLD",
+    "SIGCONT",
+    "SIGTSTP",
+    "SIGTTIN",
+    "SIGTTOU",
+    "SIGURG",
+    "SIGXCPU",
+    "SIGXFSZ",
+    "SIGVTALRM",
+    "SIGPROF",
+    "SIGWINCH",
+    "SIGIO",
+    "SIGPWR",
+    "SIGSTKFLT",
+    "SIGINFO",
+    "SIGEMT",
+    "SIGKILL",
+    "SIGSTOP",
+    "SIGABRT",
+  ];
+  match number {
+    libc::SIGILL => Some("SIGILL"),
+    libc::SIGTRAP => Some("SIGTRAP"),
+    libc::SIGFPE => Some("SIGFPE"),
+    libc::SIGBUS => Some("SIGBUS"),
+    libc::SIGSEGV => Some("SIGSEGV"),
+    libc::SIGSYS => Some("SIGSYS"),
+    _ => NAMES
+      .iter()
+      .copied()
+      .find(|name| sendable_signal(name) == Some(number)),
+  }
+}
+
+/// A signal `ChildProcess.kill` may send. Fatal faults stay out.
 #[cfg(all(unix, feature = "child"))]
 pub(crate) fn sendable_signal(name: &str) -> Option<libc::c_int> {
   if let Some(index) = catch_index(name) {

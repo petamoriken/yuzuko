@@ -2209,7 +2209,7 @@ await probe("ws", "ws://localhost/ident.env");
   const worker = new Worker(url);
   const result = await new Promise((resolve) => {{
     worker.onmessage = (event) => resolve("msg " + event.data);
-    worker.onerror = (event) => resolve("err " + String(event.message).replaceAll("\n", " | "));
+    worker.onerror = (event) => (event.preventDefault(), resolve("err " + String(event.message).replaceAll("\n", " | ")));
     setTimeout(() => resolve("timeout"), 1500);
   }});
   console.log(label + " " + result);
@@ -2474,7 +2474,7 @@ fn spawn_requires_the_whole_environment_and_a_path_grant() {
   write(
     &dir.join("deny-env.ts"),
     r#"try {
-  await Yuzuko.spawn("printenv", { args: ["YUZUKO_PERM_CANARY"] });
+  await new Yuzuko.Command("printenv", { args: ["YUZUKO_PERM_CANARY"] }).output();
   console.log("started");
 } catch (error) {
   console.log(error.name + ":" + error.message);
@@ -2543,7 +2543,7 @@ fn spawn_requires_the_whole_environment_and_a_path_grant() {
   write(
     &dir.join("deny-path.ts"),
     r#"try {
-  await Yuzuko.spawn(Yuzuko.args[0]);
+  await new Yuzuko.Command(Yuzuko.args[0]).output();
   console.log("started");
 } catch (error) {
   console.log(error.name + ":" + error.message);
@@ -2574,7 +2574,7 @@ fn spawn_requires_the_whole_environment_and_a_path_grant() {
   let (grant, script) = if cfg!(windows) {
     (
       "--allow-run=cmd",
-      r#"const child = Yuzuko.spawn("cmd", { args: ["/d", "/c", "set", "YUZUKO_PERM_CANARY"] });
+      r#"const child = new Yuzuko.Command("cmd", { args: ["/d", "/c", "set", "YUZUKO_PERM_CANARY"] });
 const output = await child.output();
 console.log(new TextDecoder().decode(output.stdout));
 "#,
@@ -2582,7 +2582,7 @@ console.log(new TextDecoder().decode(output.stdout));
   } else {
     (
       "--allow-run=printenv",
-      r#"const child = Yuzuko.spawn("printenv", { args: ["YUZUKO_PERM_CANARY"] });
+      r#"const child = new Yuzuko.Command("printenv", { args: ["YUZUKO_PERM_CANARY"] });
 const output = await child.output();
 console.log(new TextDecoder().decode(output.stdout));
 "#,
@@ -2675,7 +2675,7 @@ fn a_scoped_run_rejects_a_loader_variable() {
     &format!(
       r#"async function probe(label, env) {{
   try {{
-    const child = Yuzuko.spawn({command:?}, {{ args: {args}, env }});
+    const child = new Yuzuko.Command({command:?}, {{ args: {args}, env }});
     const output = await child.output();
     console.log(label + " OK " + new TextDecoder().decode(output.stdout).trim());
   }} catch (error) {{
@@ -2690,17 +2690,15 @@ Yuzuko.env.set("LD_PRELOAD", "x");
 await probe("inherited", {{}});
 Yuzuko.env.delete("LD_PRELOAD");
 await probe("restored", {{}});
-Yuzuko.env.set("DYLD_INSERT_LIBRARIES", "x");
-await probe("removed", {{ DYLD_INSERT_LIBRARIES: null }});
 try {{
-  const child = Yuzuko.spawn({command:?}, {{ args: {args}, clearEnv: true }});
+  const child = new Yuzuko.Command({command:?}, {{ args: {args}, clearEnv: true }});
   const output = await child.output();
   console.log("cleared OK " + new TextDecoder().decode(output.stdout).trim());
 }} catch (error) {{
   console.log("cleared " + error.name + " " + error.message);
 }}
 try {{
-  const child = Yuzuko.spawn({command:?}, {{
+  const child = new Yuzuko.Command({command:?}, {{
     args: {args},
     clearEnv: true,
     env: {{ LD_PRELOAD: "" }},
@@ -2728,7 +2726,7 @@ try {{
   let stdout = text(&output.stdout);
   let stderr = text(&output.stderr);
   assert_eq!(output.status.code(), Some(0), "{stderr}\n{stdout}");
-  for label in ["plain", "restored", "removed"] {
+  for label in ["plain", "restored"] {
     assert!(
       stdout
         .lines()
@@ -2765,7 +2763,7 @@ try {{
     &dir.join("whole.ts"),
     &format!(
       r#"try {{
-  const child = Yuzuko.spawn({command:?}, {{
+  const child = new Yuzuko.Command({command:?}, {{
     args: {args},
     env: {{ LD_PRELOAD: "", DYLD_INSERT_LIBRARIES: "" }},
   }});
@@ -2817,7 +2815,7 @@ fn a_bare_run_grant_stays_on_the_startup_executable() {
     &format!(
       r#"async function probe(label, env) {{
   try {{
-    const child = Yuzuko.spawn("echo", {{ args: ["SAFE"], env }});
+    const child = new Yuzuko.Command("echo", {{ args: ["SAFE"], env }});
     const output = await child.output();
     console.log(label + " OK " + new TextDecoder().decode(output.stdout).trim());
   }} catch (error) {{
@@ -2874,7 +2872,7 @@ await probe("assigned", {{}});
       &dir.join("moved.ts"),
       r#"
 Yuzuko.renameSync("evil-bin/echo", "early/echo");
-try { Yuzuko.spawn("echo"); } catch (error) { console.log(error.name); }
+try { new Yuzuko.Command("echo").spawn(); } catch (error) { console.log(error.name); }
 "#,
     );
     let moved = run_env(
@@ -2924,8 +2922,8 @@ fn a_path_run_rule_does_not_match_a_bare_command() {
   }}
 }}
 const text = async (child) => new TextDecoder().decode((await child.output()).stdout).trim();
-await probe("bare", async () => text(Yuzuko.spawn("tool", {{ env: {{ PATH: {evil_js} }} }})));
-await probe("direct", async () => text(Yuzuko.spawn("./tool")));
+await probe("bare", async () => text(new Yuzuko.Command("tool", {{ env: {{ PATH: {evil_js} }} }})));
+await probe("direct", async () => text(new Yuzuko.Command("./tool")));
 "#,
       evil_js = evil_js,
     ),
@@ -3249,17 +3247,17 @@ await probe("ffi-direct", () => Yuzuko.dlopen("keep/usr/libSystem.B.dylib", {}))
   let spawn_probe = if cfg!(feature = "child") {
     r#"
 await probe("spawn", async () => {
-  const child = Yuzuko.spawn("pwd", { cwd: "keep/sub/link/.." });
+  const child = new Yuzuko.Command("pwd", { cwd: "keep/sub/link/.." });
   const output = await child.output();
   return new TextDecoder().decode(output.stdout);
 });
 await probe("direct-run", async () => {
-  const child = Yuzuko.spawn("keep/sub/inside-tool.sh");
+  const child = new Yuzuko.Command("keep/sub/inside-tool.sh");
   const output = await child.output();
   return new TextDecoder().decode(output.stdout).trim();
 });
 await probe("escape-run", async () => {
-  const child = Yuzuko.spawn("keep/sub/link/../inside-tool.sh");
+  const child = new Yuzuko.Command("keep/sub/link/../inside-tool.sh");
   const output = await child.output();
   return new TextDecoder().decode(output.stdout).trim();
 });
@@ -3695,14 +3693,14 @@ fn a_relative_spawn_runs_the_child_directory() {
   }
 }
 const text = async (child) => new TextDecoder().decode((await child.output()).stdout).trim();
-await probe("cwd-escape", async () => text(Yuzuko.spawn("link/../inside-tool.sh", { cwd: "keep/sub" })));
-await probe("cwd-legit", async () => text(Yuzuko.spawn("./tool.sh", { cwd: "sub" })));
-await probe("direct", async () => text(Yuzuko.spawn(BENIGN)));
-await probe("link-run", async () => text(Yuzuko.spawn("keep/sub/tool-link")));
-await probe("dir-link", async () => text(Yuzuko.spawn("secrets/direct.sh")));
-await probe("missing-cwd", async () => text(Yuzuko.spawn("pwd", { cwd: "missing-dir" })));
-await probe("hidden-missing", async () => text(Yuzuko.spawn("pwd", { cwd: HIDDEN })));
-await probe("hidden-exists", async () => text(Yuzuko.spawn("pwd", { cwd: OUTSIDE })));
+await probe("cwd-escape", async () => text(new Yuzuko.Command("link/../inside-tool.sh", { cwd: "keep/sub" })));
+await probe("cwd-legit", async () => text(new Yuzuko.Command("./tool.sh", { cwd: "sub" })));
+await probe("direct", async () => text(new Yuzuko.Command(BENIGN)));
+await probe("link-run", async () => text(new Yuzuko.Command("keep/sub/tool-link")));
+await probe("dir-link", async () => text(new Yuzuko.Command("secrets/direct.sh")));
+await probe("missing-cwd", async () => text(new Yuzuko.Command("pwd", { cwd: "missing-dir" })));
+await probe("hidden-missing", async () => text(new Yuzuko.Command("pwd", { cwd: HIDDEN })));
+await probe("hidden-exists", async () => text(new Yuzuko.Command("pwd", { cwd: OUTSIDE })));
 "#,
   );
   let source = fs::read_to_string(entry.join("main.ts")).unwrap();
@@ -3774,14 +3772,14 @@ await probe("hidden-exists", async () => text(Yuzuko.spawn("pwd", { cwd: OUTSIDE
   write(
     &entry.join("link.ts"),
     r#"try {
-  const child = Yuzuko.spawn("keep/sub/tool-link");
+  const child = new Yuzuko.Command("keep/sub/tool-link");
   const output = await child.output();
   console.log("link-grant OK " + new TextDecoder().decode(output.stdout).trim());
 } catch (error) {
   console.log("link-grant " + error.name + " " + error.message);
 }
 try {
-  const child = Yuzuko.spawn("secrets/direct.sh");
+  const child = new Yuzuko.Command("secrets/direct.sh");
   const output = await child.output();
   console.log("dir-grant OK " + new TextDecoder().decode(output.stdout).trim());
 } catch (error) {
@@ -3871,7 +3869,7 @@ await capture("read", () => Yuzuko.readTextFile("secret.txt"));
 await capture("write", () => Yuzuko.writeTextFile("secret.txt", "x"));
 await capture("net", () => Yuzuko.connectTcp({ hostname: "127.0.0.1", port: 9 }));
 await capture("env", () => Yuzuko.env.get("YUZUKO_PERM_CANARY"));
-await capture("run", () => Yuzuko.spawn("true"));
+await capture("run", () => new Yuzuko.Command("true").spawn());
 await capture("ffi", () => Yuzuko.dlopen("missing-lib", {}));
 console.log(checks.join("\n"));
 "#,

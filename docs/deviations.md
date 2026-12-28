@@ -140,12 +140,12 @@ When one registered observer's buffer is empty, later observers in the same task
 - The denial names the requested path, and an import rejection names the path the importer wrote.
 - `data:` and `blob:` worker scripts are not a read check.
 - Each redirect that `fetch`, `XMLHttpRequest`, or `importScripts` follows is checked again, and a denied hop throws `NotCapable`.
-- `spawn` requires env access for the whole environment.
+- Starting a child process requires env access for the whole environment.
 - A bare run rule matches only a bare command name, and only the executable that name had on `PATH` when the policy was installed.
 - A command with no separator does not match a path rule.
 - A path run rule matches the file the operating system would execute.
 - A prompt answer for a command that contains a separator stores the absolute path resolved when the answer is read, and a later check uses that stored path.
-- `spawn` rejects an `LD_` or `DYLD_` variable unless `run` is granted as a whole.
+- Starting a child process rejects an `LD_` or `DYLD_` variable unless `run` is granted as a whole.
 - A rule for the collapsed path does not match when `..` follows a symlink and would run a different file.
 - A grant of a symlink does not run a different target.
 - A relative program is resolved from `options.cwd` when that option is set.
@@ -1345,7 +1345,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - `Yuzuko.listenTcp`, `Yuzuko.connectTcp`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` are present when it includes `tcp`.
 - `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` are present when it includes `http`.
 - `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` are present when it includes `signal`.
-- `Yuzuko.spawn` and `Yuzuko.Child` are present when it includes `child`.
+- `Yuzuko.Command` and `Yuzuko.ChildProcess` are present when it includes `child`.
 - `Yuzuko.dlopen` and `Yuzuko.Library` are present when it includes `ffi`.
 - `OffscreenCanvas` is present when it includes `window`.
 - Canvas 2D, `FontFace`, and `DOMMatrix` are present when it includes `canvas`.
@@ -1728,7 +1728,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 
 ### Child processes
 
-- `Yuzuko.spawn` and `Yuzuko.Child` are on `Yuzuko` when the `child` feature is enabled, on the main realm and in a dedicated worker.
+- `Yuzuko.Command` and `Yuzuko.ChildProcess` are on `Yuzuko` when the `child` feature is enabled, on the main realm and in a dedicated worker.
 - An `AudioWorklet` processor realm does not have them.
 - There is no shell.
 - A sandboxed process throws `NotCapable` when the program, the working directory, an environment overlay, or env access for the whole environment is not granted.

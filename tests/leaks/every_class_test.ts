@@ -364,11 +364,15 @@ const rows: Record<string, Create> = {
     }).getReader().read();
     return request;
   },
-  "Yuzuko.Child": async () => {
-    const child = yuzuko.spawn(yuzuko.execPath(), { args: ["help"] });
+  "Yuzuko.ChildProcess": async () => {
+    const child = new yuzuko.Command(yuzuko.execPath(), {
+      args: ["help"],
+      stdout: "null",
+    }).spawn();
     await child.status;
     return child;
   },
+  "Yuzuko.Command": () => new yuzuko.Command(yuzuko.execPath()),
   "Yuzuko.Datagram": () => {
     const socket = yuzuko.listenDatagram({ hostname: "127.0.0.1", port: 0 });
     socket.close();
@@ -648,19 +652,21 @@ const rows: Record<string, Create> = {
     return decoder;
   },
   "a child process status": async () => {
-    const child = yuzuko.spawn(yuzuko.execPath(), { args: ["help"] });
+    const child = new yuzuko.Command(yuzuko.execPath(), {
+      args: ["help"],
+      stdout: "null",
+    }).spawn();
     (child.status as Any).child = child;
     await child.status;
     return child;
   },
-  "a child process output": async () => {
-    const child = yuzuko.spawn(yuzuko.execPath(), {
+  "a child process stream": async () => {
+    const child = new yuzuko.Command(yuzuko.execPath(), {
       args: ["help"],
-      stdout: "collect",
-    });
-    const output = child.output();
-    (output as Any).child = child;
-    await output;
+      stdout: "piped",
+    }).spawn();
+    (child.stdout as Any).child = child;
+    await child.output();
     return child;
   },
   "a foreign library": () => {

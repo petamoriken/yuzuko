@@ -1,6 +1,7 @@
 //! V8 platform that delivers foreground tasks to the runtime event loop.
 
 use std::any::Any;
+use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
@@ -45,11 +46,12 @@ pub struct TaskQueue {
   /// decoder continuation cannot empty the output ring. A due animation
   /// frame still runs first: the event loop checks that before either queue.
   jobs: Mutex<PendingJobs>,
-  /// Background jobs that have not finished yet.
-  job_count: AtomicUsize,
 }
 
 struct PendingJobs {
+  running: HashSet<u64>,
+  /// Running jobs that do not keep the event loop alive.
+  unreferenced: HashSet<u64>,
   urgent: VecDeque<(u64, Box<dyn Any + Send>)>,
   ready: VecDeque<(u64, Box<dyn Any + Send>)>,
 }
@@ -67,15 +69,28 @@ impl TaskQueue {
       waker: Mutex::new(None),
       io_waker: Mutex::new(None),
       jobs: Mutex::new(PendingJobs {
+        running: HashSet::new(),
+        unreferenced: HashSet::new(),
         urgent: VecDeque::new(),
         ready: VecDeque::new(),
       }),
-      job_count: AtomicUsize::new(0),
     })
   }
 
-  pub fn job_started(&self) {
-    self.job_count.fetch_add(1, Ordering::SeqCst);
+  pub fn job_started(&self, id: u64) {
+    let mut jobs = self.jobs.lock().expect("job queue");
+    jobs.running.insert(id);
+  }
+
+  /// Whether the job `id` keeps the event loop alive. A finished job is left
+  /// alone.
+  pub(crate) fn set_job_referenced(&self, id: u64, referenced: bool) {
+    let mut jobs = self.jobs.lock().expect("job queue");
+    if referenced {
+      jobs.unreferenced.remove(&id);
+    } else if jobs.running.contains(&id) {
+      jobs.unreferenced.insert(id);
+    }
   }
 
   /// Queues `value` for the main thread and wakes the event loop.
@@ -104,7 +119,8 @@ impl TaskQueue {
       } else {
         jobs.ready.push_back((id, value));
       }
-      self.job_count.fetch_sub(1, Ordering::SeqCst);
+      jobs.running.remove(&id);
+      jobs.unreferenced.remove(&id);
       self.cvar.notify_one();
     }
     self.wake_host();
@@ -123,7 +139,7 @@ impl TaskQueue {
 
   pub fn jobs_pending(&self) -> bool {
     let jobs = self.jobs.lock().expect("job queue");
-    self.job_count.load(Ordering::SeqCst) > 0
+    jobs.running.len() > jobs.unreferenced.len()
       || !jobs.urgent.is_empty()
       || !jobs.ready.is_empty()
   }

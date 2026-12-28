@@ -176,7 +176,7 @@ These names are compiled into every build. They are not Cargo features.
 | `tcp` | `Yuzuko.listenTcp`, `Yuzuko.connectTcp`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.TcpListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
 | `http` | `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | |
 | `signal` | `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` | |
-| `child` | `Yuzuko.spawn` and `Yuzuko.Child` | |
+| `child` | `Yuzuko.Command` and `Yuzuko.ChildProcess` | |
 | `ffi` | `Yuzuko.dlopen` and `Yuzuko.Library` | |
 | `window` | `Yuzuko.Window`, `Screen`, pointer events including `pointerrawupdate`, key, and the other input events, the application menu, tray, dock, clipboard, gamepad, and screen Wake Lock. `OffscreenCanvas` is installed here | |
 | `accessibility` | `Yuzuko.AccessibleNode`, `Yuzuko.ComputedAccessibleNode`, `WindowSurface.attachAccessibleRoot`, `WindowSurface.accessibleRoot`, and `Window.getComputedAccessibleNode` | `window` |
@@ -799,7 +799,7 @@ On Windows the name comparison is case-insensitive. On the other targets it is c
 
 Inheriting the environment requires a whole-environment grant without individual denies.
 
-`spawn` checks each name in `options.env`. Creating the child also requires env access for the whole environment when `options.clearEnv` is not `true`, because the child inherits every variable the overlay does not replace. `clearEnv: true` does not require that whole-environment grant. An omitted `env` without `clearEnv: true` is that same whole-environment check.
+Starting a child process checks each name in `options.env`. Creating the child also requires env access for the whole environment when `options.clearEnv` is not `true`, because the child inherits every variable the overlay does not replace. `clearEnv: true` does not require that whole-environment grant. An omitted `env` without `clearEnv: true` is that same whole-environment check.
 
 ### Run rule matching
 
@@ -809,9 +809,9 @@ A command that contains no `/` or `\` does not match a path rule, including when
 
 A bare name grant is the executable that name finds on `PATH` when the policy is installed. On Windows a name with no extension is looked up as that name with `.exe` appended. A relative `PATH` entry is joined to the current directory at that moment.
 
-`spawn` resolves a bare command again with the `PATH` the child will have after `options.env` replaces or removes `PATH`. A relative entry in that `PATH` is joined to the child's directory. The child runs only when that file is the one the grant names, and the operating system receives that absolute path.
+Starting a child resolves a bare command again with the `PATH` the child will have after `options.env` replaces or removes `PATH`. A relative entry in that `PATH` is joined to the child's directory. The child runs only when that file is the one the grant names, and the operating system receives that absolute path.
 
-A `PATH` that names a different file does not run it. When the child's `PATH` does not name the command, `spawn` throws `NotCapable` and does not ask the operating system to search. `query` of a bare command reports the name rule and does not resolve `PATH`.
+A `PATH` that names a different file does not run it. When the child's `PATH` does not name the command, the call throws `NotCapable` and does not ask the operating system to search. `query` of a bare command reports the name rule and does not resolve `PATH`.
 
 A command that contains a separator matches only a path rule for that normalized path. An allow matches the file the operating system would execute. A rule for another path does not match.
 
@@ -819,11 +819,11 @@ That includes the path left after collapsing `..`, a symlink whose target is a d
 
 A sticky deny of a path also stores that executed file, resolved when the rule is stored, so a deny of a symlink denies the file it names. An allow of the symlink does not allow that other file. A prompt answer for such a command stores the absolute path resolved when the answer is read, as described above, and a later check uses that stored path. When `options.cwd` is set, a relative command is resolved from that directory, because that is the directory the operating system uses.
 
-### Spawn checks
+### Child process checks
 
-`spawn` resolves a command that contains `/` or `\` once. The run check and the operating system use that absolute file, so a symlink changed after the check does not change the program. The prompt names that file. The `NotCapable` message names the caller's command, so it does not reveal where a symlink leads.
+A command that contains `/` or `\` is resolved once. The run check and the operating system use that absolute file, so a symlink changed after the check does not change the program. The prompt names that file. The `NotCapable` message names the caller's command, so it does not reveal where a symlink leads.
 
-`spawn` checks read access to `options.cwd` when that directory is set, then the program, then each environment name in `options.env`, then env access for the whole environment unless `options.clearEnv` is `true`. Whether `cwd` exists is checked after those permissions, so a missing grant does not reveal whether the directory exists. A relative `options.cwd` is joined to the current directory before that read check, and the child uses that absolute directory.
+Starting a child checks read access to `options.cwd` when that directory is set, then the program, then each environment name in `options.env`, then env access for the whole environment unless `options.clearEnv` is `true`. Whether `cwd` exists is checked after those permissions, so a missing grant does not reveal whether the directory exists. A relative `options.cwd` is joined to the current directory before that read check, and the child uses that absolute directory.
 
 The child is created after those checks succeed. The inherited environment and search path are captured together before the checks. The child receives that snapshot with the validated overlay.
 
@@ -831,7 +831,7 @@ When `run` is not granted as a whole, a command that contains `/` or `\` is pass
 
 ### Loader environment variables
 
-When `run` is not granted as a whole, `spawn` rejects the child if the environment it will receive contains a variable whose name begins with `LD_` or `DYLD_`. The prefix comparison ignores ASCII case. An empty value is still present. Setting the variable to `null` in `options.env` removes it.
+When `run` is not granted as a whole, the child is rejected if the environment it will receive contains a variable whose name begins with `LD_` or `DYLD_`. The prefix comparison ignores ASCII case. An empty value is still present.
 
 `clearEnv: true` removes every inherited variable before that check, so a variable present only in the parent environment does not reject the child. A name `options.env` sets is still present, including an empty value. The denial is the unscoped run message. `--allow-run` with no list and `--allow-all` grant `run` as a whole and accept those variables.
 
@@ -5311,145 +5311,47 @@ If the operating system does not accept the signal, or the delivery is not queue
 
 ## Child processes
 
-The `child` feature installs `Yuzuko.spawn` and `Yuzuko.Child` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent.
+The `child` feature installs `Yuzuko.Command` and `Yuzuko.ChildProcess` on the main realm and in a dedicated worker, shaped as `Deno.Command` and `Deno.ChildProcess`. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent. There is no `Yuzuko.spawn`.
 
-`spawn` checks the run permission, read access to `cwd`, each name in `env`, and, unless `clearEnv` is `true`, env access for the whole environment, as specified in Permissions. The feature does not enable `window`.
+`new Yuzuko.Command(command, options)` only keeps its arguments. `command` is a non-empty string or a `file:` URL, and no shell is used. It and the options are checked when a method starts the process:
 
-The names are not on `globalThis`. `Yuzuko.spawn` is not a constructor. `new Yuzuko.Child()` throws `TypeError` with `Illegal constructor`.
+- `spawn()` returns a `ChildProcess`. Each of the three streams is `"inherit"` unless an option names another mode.
+- `output()` returns a promise for the exit and the collected streams. `stdin` is `"null"`, and `stdout` and `stderr` are `"piped"`, unless an option names another mode.
+- `outputSync()` returns the same value and blocks the thread until the child exits. It ignores `signal`.
 
-### spawn arguments
+`output()` and `outputSync()` throw `TypeError` when `stdin` is `"piped"`. Starting a process checks the run permission, read access to `cwd`, each name in `env`, and, unless `clearEnv` is `true`, env access for the whole environment, as specified in Permissions.
 
-`Yuzuko.spawn(command, options)` has length 1. Fewer arguments throw `TypeError` with `Not enough arguments`. Extra arguments are ignored.
+### Command options
 
-`command` must be a non-empty string primitive. The call does not use `ToString`. Any other type throws `TypeError` with `The command must be a string.` An empty string throws `TypeError` with `The command must not be empty.` `options` may be omitted, `null`, or `undefined`.
+- `args` is an array of at most 4096 strings.
+- `stdin`, `stdout`, and `stderr` are each `"piped"`, `"inherit"`, or `"null"`.
+- `env` is an object of strings, laid over the inherited environment. `clearEnv: true` starts from an empty environment.
+- `cwd` is a string or a `file:` URL. The empty string inherits the current directory.
+- `uid` and `gid` are integers from 0 through 4294967295. On Windows a present id throws `Yuzuko.errors.NotSupported`.
+- `signal` is an `AbortSignal`. Aborting it sends `SIGTERM`. An already aborted signal ends the child as soon as it is created.
+- `detached: true` starts the child in a new session on Unix, and in a new process group without a console on Windows.
+- `windowsRawArguments: true` passes the arguments to a Windows child without quoting.
 
-Omitted options pass no arguments and use the default streams, environment, and directory. Any other value that is not an object, including an array, throws `TypeError` with `Options must be an object.` A getter that throws throws that exception.
+A value of another type throws `TypeError`, and a string is not converted from another value. A `null` or `undefined` option is the same as an omitted one. A `cwd` that is missing throws `NotFound`, and one that is not a directory throws `NotADirectory`. A failure to create the process throws the class Deno uses for that operating-system error, with `The child process could not be started.`
 
-- `options.args` may be omitted, `null`, or `undefined`, and then the child receives no arguments. Otherwise it must be an array of at most 4096 string primitives. Any other value throws `TypeError` with `The arguments must be an array of strings.`
-- More than 4096 arguments throws `TypeError` with `There are too many arguments.`
-- A `command` or argument that contains a null character throws `TypeError` with `The command and arguments must not contain a null character.`
-- Fields other than `args`, `stdin`, `stdout`, `stderr`, `env`, `cwd`, `clearEnv`, `uid`, `gid`, and `signal` are ignored and are not read.
+### Child process
 
-`options.stdin` may be omitted, `null`, or `undefined`, and then standard input is `"null"`. Otherwise it must be the string primitive `"null"`, `"inherit"`, or `"piped"`. The call does not use `ToString`.
+- `pid` is the process id, which stays after the exit.
+- `status` is one promise for `{ success, code, signal }`.
+- `stdin` is a `WritableStream` of bytes. A chunk that is not a buffer source, and a failed write, error it and close the pipe.
+- `stdout` and `stderr` are byte `ReadableStream`s with `arrayBuffer()`, `bytes()`, `json()`, and `text()`.
+- `output()` resolves the exit and whatever the piped streams have left. It rejects with `TypeError` when one of them is locked.
+- `kill(signo)` sends `SIGTERM` unless it is given a signal name or number. It throws `TypeError` after the exit has been delivered.
+- `ref()` and `unref()` choose whether the child, and a pending read or write of its pipes, keeps the event loop alive.
+- `await using` sends `SIGTERM` and waits for the exit.
 
-Any other value, including `"collect"`, throws `TypeError` with `The standard input must be "null", "inherit", or "piped".` `options.stdout` and `options.stderr` may be omitted, `null`, or `undefined`, and then that stream is `"collect"`. Otherwise each must be the string primitive `"null"`, `"inherit"`, `"piped"`, or `"collect"`. The call does not use `ToString`. Any other value throws `TypeError` with `The standard stream must be "null", "inherit", "piped", or "collect".`
+Reading `stdin`, `stdout`, or `stderr` of a stream that is not `"piped"` throws `TypeError`, as does reading `output.stdout` or `output.stderr`.
 
-The stream modes are:
+`code` is the exit status, or 128 plus the signal number when a signal ended the child. `signal` is the signal's name, or `null`. `success` is `true` for status 0. On Windows `signal` is `null`, and `kill` accepts only `"SIGKILL"`, `"SIGTERM"`, 9, and 15, each of which terminates the process with status 1. Another value throws `Yuzuko.errors.NotSupported`.
 
-- `"null"` closes that stream.
-- `"inherit"` uses the parent's stream.
-- `"piped"` connects a pipe.
-- `"collect"` connects a pipe that the runtime reads.
+Collected output has no size limit. A child whose piped output is not read blocks when the pipe fills.
 
-### Child environment
-
-`options.env` may be omitted, `null`, or `undefined`. Otherwise it must be an object and not an array. Any other value throws `TypeError` with `The environment must be an object.` Own enumerable string keys overlay the inherited environment.
-
-`options.clearEnv` may be omitted, `null`, `undefined`, or `false`, and then the environment is not cleared. The boolean primitive `true` clears it before those keys are applied. The call does not use `ToBoolean`. Any other value throws `TypeError` with `clearEnv must be a boolean.` When `clearEnv` is `true`, each assigned name is checked and the whole environment is not, and a removal on that empty environment does nothing. Otherwise creating the child requires env access for the whole environment, including when `env` is omitted and when the object replaces only some names, because the child inherits every variable the overlay does not replace.
-
-Names inherited from the prototype are ignored, and so are symbol keys. A key follows `Yuzuko.env`: a non-empty string with no `=` and no NUL. The call does not use `ToString`. An empty name throws `TypeError` with `The name must not be empty.` A name containing `=` or NUL throws `TypeError` with `The name must not contain `=` or NUL.` A value must be a string primitive or `null`.
-
-`null` removes that name. A string sets it. Removals are applied before assignments, so on Windows, where names are case-insensitive, a removed spelling still ends as the assigned value when both are present. `undefined` or any other value throws `TypeError` with `The value must be a string or null.` A string containing NUL throws `TypeError` with `The value must not contain NUL.` `options.uid` and `options.gid` may be omitted, `null`, or `undefined`, and then that id is unchanged.
-
-### User and group IDs
-
-A present value must be a number primitive and an integer from 0 through 4294967295. The call does not use `ToNumber`. Any other value throws `TypeError` with `The user id must be an integer from 0 through 4294967295.` or `The group id must be an integer from 0 through 4294967295.` On Windows a present id throws `Yuzuko.errors.NotSupported` with `Windows cannot set a user or group id.` before the process is created.
-
-The number is checked first, so a value such as `-1` is `TypeError` on every operating system. On Unix the id is passed to the child. An operating-system denial uses the spawn error class. There is no permission beyond `run`.
-
-### Spawn abort signal
-
-`options.signal` may be omitted, `null`, or `undefined`. Otherwise it must be a host `AbortSignal`. `Symbol.hasInstance` and the instance's prototype are not consulted. Any other value throws `TypeError` with `The signal must be an AbortSignal.` A host signal is still accepted when `Symbol.hasInstance` returns false and when its prototype is null.
-
-`aborted` is the getter captured from `AbortSignal.prototype` when the realm is installed. A replaced accessor is not read. When that value is the boolean `true`, `spawn` throws `DOMException` `AbortError` with `The signal has already been aborted.` and does not create the process. The call does not use `ToBoolean`.
-
-After a successful spawn, `abort` terminates the child the same way as `kill()` with no argument. If adding that listener throws, the child is terminated and `spawn` throws that exception. The `Child` object is not returned.
-
-### Child working directory
-
-`options.cwd` may be omitted, `null`, `undefined`, or `""`, and then the child inherits the current directory. Otherwise it is a string or a `file:` URL, checked the same way as `Yuzuko.chdir`. A value that is neither throws `TypeError` with `The path must be a string or a file URL.`
-
-- A URL that is not `file:` throws `TypeError` with `The URL scheme must be file.`
-- An invalid URL throws `TypeError` with `The URL is invalid.`
-- A `file:` URL that is not a path throws `TypeError` with `The file URL is invalid.`
-- A path containing NUL throws `TypeError` with `The path must not contain NUL.`
-- A relative path is joined to the process current directory before the read check, and the child uses that absolute directory.
-
-The path must already be a directory. A missing path throws `NotFound` with `The directory was not found.` A path that is not a directory throws `NotADirectory` with `The path is not a directory.` These failures are not `DOMException`.
-
-### Process creation and lifetime
-
-Any other failure to create the process throws the class Deno uses for that operating-system error, with `The child process could not be started.` `InvalidInput` throws `TypeError`. A kind Deno leaves as a generic error throws `Error`. When Deno would set `code`, that property is set. The message does not include operating-system text.
-
-The call does not use a shell.
-
-The call blocks only while the operating system creates the process. If that fails, no child remains. JavaScript signal listeners are not installed in the child.
-
-A running child keeps the event loop alive until it has exited. A collected stream keeps it alive until that collection finishes. A piped read or write keeps it alive until that promise settles.
-
-If a pipe fills and the caller does not read it, or a piped standard input stays open while the child reads until the end of input, the child blocks, and `status()` and `output()` wait until the caller reads, closes standard input, or kills the process.
-
-Realm shutdown terminates any child that is still running. Dropping the `Child` object does not terminate the process. It does close a piped standard input that is still open.
-
-### Child streams
-
-The returned `Child` has `pid`, the process id as a number, including after the child has exited. `stdinMode`, `stdoutMode`, and `stderrMode` are those mode strings.
-
-`pid`, each mode, `stdin`, `stdout`, and `stderr` are getters with no setter. In strict mode, assigning one throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. The child is not frozen.
-
-`stdin` is a `WritableStream` when standard input is `"piped"`, and `null` otherwise. `stdout` and `stderr` are each a `ReadableStream` when that stream is `"piped"`, and `null` otherwise. Each read of one of those getters returns the same stream.
-
-A pull reads at most 16384 bytes. Piped streams have no byte cap. A chunk that is not a buffer source errors the writable stream with `TypeError` `The data must be a BufferSource.` A write that returns no bytes errors it with `TypeError` `The write wrote no bytes.` Closing or aborting the writable stream closes standard input.
-
-Canceling `stdout` or `stderr` closes the host end of that pipe, so a later write by the child fails. A read already waiting keeps the pipe open until it returns.
-
-The getters throw `TypeError` with `illegal invocation` when the receiver is not a `Child`. The receiver is recognized by its host brand. `Symbol.hasInstance` and the instance's prototype are not consulted. A host `Child` is still accepted when `Symbol.hasInstance` returns false and when its prototype is null. `Object.create(Child.prototype)` throws.
-
-#### BufferSource recognition for child streams
-
-A chunk is a `BufferSource` by its internal slot. The kind of a `TypedArray` is the string returned by the `Symbol.toStringTag` getter captured from the prototype of `Uint8Array.prototype` when the realm is installed. Calling that getter reads the typed array name.
-
-`"Uint8Array"` uses the value itself. Any other string is another typed array view. `undefined` means it is not a `TypedArray`. A replaced accessor and an own `Symbol.toStringTag` are not read.
-
-A `DataView` is a value for which the `ArrayBuffer.isView` captured at that time returns true and that name is absent. An `ArrayBuffer` and a `SharedArrayBuffer` are recognized by the `byteLength` getters captured from their prototypes. Calling a getter reads the buffer slot. A replaced `ArrayBuffer.isView` and a replaced getter are not read.
-
-`Symbol.hasInstance` and the prototype are not consulted. A view or buffer is still accepted when its prototype is null. An object that only inherits those prototypes, or that only defines an own `Symbol.toStringTag`, is not a `BufferSource` and errors the writable stream with `TypeError` `The data must be a BufferSource.` The stream constructors, `Uint8Array`, `TypeError`, `ArrayBuffer.isView`, and the controller methods are captured when the realm is installed. Replacing those globals does not change the stream or the chunk conversion.
-
-#### Reading and writing piped streams
-
-`readStdout(buffer)` and `readStderr(buffer)` have length 1. `buffer` is a `BufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, or a view, including a view with a byte offset. Any other value throws `TypeError` with `The data must be a BufferSource.` A detached buffer throws `The buffer is detached.` A buffer longer than 2147483647 bytes throws `The buffer is too large.` Those checks throw before a promise is returned.
-
-A zero-length buffer resolves `0` and does not read. Otherwise the promise resolves the number of bytes written into `buffer`, or `null` at the end of the stream. A later read after the end resolves `null` again.
-
-One read can wait on each stream. A second read throws `TypeError` with `A read is already waiting.` When that stream is not `"piped"`, the call throws `TypeError` with `The standard output is not piped.` or `The standard error is not piped.` A read failure rejects `Error` with `The bytes could not be read.` and does not terminate the process. If the promise cannot be created, the call throws `TypeError` with `The bytes could not be read.`
-
-`writeStdin(data)` has length 1. `data` uses those same `BufferSource` checks, which throw before a promise is returned. The bytes are copied before the call returns. The promise resolves the number of bytes written.
-
-One write can wait. A second write throws `TypeError` with `A write is already waiting.` When standard input is not `"piped"`, the call throws `TypeError` with `The standard input is not piped.` After it has been closed, a write throws `TypeError` with `The standard input is closed.` A write failure rejects `Error` with `The bytes could not be written.` If the promise cannot be created, the call throws `TypeError` with `The bytes could not be written.` `closeStdin()` has length 0.
-
-It closes a piped standard input. A second call throws `TypeError` with `The standard input is closed.` When standard input is not `"piped"`, it throws `TypeError` with `The standard input is not piped.` A write that is already waiting finishes, and the pipe then closes.
-
-#### Child output, status, and kill
-
-`output()` has length 0. It returns a promise for `{ code, signal, stdout, stderr }` when neither standard output nor standard error is `"piped"`. The object is frozen. `stdout` and `stderr` stay writable views.
-
-A piped standard input still allows `output()`. When either of those two streams is `"piped"`, `output()` throws `TypeError` with `The child output is not collected.` A second call returns the same promise.
-
-`code` is the exit status, or `null` when the process was terminated by a signal. `signal` is that signal's number, or `null` when the process exited. On Windows `signal` is always `null`.
-
-`stdout` and `stderr` are `Uint8Array` values. A `"collect"` stream holds the bytes and is limited to 1048576 bytes. A `"null"` or `"inherit"` stream is an empty `Uint8Array`. A larger collected stream terminates the process and rejects `output()` and `status()` with `Error` `The child output is too large.` Another collection failure rejects with `Error` `The child process failed.` If the promise cannot be created, `output()` throws `TypeError` with `The child process failed.`
-
-`status()` has length 0. It returns a promise for a frozen `{ code, signal }` with the same `code` and `signal` rules. A second call returns the same promise. It does not read the pipes.
-
-If the promise cannot be created, `status()` throws `TypeError` with `The child process failed.` `kill(signal)` has length 0. An omitted argument or `undefined` terminates a running process and does nothing when the process has already exited. Calling it again succeeds.
-
-On Unix that call sends `SIGKILL`. On Windows it calls `TerminateProcess` with exit code 1.
-
-A present argument must be a string primitive. `null` or any other value throws `TypeError` with `The signal must be a string.` The name is checked even after the process has exited. On Unix the name is one of the catchable signals, or `SIGKILL`, `SIGSTOP`, or `SIGABRT`.
-
-Any other name throws `TypeError` with `The signal is not supported.` On Windows `"SIGKILL"` and `"SIGTERM"` call `TerminateProcess` with exit code 1. Any other string, including `"SIGINT"`, throws `Yuzuko.errors.NotSupported` with `Windows cannot signal a child with this signal.` Killing the process closes its pipes, so a blocked read ends.
-
-`output()`, `status()`, `kill()`, `readStdout`, `readStderr`, `writeStdin`, and `closeStdin` throw `TypeError` with `illegal invocation` when the receiver is not a `Child`.
+A child keeps running when the program that started it ends, or when its worker is terminated. `Yuzuko.ChildProcess` cannot be constructed, and its members throw `TypeError` for another receiver.
 
 ## Foreign functions
 

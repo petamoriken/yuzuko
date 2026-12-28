@@ -1,15 +1,11 @@
-//! Optional `Yuzuko` child processes.
+//! Optional `Yuzuko.Command` child processes, shaped as `Deno.Command`.
 //!
-//! The `child` feature installs `spawn` and `Child` on the main realm and on
-//! a dedicated worker. The operating-system process is created on the caller
-//! thread. Collected output and piped reads and writes use the host pool.
-//! Waiting for the child to exit uses its own thread, so a full pool of
-//! children that are blocked on standard input does not stop the writes that
-//! would let them exit. Promises settle on that realm's event loop.
-//!
-//! A pipe that fills, or a piped standard input left open while the child
-//! reads until the end, blocks the child. `status` and `output` then wait
-//! until the caller reads, closes standard input, or kills the process.
+//! The `child` feature installs `Command` and `ChildProcess` on the main realm
+//! and on a dedicated worker. The operating-system process is created on the
+//! caller thread. Piped reads and writes use the host pool. Waiting for the
+//! child to exit, and collecting for `output()`, uses its own thread, so a
+//! full pool of children that are blocked on standard input does not stop the
+//! writes that would let them exit.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,18 +15,16 @@ use std::process::{
   Child as StdChild, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus,
   Stdio,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use yuzuko_macros::op;
 
 use crate::op::{Js, OpError, OpException, wrap_instance};
 
-const MAX_OUTPUT: usize = 1_048_576;
 const MAX_ARGS: u32 = 4096;
 const MAX_BUFFER: usize = 2_147_483_647;
 
-const ARITY: &str = "Not enough arguments";
 const COMMAND_TYPE: &str = "The command must be a string.";
 const COMMAND_EMPTY: &str = "The command must not be empty.";
 const OPTIONS: &str = "Options must be an object.";
@@ -41,11 +35,9 @@ const NUL: &str =
   "The command and arguments must not contain a null character.";
 const SPAWN_FAIL: &str = "The child process could not be started.";
 const FAILED: &str = "The child process failed.";
-const TOO_LARGE: &str = "The child output is too large.";
-const NOT_COLLECTED: &str = "The child output is not collected.";
-const STDIN_MODE: &str =
-  "The standard input must be \"null\", \"inherit\", or \"piped\".";
-const STREAM_MODE: &str = "The standard stream must be \"null\", \"inherit\", \"piped\", or \"collect\".";
+const STREAM_MODE: &str =
+  "The standard stream must be \"null\", \"inherit\", or \"piped\".";
+const OUTPUT_STDIN: &str = "Piped stdin is not supported for this function, use `Yuzuko.Command().spawn()` instead";
 const STDIN_NOT_PIPED: &str = "The standard input is not piped.";
 const STDOUT_NOT_PIPED: &str = "The standard output is not piped.";
 const STDERR_NOT_PIPED: &str = "The standard error is not piped.";
@@ -61,7 +53,7 @@ const ENV_TYPE: &str = "The environment must be an object.";
 const NAME_TYPE: &str = "The name must be a string.";
 const NAME_EMPTY: &str = "The name must not be empty.";
 const NAME_RESERVED: &str = "The name must not contain `=` or NUL.";
-const VALUE_TYPE: &str = "The value must be a string or null.";
+const VALUE_TYPE: &str = "The value must be a string.";
 const VALUE_NUL: &str = "The value must not contain NUL.";
 const PATH_TYPE: &str = "The path must be a string or a file URL.";
 const PATH_SCHEME: &str = "The URL scheme must be file.";
@@ -70,14 +62,14 @@ const PATH_FILE: &str = "The file URL is invalid.";
 const PATH_NUL: &str = "The path must not contain NUL.";
 const DIR_MISSING: &str = "The directory was not found.";
 const DIR_KIND: &str = "The path is not a directory.";
-const CLEAR_ENV: &str = "clearEnv must be a boolean.";
+const BOOLEAN: &str =
+  "clearEnv, detached, and windowsRawArguments must be booleans.";
 const UID: &str = "The user id must be an integer from 0 through 4294967295.";
 const GID: &str = "The group id must be an integer from 0 through 4294967295.";
 const SIGNAL_ABORT: &str = "The signal must be an AbortSignal.";
-const ALREADY_ABORTED: &str = "The signal has already been aborted.";
-const KILL_SIGNAL: &str = "The signal must be a string.";
-#[cfg(unix)]
+const SIGNAL_TYPE: &str = "The signal must be a string or a number.";
 const KILL_UNKNOWN: &str = "The signal is not supported.";
+const TERMINATED: &str = "Child process has already terminated";
 #[cfg_attr(not(windows), allow(dead_code))]
 const WINDOWS_CHILD: &str = "Windows cannot signal a child with this signal.";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -89,8 +81,6 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 type AbortWatch = (Weak<Shared>, v8::Global<v8::Function>);
 
 thread_local! {
-  static PENDING: RefCell<HashMap<u64, Pending>> =
-    RefCell::new(HashMap::new());
   static OPEN: RefCell<HashMap<u64, Weak<Shared>>> = RefCell::new(HashMap::new());
   static ABORTS: RefCell<HashMap<u64, AbortWatch>> =
     RefCell::new(HashMap::new());
@@ -101,26 +91,24 @@ enum StdioMode {
   Null,
   Inherit,
   Piped,
-  Collect,
 }
 
 impl StdioMode {
-  fn name(self) -> &'static str {
-    match self {
-      Self::Null => "null",
-      Self::Inherit => "inherit",
-      Self::Piped => "piped",
-      Self::Collect => "collect",
-    }
-  }
-
   fn as_stdio(self) -> Stdio {
     match self {
       Self::Null => Stdio::null(),
       Self::Inherit => Stdio::inherit(),
-      Self::Piped | Self::Collect => Stdio::piped(),
+      Self::Piped => Stdio::piped(),
     }
   }
+}
+
+/// The `Command` method that starts the process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+  Spawn,
+  Output,
+  OutputSync,
 }
 
 struct IoSlot<T> {
@@ -131,37 +119,45 @@ struct IoSlot<T> {
   closed: bool,
 }
 
-struct Pending {
-  result: Option<Result<Collected, OutputError>>,
-  output_waiter: Option<v8::Global<v8::PromiseResolver>>,
-  status_waiter: Option<v8::Global<v8::PromiseResolver>>,
-  output_done: bool,
-  status_done: bool,
-}
-
 struct Collected {
   code: Option<i32>,
   signal: Option<i32>,
-  stdout: Vec<u8>,
-  stderr: Vec<u8>,
+  stdout: Option<Vec<u8>>,
+  stderr: Option<Vec<u8>>,
 }
 
-struct StatusParts {
-  code: Option<i32>,
-  signal: Option<i32>,
-}
-
-#[derive(Clone, Copy)]
-enum OutputError {
-  Failed,
-  TooLarge,
+struct Jobs {
+  referenced: bool,
+  ids: Vec<u64>,
 }
 
 struct Shared {
   live: Mutex<Option<u32>>,
+  /// The exit has been delivered to the script.
+  done: AtomicBool,
+  jobs: Mutex<Jobs>,
   stdin: Mutex<IoSlot<ChildStdin>>,
   stdout: Mutex<IoSlot<ChildStdout>>,
   stderr: Mutex<IoSlot<ChildStderr>>,
+}
+
+impl Shared {
+  /// Makes `id` follow `ref` and `unref`.
+  fn track(&self, id: u64) {
+    let mut jobs = lock(&self.jobs);
+    if !jobs.referenced {
+      crate::host::queue().set_job_referenced(id, false);
+    }
+    jobs.ids.push(id);
+  }
+
+  fn set_referenced(&self, referenced: bool) {
+    let mut jobs = lock(&self.jobs);
+    jobs.referenced = referenced;
+    for id in &jobs.ids {
+      crate::host::queue().set_job_referenced(*id, referenced);
+    }
+  }
 }
 
 struct SpawnRequest {
@@ -177,37 +173,14 @@ struct SpawnRequest {
   #[cfg_attr(windows, allow(dead_code))]
   gid: Option<u32>,
   signal: Option<v8::Global<v8::Object>>,
+  detached: bool,
+  #[cfg_attr(not(windows), allow(dead_code))]
+  windows_raw_arguments: bool,
 }
 
 struct EnvChange {
   name: String,
-  value: Option<String>,
-}
-
-struct Delivery {
-  output: Option<(
-    v8::Global<v8::PromiseResolver>,
-    Result<Collected, OutputError>,
-  )>,
-  status: Option<(
-    v8::Global<v8::PromiseResolver>,
-    Result<StatusParts, OutputError>,
-  )>,
-}
-
-impl Delivery {
-  fn empty() -> Self {
-    Self {
-      output: None,
-      status: None,
-    }
-  }
-}
-
-enum Claim<T> {
-  Ready(T),
-  Pending,
-  Missing,
+  value: String,
 }
 
 enum Target {
@@ -228,95 +201,59 @@ struct WriteDone<T> {
 
 enum Started {
   Empty,
-  Thread(std::thread::JoinHandle<Result<Vec<u8>, OutputError>>),
+  Thread(std::thread::JoinHandle<Result<Vec<u8>, ()>>),
 }
 
 #[derive(yuzuko_macros::Collected)]
-pub struct Child {
+pub struct ChildProcess {
   #[trace(skip)]
   shared: Arc<Shared>,
   #[trace(skip)]
   pid: u32,
-  #[trace(skip)]
-  id: u64,
-  #[trace(skip)]
-  collects: bool,
-  #[trace(skip)]
-  stdin_mode: StdioMode,
-  #[trace(skip)]
-  stdout_mode: StdioMode,
-  #[trace(skip)]
-  stderr_mode: StdioMode,
-  output_promise: RefCell<Option<v8::TracedReference<v8::Value>>>,
-  status_promise: RefCell<Option<v8::TracedReference<v8::Value>>>,
 }
 
-impl Drop for Child {
+impl Drop for ChildProcess {
   fn drop(&mut self) {
     release_stdin(&self.shared);
-    forget_child(self.id);
   }
 }
 
-// A promise already returned to JS can outlive its Child.
-fn forget_child(id: u64) {
-  let _ = PENDING.try_with(|table| {
-    let mut table = table.borrow_mut();
-    if let Some(slot) = table.get_mut(&id) {
-      slot.output_done |= slot.output_waiter.is_none();
-      slot.status_done |= slot.status_waiter.is_none();
-      if slot.output_done && slot.status_done {
-        table.remove(&id);
-      }
-    }
-  });
-}
-
-#[op(name = "Child")]
-impl Child {
+#[op(name = "ChildProcess")]
+impl ChildProcess {
   #[getter]
   fn pid(&self) -> u32 {
     self.pid
   }
 
-  #[getter]
-  fn stdin_mode(&self) -> &'static str {
-    self.stdin_mode.name()
+  fn kill(
+    &self,
+    scope: &mut v8::PinScope,
+    signo: Option<v8::Local<v8::Value>>,
+  ) -> Result<(), OpError> {
+    kill_child(scope, &self.shared, signo)
   }
 
-  #[getter]
-  fn stdout_mode(&self) -> &'static str {
-    self.stdout_mode.name()
+  #[rename("ref")]
+  fn ref_(&self) {
+    self.shared.set_referenced(true);
   }
 
-  #[getter]
-  fn stderr_mode(&self) -> &'static str {
-    self.stderr_mode.name()
+  fn unref(&self) {
+    self.shared.set_referenced(false);
   }
 
-  fn output(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    if !self.collects {
-      return Err(OpError::type_(NOT_COLLECTED));
-    }
-    promise_method(
-      scope,
-      &self.output_promise,
-      self.id,
-      claim_output,
-      store_output_waiter,
-      deliver_output,
-    )
+  // The rest is taken off the prototype by the script that builds the
+  // streams.
+  fn stdin_piped(&self) -> bool {
+    lock(&self.shared.stdin).piped
   }
 
-  fn status(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    promise_method(
-      scope,
-      &self.status_promise,
-      self.id,
-      claim_status,
-      store_status_waiter,
-      deliver_status,
-    )
+  fn stdout_piped(&self) -> bool {
+    lock(&self.shared.stdout).piped
+  }
+
+  fn stderr_piped(&self) -> bool {
+    lock(&self.shared.stderr).piped
   }
 
   fn read_stdout(
@@ -357,68 +294,89 @@ impl Child {
     }
     Ok(())
   }
-
-  fn kill(
-    &self,
-    scope: &mut v8::PinScope,
-    signal: Option<v8::Local<v8::Value>>,
-  ) -> Result<(), OpError> {
-    kill_child(scope, &self.shared, signal)
-  }
 }
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
-  Child::install(scope);
-  move_constructor(scope, "Child");
-  install_streams(scope);
-  let yuzuko = crate::namespace(scope, "Yuzuko");
-  define_fn(scope, yuzuko, "spawn", 1, spawn_callback);
+  ChildProcess::install(scope);
+  move_constructor(scope, "ChildProcess");
+  install_script(scope);
 }
 
+/// Lets go of the children of a realm that is ending. They keep running, as in
+/// Deno.
 pub(crate) fn clear() {
-  PENDING.with(|slots| slots.borrow_mut().clear());
   ABORTS.with(|table| table.borrow_mut().clear());
   let open = OPEN.with(|open| std::mem::take(&mut *open.borrow_mut()));
   for weak in open.into_values() {
     if let Some(shared) = weak.upgrade() {
-      signal_live(&shared);
       release_stdin(&shared);
+      shared.set_referenced(false);
     }
+  }
+}
+
+fn start_callback(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+  start: Start,
+) {
+  match start_process(scope, args.get(0), args.get(1), start) {
+    Ok(value) => ret.set(value),
+    Err(error) => OpException::throw(error, scope),
   }
 }
 
 fn spawn_callback(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
-  mut ret: v8::ReturnValue,
+  ret: v8::ReturnValue,
 ) {
-  match spawn_op(scope, &args) {
-    Ok(object) => ret.set(object.into()),
-    Err(error) => OpException::throw(error, scope),
-  }
+  start_callback(scope, args, ret, Start::Spawn);
 }
 
-fn spawn_op<'s>(
+fn output_callback(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  ret: v8::ReturnValue,
+) {
+  start_callback(scope, args, ret, Start::Output);
+}
+
+fn output_sync_callback(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  ret: v8::ReturnValue,
+) {
+  start_callback(scope, args, ret, Start::OutputSync);
+}
+
+/// Returns `[child, status]` for `spawn`, a promise for `output`, and the
+/// result for `outputSync`.
+fn start_process<'s>(
   scope: &mut v8::PinScope<'s, '_>,
-  args: &v8::FunctionCallbackArguments,
-) -> Result<v8::Local<'s, v8::Object>, OpError> {
-  if args.length() < 1 {
-    return Err(OpError::type_(ARITY));
-  }
-  let program =
-    crate::js::require_string_primitive(scope, args.get(0), COMMAND_TYPE)?;
+  command_value: v8::Local<v8::Value>,
+  options: v8::Local<v8::Value>,
+  start: Start,
+) -> Result<v8::Local<'s, v8::Value>, OpError> {
+  let program = if command_value.is_string() {
+    let program =
+      crate::js::require_string_primitive(scope, command_value, COMMAND_TYPE)?;
+    if program.contains('\0') {
+      return Err(OpError::type_(NUL));
+    }
+    program
+  } else if crate::js::is_url(scope, command_value) {
+    parse_cwd(scope, command_value)?
+      .and_then(|path| path.into_os_string().into_string().ok())
+      .ok_or_else(|| OpError::type_(PATH_FILE))?
+  } else {
+    return Err(OpError::type_(COMMAND_TYPE));
+  };
   if program.is_empty() {
     return Err(OpError::type_(COMMAND_EMPTY));
   }
-  if program.contains('\0') {
-    return Err(OpError::type_(NUL));
-  }
-  let options = if args.length() == 1 {
-    v8::undefined(scope).into()
-  } else {
-    args.get(1)
-  };
-  let mut request = read_options(scope, options)?;
+  let mut request = read_options(scope, options, start)?;
   // Join a relative directory before the read check. The child uses that
   // absolute directory, so a later chdir cannot retarget it.
   if let Some(dir) = request.cwd.as_mut() {
@@ -432,7 +390,7 @@ fn spawn_op<'s>(
     .iter()
     .map(|change| crate::permissions::SpawnEnv {
       name: &change.name,
-      value: change.value.as_deref(),
+      value: Some(&change.value),
     })
     .collect();
   let (inherited, search_path) = crate::with_env(|| {
@@ -462,7 +420,24 @@ fn spawn_op<'s>(
     ensure_directory(scope, dir)?;
   }
   let mut command = Command::new(&program);
+  #[cfg(not(windows))]
   command.args(&request.args);
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    if request.windows_raw_arguments {
+      for argument in &request.args {
+        command.raw_arg(argument);
+      }
+    } else {
+      command.args(&request.args);
+    }
+    if request.detached {
+      command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+  }
   command.stdin(request.stdin.as_stdio());
   command.stdout(request.stdout.as_stdio());
   command.stderr(request.stderr.as_stdio());
@@ -479,51 +454,74 @@ fn spawn_op<'s>(
     if let Some(gid) = request.gid {
       command.gid(gid);
     }
+    if request.detached {
+      // Safety: `setsid` is async-signal-safe.
+      unsafe {
+        command.pre_exec(|| {
+          if libc::setsid() == -1 {
+            return Err(std::io::Error::last_os_error());
+          }
+          Ok(())
+        });
+      }
+    }
   }
   let mut child = command.spawn().map_err(|error| {
     crate::errors::io_exception_message(scope, &error, SPAWN_FAIL)
   })?;
   let pid = child.id();
-  let (stdin_slot, _) = pipe_slot(request.stdin, child.stdin.take());
-  let (stdout_slot, stdout_pipe) =
-    pipe_slot(request.stdout, child.stdout.take());
-  let (stderr_slot, stderr_pipe) =
-    pipe_slot(request.stderr, child.stderr.take());
-  let collects =
-    request.stdout != StdioMode::Piped && request.stderr != StdioMode::Piped;
+  // `spawn` reads and writes the pipes from the script. The other methods
+  // collect them here.
+  let streamed = start == Start::Spawn;
+  let (stdin_slot, _) = pipe_slot(true, child.stdin.take());
+  let (stdout_slot, stdout_pipe) = pipe_slot(streamed, child.stdout.take());
+  let (stderr_slot, stderr_pipe) = pipe_slot(streamed, child.stderr.take());
   let shared = Arc::new(Shared {
     live: Mutex::new(Some(pid)),
+    done: AtomicBool::new(false),
+    jobs: Mutex::new(Jobs {
+      referenced: true,
+      ids: Vec::new(),
+    }),
     stdin: Mutex::new(stdin_slot),
     stdout: Mutex::new(stdout_slot),
     stderr: Mutex::new(stderr_slot),
   });
+  if start == Start::OutputSync {
+    let collected = collect(child, stdout_pipe, stderr_pipe, shared)
+      .map_err(|()| OpError::type_(FAILED))?;
+    return result_value(scope, collected, true)
+      .ok_or_else(|| OpError::type_(FAILED));
+  }
   let id = NEXT.fetch_add(1, Ordering::Relaxed);
-  PENDING.with(|slots| {
-    slots.borrow_mut().insert(
-      id,
-      Pending {
-        result: None,
-        output_waiter: None,
-        status_waiter: None,
-        output_done: !collects,
-        status_done: false,
-      },
-    );
-  });
   OPEN.with(|open| open.borrow_mut().insert(id, Arc::downgrade(&shared)));
-  let collect_shared = Arc::clone(&shared);
+  let resolver =
+    crate::op::try_resolver(scope).map_err(|_| OpError::type_(SPAWN_FAIL))?;
+  let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+  let resolver = v8::Global::new(scope, resolver);
   // `wait` must not occupy a host-pool thread. Stdin writes use that pool,
   // and a child that has not exited is often waiting for those bytes.
-  let outcome = Arc::new(Mutex::new(None::<Result<Collected, OutputError>>));
+  let outcome = Arc::new(Mutex::new(None::<Result<Collected, ()>>));
   let stored = Arc::clone(&outcome);
+  let exited = Arc::clone(&shared);
   let listen = crate::event_loop::jobs::listen(move |scope| {
-    let outcome = outcome
-      .lock()
-      .unwrap_or_else(|error| error.into_inner())
-      .take()
-      .unwrap_or(Err(OutputError::Failed));
-    finish_output(scope, id, outcome);
+    exited.done.store(true, Ordering::SeqCst);
+    OPEN.with(|open| open.borrow_mut().remove(&id));
+    ABORTS.with(|table| table.borrow_mut().remove(&id));
+    let outcome = lock(&outcome).take().unwrap_or(Err(()));
+    let resolver = v8::Local::new(scope, &resolver);
+    let value = outcome
+      .ok()
+      .and_then(|collected| result_value(scope, collected, !streamed));
+    match value {
+      Some(value) => {
+        let _ = resolver.resolve(scope, value);
+      }
+      None => reject(scope, resolver, FAILED, false),
+    }
   });
+  shared.track(listen.id());
+  let collect_shared = Arc::clone(&shared);
   let started = std::thread::Builder::new()
     .name("yuzuko-child-wait".to_string())
     .spawn(move || {
@@ -531,329 +529,49 @@ fn spawn_op<'s>(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
           collect(child, stdout_pipe, stderr_pipe, collect_shared)
         }));
-      let value = match value {
-        Ok(value) => value,
-        Err(_) => Err(OutputError::Failed),
-      };
-      *stored.lock().unwrap_or_else(|error| error.into_inner()) = Some(value);
+      *lock(&stored) = Some(value.unwrap_or(Err(())));
       listen.notify();
     });
   if started.is_err() {
-    OPEN.with(|open| {
-      open.borrow_mut().remove(&id);
-    });
-    PENDING.with(|slots| {
-      slots.borrow_mut().remove(&id);
-    });
     return Err(OpError::type_(SPAWN_FAIL));
   }
   if let Some(signal) = request.signal.as_ref() {
-    match listen_abort(scope, signal, id) {
-      Ok(algorithm) => ABORTS.with(|table| {
-        let watch = (Arc::downgrade(&shared), algorithm);
-        table.borrow_mut().insert(id, watch);
-      }),
-      Err(error) => {
-        signal_live(&shared);
-        return Err(error);
-      }
-    }
-  }
-  // Safety: `Child::install` cached this realm's `Child` template.
-  let object = unsafe {
-    wrap_instance(
-      scope,
-      Child {
-        shared,
-        pid,
-        id,
-        collects,
-        stdin_mode: request.stdin,
-        stdout_mode: request.stdout,
-        stderr_mode: request.stderr,
-        output_promise: RefCell::new(None),
-        status_promise: RefCell::new(None),
-      },
-    )
-  };
-  Ok(object)
-}
-
-fn pipe_slot<T>(mode: StdioMode, pipe: Option<T>) -> (IoSlot<T>, Option<T>) {
-  match mode {
-    StdioMode::Piped => {
-      let eof = pipe.is_none();
-      (
-        IoSlot {
-          pipe,
-          piped: true,
-          busy: false,
-          eof,
-          closed: false,
-        },
-        None,
-      )
-    }
-    StdioMode::Collect => (
-      IoSlot {
-        pipe: None,
-        piped: false,
-        busy: false,
-        eof: false,
-        closed: false,
-      },
-      pipe,
-    ),
-    StdioMode::Null | StdioMode::Inherit => (
-      IoSlot {
-        pipe: None,
-        piped: false,
-        busy: false,
-        eof: false,
-        closed: false,
-      },
-      None,
-    ),
-  }
-}
-
-fn promise_method<T, ClaimFn, StoreFn, DeliverFn>(
-  scope: &mut v8::PinScope,
-  slot: &RefCell<Option<v8::TracedReference<v8::Value>>>,
-  id: u64,
-  claim: ClaimFn,
-  store: StoreFn,
-  deliver: DeliverFn,
-) -> Result<Js, OpError>
-where
-  ClaimFn: Fn(u64) -> Claim<T>,
-  StoreFn: FnOnce(u64, v8::Global<v8::PromiseResolver>) -> bool,
-  DeliverFn: FnOnce(&mut v8::PinScope, v8::Local<v8::PromiseResolver>, T),
-{
-  if let Some(existing) = slot.borrow().as_ref()
-    && let Some(local) = crate::op::traced_local(scope, existing)
-  {
-    return Ok(Js(v8::Global::new(scope, local)));
-  }
-  let Ok(resolver) = crate::op::try_resolver(scope) else {
-    return Err(OpError::type_(FAILED));
-  };
-  let promise = resolver.get_promise(scope);
-  let promise_value: v8::Local<v8::Value> = promise.into();
-  slot
-    .borrow_mut()
-    .replace(v8::TracedReference::new(scope, promise_value));
-  match claim(id) {
-    Claim::Ready(result) => deliver(scope, resolver, result),
-    Claim::Pending => {
-      if !store(id, v8::Global::new(scope, resolver)) {
-        match claim(id) {
-          Claim::Ready(result) => deliver(scope, resolver, result),
-          Claim::Pending | Claim::Missing => {
-            reject(scope, resolver, FAILED, false)
-          }
-        }
-      }
-    }
-    Claim::Missing => reject(scope, resolver, FAILED, false),
-  }
-  Ok(Js(v8::Global::new(scope, promise_value)))
-}
-
-fn finish_output(
-  scope: &mut v8::PinScope,
-  id: u64,
-  outcome: Result<Collected, OutputError>,
-) {
-  OPEN.with(|open| open.borrow_mut().remove(&id));
-  ABORTS.with(|table| {
-    table.borrow_mut().remove(&id);
-  });
-  let delivery = PENDING.with(|slots| {
-    let mut slots = slots.borrow_mut();
-    let prepared = {
-      let Some(pending) = slots.get_mut(&id) else {
-        return Delivery::empty();
-      };
-      pending.result = Some(outcome);
-      let output_waiter = pending.output_waiter.take();
-      let status_waiter = pending.status_waiter.take();
-      let mut output = None;
-      let mut status = None;
-      if let Some(waiter) = output_waiter {
-        pending.output_done = true;
-        if let Some(result) = pending.result.as_mut() {
-          output = Some((waiter, take_output(result)));
-        }
-      }
-      if let Some(waiter) = status_waiter {
-        pending.status_done = true;
-        if let Some(result) = pending.result.as_ref() {
-          status = Some((waiter, status_view(result)));
-        }
-      }
-      (output, status, pending.output_done && pending.status_done)
-    };
-    if prepared.2 {
-      slots.remove(&id);
-    }
-    Delivery {
-      output: prepared.0,
-      status: prepared.1,
-    }
-  });
-  if let Some((waiter, result)) = delivery.output {
-    let resolver = v8::Local::new(scope, &waiter);
-    deliver_output(scope, resolver, result);
-  }
-  if let Some((waiter, result)) = delivery.status {
-    let resolver = v8::Local::new(scope, &waiter);
-    deliver_status(scope, resolver, result);
-  }
-}
-
-fn claim_output(id: u64) -> Claim<Result<Collected, OutputError>> {
-  PENDING.with(|slots| {
-    let mut slots = slots.borrow_mut();
-    let ready = {
-      let Some(pending) = slots.get_mut(&id) else {
-        return Claim::Missing;
-      };
-      let Some(result) = pending.result.as_mut() else {
-        return Claim::Pending;
-      };
-      let snapshot = take_output(result);
-      pending.output_done = true;
-      (snapshot, pending.status_done)
-    };
-    if ready.1 {
-      slots.remove(&id);
-    }
-    Claim::Ready(ready.0)
-  })
-}
-
-fn claim_status(id: u64) -> Claim<Result<StatusParts, OutputError>> {
-  PENDING.with(|slots| {
-    let mut slots = slots.borrow_mut();
-    let ready = {
-      let Some(pending) = slots.get_mut(&id) else {
-        return Claim::Missing;
-      };
-      let Some(result) = pending.result.as_ref() else {
-        return Claim::Pending;
-      };
-      let snapshot = status_view(result);
-      pending.status_done = true;
-      (snapshot, pending.output_done)
-    };
-    if ready.1 {
-      slots.remove(&id);
-    }
-    Claim::Ready(ready.0)
-  })
-}
-
-fn store_output_waiter(
-  id: u64,
-  waiter: v8::Global<v8::PromiseResolver>,
-) -> bool {
-  store_waiter(id, waiter, true)
-}
-
-fn store_status_waiter(
-  id: u64,
-  waiter: v8::Global<v8::PromiseResolver>,
-) -> bool {
-  store_waiter(id, waiter, false)
-}
-
-fn store_waiter(
-  id: u64,
-  waiter: v8::Global<v8::PromiseResolver>,
-  output: bool,
-) -> bool {
-  PENDING.with(|slots| {
-    let mut slots = slots.borrow_mut();
-    let Some(pending) = slots.get_mut(&id) else {
-      return false;
-    };
-    if pending.result.is_some() {
-      return false;
-    }
-    if output {
-      if pending.output_done {
-        return false;
-      }
-      pending.output_waiter = Some(waiter);
+    let object = v8::Local::new(scope, signal);
+    // An aborted signal ends the process as soon as it exists, as in Deno.
+    if crate::brand::signal_aborted(scope, object) {
+      terminate_live(&shared);
     } else {
-      if pending.status_done {
-        return false;
+      match listen_abort(scope, signal, id) {
+        Ok(algorithm) => ABORTS.with(|table| {
+          let watch = (Arc::downgrade(&shared), algorithm);
+          table.borrow_mut().insert(id, watch);
+        }),
+        Err(error) => {
+          signal_live(&shared);
+          return Err(error);
+        }
       }
-      pending.status_waiter = Some(waiter);
     }
-    true
-  })
+  }
+  if !streamed {
+    return Ok(promise);
+  }
+  // Safety: `ChildProcess::install` cached this realm's template.
+  let object = unsafe { wrap_instance(scope, ChildProcess { shared, pid }) };
+  Ok(v8::Array::new_with_elements(scope, &[object.into(), promise]).into())
 }
 
-fn take_output(
-  result: &mut Result<Collected, OutputError>,
-) -> Result<Collected, OutputError> {
-  match result {
-    Err(error) => Err(*error),
-    Ok(collected) => Ok(Collected {
-      code: collected.code,
-      signal: collected.signal,
-      stdout: std::mem::take(&mut collected.stdout),
-      stderr: std::mem::take(&mut collected.stderr),
-    }),
-  }
-}
-
-fn status_view(
-  result: &Result<Collected, OutputError>,
-) -> Result<StatusParts, OutputError> {
-  match result {
-    Err(error) => Err(*error),
-    Ok(collected) => Ok(StatusParts {
-      code: collected.code,
-      signal: collected.signal,
-    }),
-  }
-}
-
-fn deliver_output(
-  scope: &mut v8::PinScope,
-  resolver: v8::Local<v8::PromiseResolver>,
-  result: Result<Collected, OutputError>,
-) {
-  match result {
-    Ok(collected) => match output_value(scope, collected) {
-      Some(value) => {
-        let _ = resolver.resolve(scope, value);
-      }
-      None => reject(scope, resolver, FAILED, false),
-    },
-    Err(OutputError::TooLarge) => reject(scope, resolver, TOO_LARGE, false),
-    Err(OutputError::Failed) => reject(scope, resolver, FAILED, false),
-  }
-}
-
-fn deliver_status(
-  scope: &mut v8::PinScope,
-  resolver: v8::Local<v8::PromiseResolver>,
-  result: Result<StatusParts, OutputError>,
-) {
-  match result {
-    Ok(parts) => match status_value(scope, parts) {
-      Some(value) => {
-        let _ = resolver.resolve(scope, value);
-      }
-      None => reject(scope, resolver, FAILED, false),
-    },
-    Err(OutputError::TooLarge) => reject(scope, resolver, TOO_LARGE, false),
-    Err(OutputError::Failed) => reject(scope, resolver, FAILED, false),
-  }
+fn pipe_slot<T>(streamed: bool, pipe: Option<T>) -> (IoSlot<T>, Option<T>) {
+  let piped = streamed && pipe.is_some();
+  let (kept, collected) = if streamed { (pipe, None) } else { (None, pipe) };
+  let slot = IoSlot {
+    pipe: kept,
+    piped,
+    busy: false,
+    eof: false,
+    closed: false,
+  };
+  (slot, collected)
 }
 
 fn reject(
@@ -873,33 +591,44 @@ fn reject(
   let _ = resolver.reject(scope, error);
 }
 
-fn output_value<'s>(
+/// `{ success, code, signal }`, and with `output` the collected bytes, `null`
+/// for a stream that was not piped.
+fn result_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   collected: Collected,
+  output: bool,
 ) -> Option<v8::Local<'s, v8::Value>> {
   let object = v8::Object::new(scope);
-  let code = nullable_i32(scope, collected.code);
-  let signal = nullable_i32(scope, collected.signal);
-  let stdout = crate::js::uint8_array_value(scope, collected.stdout)?;
-  let stderr = crate::js::uint8_array_value(scope, collected.stderr)?;
-  set_value(scope, object, "code", code)?;
+  // A shell reports a signal as 128 plus its number, and so does Deno.
+  let code = collected
+    .code
+    .unwrap_or_else(|| 128 + collected.signal.unwrap_or(0));
+  let success = v8::Boolean::new(scope, collected.code == Some(0));
+  set_value(scope, object, "success", success.into())?;
+  let code = v8::Integer::new(scope, code);
+  set_value(scope, object, "code", code.into())?;
+  #[cfg(unix)]
+  let name = collected
+    .signal
+    .and_then(crate::sys::signal_names::signal_name);
+  #[cfg(not(unix))]
+  let name: Option<&str> = None;
+  let signal: v8::Local<v8::Value> = match name {
+    Some(name) => v8::String::new(scope, name)?.into(),
+    None => v8::null(scope).into(),
+  };
   set_value(scope, object, "signal", signal)?;
-  set_value(scope, object, "stdout", stdout)?;
-  set_value(scope, object, "stderr", stderr)?;
-  crate::js::freeze(scope, object);
-  Some(object.into())
-}
-
-fn status_value<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  parts: StatusParts,
-) -> Option<v8::Local<'s, v8::Value>> {
-  let object = v8::Object::new(scope);
-  let code = nullable_i32(scope, parts.code);
-  let signal = nullable_i32(scope, parts.signal);
-  set_value(scope, object, "code", code)?;
-  set_value(scope, object, "signal", signal)?;
-  crate::js::freeze(scope, object);
+  if output {
+    for (name, bytes) in
+      [("stdout", collected.stdout), ("stderr", collected.stderr)]
+    {
+      let value = match bytes {
+        Some(bytes) => crate::js::uint8_array_value(scope, bytes)?,
+        None => v8::null(scope).into(),
+      };
+      set_value(scope, object, name, value)?;
+    }
+  }
   Some(object.into())
 }
 
@@ -912,16 +641,6 @@ fn set_value(
   let key = v8::String::new(scope, name)?;
   object.create_data_property(scope, key.into(), value)?;
   Some(())
-}
-
-fn nullable_i32<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  value: Option<i32>,
-) -> v8::Local<'s, v8::Value> {
-  match value {
-    Some(number) => v8::Integer::new(scope, number).into(),
-    None => v8::null(scope).into(),
-  }
 }
 
 fn stdout_slot(shared: &Shared) -> &Mutex<IoSlot<ChildStdout>> {
@@ -975,7 +694,8 @@ where
   let promise_value: v8::Local<v8::Value> = promise.into();
   let resolver = v8::Global::new(scope, resolver);
   let shared = Arc::clone(shared);
-  crate::event_loop::jobs::spawn(
+  let tracked = Arc::clone(&shared);
+  let job = crate::event_loop::jobs::spawn_job(
     move || {
       let mut pipe = pipe;
       let result = read_some(&mut pipe, len);
@@ -985,6 +705,7 @@ where
       finish_read(scope, &shared, slot_of, done, target, resolver);
     },
   );
+  tracked.track(job);
   Ok(Js(v8::Global::new(scope, promise_value)))
 }
 
@@ -1091,7 +812,8 @@ fn write_stdin(
   let promise_value: v8::Local<v8::Value> = promise.into();
   let resolver = v8::Global::new(scope, resolver);
   let shared = Arc::clone(shared);
-  crate::event_loop::jobs::spawn(
+  let tracked = Arc::clone(&shared);
+  let job = crate::event_loop::jobs::spawn_job(
     move || {
       let mut pipe = pipe;
       let result = write_all(&mut pipe, &bytes);
@@ -1099,6 +821,7 @@ fn write_stdin(
     },
     move |scope, done| finish_write(scope, &shared, done, resolver),
   );
+  tracked.track(job);
   Ok(Js(v8::Global::new(scope, promise_value)))
 }
 
@@ -1211,7 +934,7 @@ fn collect(
   stdout: Option<ChildStdout>,
   stderr: Option<ChildStderr>,
   shared: Arc<Shared>,
-) -> Result<Collected, OutputError> {
+) -> Result<Collected, ()> {
   let stdout_thread =
     match start_reader("yuzuko-child-stdout", stdout, Arc::clone(&shared)) {
       Ok(started) => started,
@@ -1230,7 +953,7 @@ fn collect(
   *lock(&shared.live) = None;
   let stdout = join_started(stdout_thread);
   let stderr = join_started(stderr_thread);
-  let status = status.map_err(|_| OutputError::Failed)?;
+  let status = status.map_err(|_| ())?;
   combine(status, stdout, stderr)
 }
 
@@ -1252,70 +975,41 @@ where
   Ok(Started::Thread(handle))
 }
 
-fn join_started(started: Started) -> Result<Vec<u8>, OutputError> {
+fn join_started(started: Started) -> Result<Option<Vec<u8>>, ()> {
   match started {
-    Started::Empty => Ok(Vec::new()),
-    Started::Thread(handle) => match handle.join() {
-      Ok(value) => value,
-      Err(_) => Err(OutputError::Failed),
-    },
+    Started::Empty => Ok(None),
+    Started::Thread(handle) => handle.join().map_err(|_| ())?.map(Some),
   }
 }
 
-fn fail_child(
-  mut child: StdChild,
-  shared: &Shared,
-) -> Result<Collected, OutputError> {
+fn fail_child(mut child: StdChild, shared: &Shared) -> Result<Collected, ()> {
   signal_live(shared);
   let _ = child.wait();
   *lock(&shared.live) = None;
-  Err(OutputError::Failed)
+  Err(())
 }
 
 fn combine(
   status: ExitStatus,
-  stdout: Result<Vec<u8>, OutputError>,
-  stderr: Result<Vec<u8>, OutputError>,
-) -> Result<Collected, OutputError> {
-  if matches!(stdout, Err(OutputError::TooLarge))
-    || matches!(stderr, Err(OutputError::TooLarge))
-  {
-    return Err(OutputError::TooLarge);
-  }
-  let stdout = stdout?;
-  let stderr = stderr?;
+  stdout: Result<Option<Vec<u8>>, ()>,
+  stderr: Result<Option<Vec<u8>>, ()>,
+) -> Result<Collected, ()> {
   let (code, signal) = exit_parts(status);
   Ok(Collected {
     code,
     signal,
-    stdout,
-    stderr,
+    stdout: stdout?,
+    stderr: stderr?,
   })
 }
 
-fn read_pipe(
-  mut pipe: impl Read,
-  shared: &Shared,
-) -> Result<Vec<u8>, OutputError> {
+fn read_pipe(mut pipe: impl Read, shared: &Shared) -> Result<Vec<u8>, ()> {
   let mut buf = Vec::new();
-  let mut chunk = [0u8; 8192];
-  loop {
-    match pipe.read(&mut chunk) {
-      Ok(0) => return Ok(buf),
-      Ok(count) => {
-        if buf.len().saturating_add(count) > MAX_OUTPUT {
-          signal_live(shared);
-          return Err(OutputError::TooLarge);
-        }
-        buf.extend_from_slice(&chunk[..count]);
-      }
-      Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-      Err(_) => {
-        signal_live(shared);
-        return Err(OutputError::Failed);
-      }
-    }
+  if pipe.read_to_end(&mut buf).is_err() {
+    signal_live(shared);
+    return Err(());
   }
+  Ok(buf)
 }
 
 fn exit_parts(status: ExitStatus) -> (Option<i32>, Option<i32>) {
@@ -1375,48 +1069,67 @@ fn signal_pid(pid: u32) {
 #[cfg(not(any(unix, windows)))]
 fn signal_pid(_pid: u32) {}
 
+/// `SIGTERM`, the default of `kill` and what an abort sends.
+fn terminate_live(shared: &Shared) {
+  let pid = *lock(&shared.live);
+  let Some(pid) = pid else {
+    return;
+  };
+  #[cfg(unix)]
+  signal_pid_with(pid, libc::SIGTERM);
+  #[cfg(not(unix))]
+  signal_pid(pid);
+}
+
 fn kill_child(
   scope: &mut v8::PinScope,
   shared: &Shared,
-  signal: Option<v8::Local<v8::Value>>,
+  signo: Option<v8::Local<v8::Value>>,
 ) -> Result<(), OpError> {
-  let requested = match signal {
-    Some(value) => Some(crate::js::require_string_primitive(
-      scope,
-      value,
-      KILL_SIGNAL,
-    )?),
-    None => None,
+  if shared.done.load(Ordering::SeqCst) {
+    return Err(OpError::type_(TERMINATED));
+  }
+  let value = signo.filter(|value| !value.is_undefined());
+  let (name, number) = match value {
+    None => (Some("SIGTERM".to_string()), None),
+    Some(value) if value.is_number() => (None, value.integer_value(scope)),
+    Some(value) => (
+      Some(crate::js::require_string_primitive(
+        scope,
+        value,
+        SIGNAL_TYPE,
+      )?),
+      None,
+    ),
   };
   #[cfg(unix)]
-  let number = match requested.as_deref() {
-    None => libc::SIGKILL,
-    Some(name) => crate::sys::signal_names::sendable_signal(name)
-      .ok_or_else(|| OpError::type_(KILL_UNKNOWN))?,
-  };
-  #[cfg(windows)]
-  {
-    match requested.as_deref() {
-      None | Some("SIGKILL") | Some("SIGTERM") => {}
-      Some(_) => {
-        return Err(crate::errors::exception(
-          scope,
-          "NotSupported",
-          WINDOWS_CHILD,
-        ));
-      }
-    }
+  let signal = match (name.as_deref(), number) {
+    (Some(name), _) => crate::sys::signal_names::sendable_signal(name),
+    (None, number) => number
+      .and_then(|number| libc::c_int::try_from(number).ok())
+      .filter(|number| {
+        crate::sys::signal_names::signal_name(*number)
+          .and_then(crate::sys::signal_names::sendable_signal)
+          .is_some()
+      }),
   }
-  #[cfg(not(any(unix, windows)))]
+  .ok_or_else(|| OpError::type_(KILL_UNKNOWN))?;
+  #[cfg(not(unix))]
+  if !matches!(name.as_deref(), Some("SIGKILL" | "SIGTERM"))
+    && !matches!(number, Some(9 | 15))
   {
-    let _ = (requested, scope);
+    return Err(crate::errors::exception(
+      scope,
+      "NotSupported",
+      WINDOWS_CHILD,
+    ));
   }
   let pid = *lock(&shared.live);
   let Some(pid) = pid else {
     return Ok(());
   };
   #[cfg(unix)]
-  signal_pid_with(pid, number);
+  signal_pid_with(pid, signal);
   #[cfg(not(unix))]
   signal_pid(pid);
   Ok(())
@@ -1465,26 +1178,33 @@ fn abort_child(
       .and_then(|(shared, _)| shared.upgrade())
   });
   if let Some(shared) = shared {
-    signal_live(&shared);
+    terminate_live(&shared);
   }
 }
 
 fn read_options(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
+  start: Start,
 ) -> Result<SpawnRequest, OpError> {
+  let (input, output) = match start {
+    Start::Spawn => (StdioMode::Inherit, StdioMode::Inherit),
+    Start::Output | Start::OutputSync => (StdioMode::Null, StdioMode::Piped),
+  };
   if value.is_null_or_undefined() {
     return Ok(SpawnRequest {
       args: Vec::new(),
-      stdin: StdioMode::Null,
-      stdout: StdioMode::Collect,
-      stderr: StdioMode::Collect,
+      stdin: input,
+      stdout: output,
+      stderr: output,
       env: Vec::new(),
       cwd: None,
       clear_env: false,
       uid: None,
       gid: None,
       signal: None,
+      detached: false,
+      windows_raw_arguments: false,
     });
   }
   if !value.is_object() || value.is_array() {
@@ -1494,30 +1214,24 @@ fn read_options(
     return Err(OpError::type_(OPTIONS));
   };
   let args = read_args_field(scope, object)?;
-  let stdin =
-    read_mode(scope, object, "stdin", StdioMode::Null, false, STDIN_MODE)?;
-  let stdout = read_mode(
-    scope,
-    object,
-    "stdout",
-    StdioMode::Collect,
-    true,
-    STREAM_MODE,
-  )?;
-  let stderr = read_mode(
-    scope,
-    object,
-    "stderr",
-    StdioMode::Collect,
-    true,
-    STREAM_MODE,
-  )?;
+  let stdin = read_mode(scope, object, "stdin", input)?;
+  if start != Start::Spawn && stdin == StdioMode::Piped {
+    return Err(OpError::type_(OUTPUT_STDIN));
+  }
+  let stdout = read_mode(scope, object, "stdout", output)?;
+  let stderr = read_mode(scope, object, "stderr", output)?;
   let env = read_env(scope, object)?;
   let cwd = read_cwd_field(scope, object)?;
-  let clear_env = read_clear_env(scope, object)?;
+  let clear_env = read_bool(scope, object, "clearEnv")?;
+  let detached = read_bool(scope, object, "detached")?;
+  let windows_raw_arguments = read_bool(scope, object, "windowsRawArguments")?;
   let uid = read_id(scope, object, "uid", UID)?;
   let gid = read_id(scope, object, "gid", GID)?;
-  let signal = read_abort(scope, object)?;
+  // `outputSync` blocks, so nothing could abort it.
+  let signal = match start {
+    Start::OutputSync => None,
+    Start::Spawn | Start::Output => read_abort(scope, object)?,
+  };
   Ok(SpawnRequest {
     args,
     stdin,
@@ -1529,21 +1243,24 @@ fn read_options(
     uid,
     gid,
     signal,
+    detached,
+    windows_raw_arguments,
   })
 }
 
-fn read_clear_env(
+fn read_bool(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
+  name: &str,
 ) -> Result<bool, OpError> {
-  let Some(field) = read_field(scope, object, "clearEnv")? else {
+  let Some(field) = read_field(scope, object, name)? else {
     return Ok(false);
   };
   if field.is_null_or_undefined() {
     return Ok(false);
   }
   if !field.is_boolean() {
-    return Err(OpError::type_(CLEAR_ENV));
+    return Err(OpError::type_(BOOLEAN));
   }
   Ok(field.is_true())
 }
@@ -1598,17 +1315,7 @@ fn read_abort(
   let Ok(signal) = v8::Local::<v8::Object>::try_from(field) else {
     return Err(OpError::type_(SIGNAL_ABORT));
   };
-  if aborted_flag(scope, signal) {
-    return Err(OpError::dom("AbortError", ALREADY_ABORTED));
-  }
   Ok(Some(v8::Global::new(scope, signal)))
-}
-
-fn aborted_flag(
-  scope: &mut v8::PinScope,
-  object: v8::Local<v8::Object>,
-) -> bool {
-  crate::brand::signal_aborted(scope, object)
 }
 
 fn read_args_field(
@@ -1645,8 +1352,6 @@ fn read_mode(
   object: v8::Local<v8::Object>,
   name: &str,
   default: StdioMode,
-  allow_collect: bool,
-  message: &'static str,
 ) -> Result<StdioMode, OpError> {
   let Some(field) = read_field(scope, object, name)? else {
     return Ok(default);
@@ -1654,13 +1359,12 @@ fn read_mode(
   if field.is_null_or_undefined() {
     return Ok(default);
   }
-  let text = crate::js::require_string_primitive(scope, field, message)?;
+  let text = crate::js::require_string_primitive(scope, field, STREAM_MODE)?;
   match text.as_str() {
     "null" => Ok(StdioMode::Null),
     "inherit" => Ok(StdioMode::Inherit),
     "piped" => Ok(StdioMode::Piped),
-    "collect" if allow_collect => Ok(StdioMode::Collect),
-    _ => Err(OpError::type_(message)),
+    _ => Err(OpError::type_(STREAM_MODE)),
   }
 }
 
@@ -1692,10 +1396,6 @@ fn read_env(
     let Some(value) = read_field(scope, env, &name)? else {
       return Err(OpError::type_(OPTIONS_READ));
     };
-    if value.is_null() {
-      changes.push(EnvChange { name, value: None });
-      continue;
-    }
     if !value.is_string() {
       return Err(OpError::type_(VALUE_TYPE));
     }
@@ -1703,10 +1403,7 @@ fn read_env(
     if text.as_bytes().contains(&0) {
       return Err(OpError::type_(VALUE_NUL));
     }
-    changes.push(EnvChange {
-      name,
-      value: Some(text),
-    });
+    changes.push(EnvChange { name, value: text });
   }
   Ok(changes)
 }
@@ -1718,14 +1415,7 @@ fn apply_env(
 ) {
   command.env_clear().envs(inherited);
   for change in env {
-    if change.value.is_none() {
-      command.env_remove(&change.name);
-    }
-  }
-  for change in env {
-    if let Some(value) = &change.value {
-      command.env(&change.name, value);
-    }
+    command.env(&change.name, &change.value);
   }
 }
 
@@ -1947,39 +1637,59 @@ fn read_field<'s>(
   crate::js::read_field(scope, object, name, OPTIONS_READ)
 }
 
-use crate::js::define_function as define_fn;
 use crate::js::relocate_constructor as move_constructor;
 
-fn install_streams(scope: &mut v8::PinScope) {
-  let source = v8::String::new(scope, STREAMS).expect("child streams");
-  let script = v8::Script::compile(scope, source, None).expect("child streams");
-  let value = script.run(scope).expect("child streams");
+fn install_script(scope: &mut v8::PinScope) {
+  let source = v8::String::new(scope, SCRIPT).expect("child script");
+  let script = v8::Script::compile(scope, source, None).expect("child script");
+  let value = script.run(scope).expect("child script");
   let function =
-    v8::Local::<v8::Function>::try_from(value).expect("child streams");
-  let require = stream_callback(scope, require_child);
-  let close = stream_callback(scope, close_read);
+    v8::Local::<v8::Function>::try_from(value).expect("child script");
+  let yuzuko = crate::namespace(scope, "Yuzuko");
+  let arguments = [
+    yuzuko.into(),
+    host_function(scope, spawn_callback).into(),
+    host_function(scope, output_callback).into(),
+    host_function(scope, output_sync_callback).into(),
+    host_function(scope, require_child).into(),
+    host_function(scope, close_read).into(),
+    host_function(scope, decode_utf8).into(),
+  ];
   let receiver = v8::undefined(scope);
-  if function
-    .call(scope, receiver.into(), &[require.into(), close.into()])
-    .is_none()
-  {
-    panic!("child streams");
+  if function.call(scope, receiver.into(), &arguments).is_none() {
+    panic!("child script");
   }
 }
 
-fn stream_callback<'s>(
+fn host_function<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   callback: impl v8::MapFnTo<v8::FunctionCallback>,
 ) -> v8::Local<'s, v8::Function> {
   crate::op::build(scope, |_| {
     v8::Function::builder(callback)
-      .length(1)
       .constructor_behavior(v8::ConstructorBehavior::Throw)
   })
 }
 
+fn decode_utf8(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
+    return;
+  };
+  let mut bytes = vec![0u8; view.byte_length()];
+  view.copy_contents(&mut bytes);
+  let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+  match v8::String::new(scope, &String::from_utf8_lossy(bytes)) {
+    Some(text) => ret.set(text.into()),
+    None => OpException::throw(OpError::range("The text is too long."), scope),
+  }
+}
+
 /// Closes the host end of a canceled `stdout` or `stderr`. The receiver is the
-/// `Child` that the stream's getter checked.
+/// `ChildProcess` that the stream's getter checked.
 fn close_read(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
@@ -1989,7 +1699,8 @@ fn close_read(
     return;
   };
   // The value is the child that the stream was made for.
-  let Some(child) = (unsafe { crate::op::host_ref::<Child>(scope, object) })
+  let Some(child) =
+    (unsafe { crate::op::host_ref::<ChildProcess>(scope, object) })
   else {
     return;
   };
@@ -2009,14 +1720,14 @@ fn close_slot<T>(slot: &Mutex<IoSlot<T>>) {
   slot.pipe = None;
 }
 
-/// The private stamped when `Child` is wrapped. A null prototype still matches.
+/// The private stamped when `ChildProcess` is wrapped. A null prototype still matches.
 fn require_child(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
   let value = args.get(0);
-  if !crate::brand::of::<Child>(scope, value) {
+  if !crate::brand::of::<ChildProcess>(scope, value) {
     OpException::throw(OpError::type_("illegal invocation"), scope);
     return;
   }
@@ -2027,51 +1738,107 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
   mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// `stdin`, `stdout`, and `stderr` stay in JavaScript so this crate does not
-/// depend on the stream implementation. The script closes over the stream
-/// constructors, the controller methods, `ArrayBuffer.isView`, and the
-/// `Symbol.toStringTag` getter on the prototype of `Uint8Array.prototype`.
-/// `requireChild` checks the host private. A `DataView` is a view whose typed
-/// array name is absent. A buffer is recognized by its captured `byteLength`
-/// getter. A pull reads at most 16384 bytes.
-const STREAMS: &str = r#"(function (requireChild, closeRead) {
+/// `Command`, and the stream half of `ChildProcess`, stay in JavaScript so
+/// this crate does not depend on the stream implementation. The script closes
+/// over what it uses while the realm is still pristine. `requireChild` checks
+/// the host private. A pull reads at most 16384 bytes.
+const SCRIPT: &str = r#"(function (yuzuko, hostSpawn, hostOutput, hostOutputSync, requireChild, closeRead, decode) {
   "use strict";
   const reflectApply = Reflect.apply;
+  const defineProperty = Object.defineProperty;
+  const getDescriptor = Object.getOwnPropertyDescriptor;
   const objectCreate = Object.create;
   const TypeErrorCtor = TypeError;
   const Uint8ArrayCtor = Uint8Array;
+  const jsonParse = JSON.parse;
   const typedArrayPrototype = Object.getPrototypeOf(Uint8ArrayCtor.prototype);
-  const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
-  const typedBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, "buffer").get;
-  const typedByteOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteOffset").get;
-  const typedByteLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, "byteLength").get;
+  const typedArrayTag = getDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
+  const typedBuffer = getDescriptor(typedArrayPrototype, "buffer").get;
+  const typedByteOffset = getDescriptor(typedArrayPrototype, "byteOffset").get;
+  const typedByteLength = getDescriptor(typedArrayPrototype, "byteLength").get;
+  const typedSet = typedArrayPrototype.set;
   const dataViewPrototype = DataView.prototype;
-  const dataViewBuffer = Object.getOwnPropertyDescriptor(dataViewPrototype, "buffer").get;
-  const dataViewByteOffset = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteOffset").get;
-  const dataViewByteLength = Object.getOwnPropertyDescriptor(dataViewPrototype, "byteLength").get;
+  const dataViewBuffer = getDescriptor(dataViewPrototype, "buffer").get;
+  const dataViewByteOffset = getDescriptor(dataViewPrototype, "byteOffset").get;
+  const dataViewByteLength = getDescriptor(dataViewPrototype, "byteLength").get;
   const isView = ArrayBuffer.isView;
-  const arrayBufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength").get;
-  const sharedByteLength = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get;
+  const arrayBufferByteLength = getDescriptor(ArrayBuffer.prototype, "byteLength").get;
+  const sharedByteLength = getDescriptor(SharedArrayBuffer.prototype, "byteLength").get;
+  // A realm built from this crate alone has no streams, and then only the
+  // getters below would need them.
   const ReadableStreamCtor = globalThis.ReadableStream;
   const WritableStreamCtor = globalThis.WritableStream;
-  const hasController = typeof ReadableStreamDefaultController === "function";
-  const enqueue = hasController ? ReadableStreamDefaultController.prototype.enqueue : null;
-  const closeController = hasController ? ReadableStreamDefaultController.prototype.close : null;
+  const hasStreams = typeof ReadableStreamBYOBRequest === "function";
+  const readablePrototype = hasStreams ? ReadableStreamCtor.prototype : null;
+  const getReader = hasStreams ? readablePrototype.getReader : null;
+  const lockedGet = hasStreams ? getDescriptor(readablePrototype, "locked").get : null;
+  const read = hasStreams ? ReadableStreamDefaultReader.prototype.read : null;
+  const controllerPrototype = hasStreams ? ReadableByteStreamController.prototype : null;
+  const enqueue = hasStreams ? controllerPrototype.enqueue : null;
+  const closeController = hasStreams ? controllerPrototype.close : null;
+  const byobRequestGet = hasStreams ? getDescriptor(controllerPrototype, "byobRequest").get : null;
+  const respond = hasStreams ? ReadableStreamBYOBRequest.prototype.respond : null;
   const weakGet = WeakMap.prototype.get;
   const weakSet = WeakMap.prototype.set;
 
-  const Child = globalThis.Yuzuko.Child;
-  const proto = Child.prototype;
-  const readStdout = proto.readStdout;
-  const readStderr = proto.readStderr;
-  const writeStdin = proto.writeStdin;
-  const closeStdin = proto.closeStdin;
-  const stdinModeGet = Object.getOwnPropertyDescriptor(proto, "stdinMode").get;
-  const stdoutModeGet = Object.getOwnPropertyDescriptor(proto, "stdoutMode").get;
-  const stderrModeGet = Object.getOwnPropertyDescriptor(proto, "stderrMode").get;
+  const ChildProcess = yuzuko.ChildProcess;
+  const proto = ChildProcess.prototype;
+  function take(name) {
+    const descriptor = getDescriptor(proto, name);
+    delete proto[name];
+    return descriptor.value ?? descriptor.get;
+  }
+  const readStdout = take("readStdout");
+  const readStderr = take("readStderr");
+  const writeStdin = take("writeStdin");
+  const closeStdin = take("closeStdin");
+  const stdinPiped = take("stdinPiped");
+  const stdoutPiped = take("stdoutPiped");
+  const stderrPiped = take("stderrPiped");
+  const kill = proto.kill;
+  const statuses = new WeakMap();
   const stdinStreams = new WeakMap();
   const stdoutStreams = new WeakMap();
   const stderrStreams = new WeakMap();
+
+  function notPiped(name) {
+    return new TypeErrorCtor("Cannot get '" + name + "': '" + name + "' is not piped");
+  }
+
+  async function collect(stream) {
+    const reader = reflectApply(getReader, stream, []);
+    const chunks = objectCreate(null);
+    let count = 0;
+    let length = 0;
+    for (;;) {
+      const result = await reflectApply(read, reader, []);
+      if (result.done) break;
+      chunks[count++] = result.value;
+      length += reflectApply(typedByteLength, result.value, []);
+    }
+    const bytes = new Uint8ArrayCtor(length);
+    let offset = 0;
+    for (let index = 0; index < count; index++) {
+      reflectApply(typedSet, bytes, [chunks[index], offset]);
+      offset += reflectApply(typedByteLength, chunks[index], []);
+    }
+    return bytes;
+  }
+
+  const SubprocessReadableStream = hasStreams && class SubprocessReadableStream extends ReadableStreamCtor {
+    async arrayBuffer() {
+      return reflectApply(typedBuffer, await collect(this), []);
+    }
+    async bytes() {
+      return await collect(this);
+    }
+    async json() {
+      return jsonParse(decode(await collect(this)));
+    }
+    async text() {
+      return decode(await collect(this));
+    }
+  };
 
   function viewBytes(chunk, bufferGet, offsetGet, lengthGet) {
     return new Uint8ArrayCtor(
@@ -2127,13 +1894,6 @@ const STREAMS: &str = r#"(function (requireChild, closeRead) {
     return new Uint8ArrayCtor(buffer, offset + start, to - start);
   }
 
-  function readableSource(pull, cancel) {
-    const source = objectCreate(null);
-    source.pull = pull;
-    source.cancel = cancel;
-    return source;
-  }
-
   function writableSource(write, close, abort) {
     const source = objectCreate(null);
     source.write = write;
@@ -2142,55 +1902,58 @@ const STREAMS: &str = r#"(function (requireChild, closeRead) {
     return source;
   }
 
-  function installReadable(name, modeGet, read, streams, isStderr) {
-    Object.defineProperty(proto, name, {
-      enumerable: true,
-      configurable: true,
-      get: function () {
-        const self = requireChild(this);
-        if (reflectApply(modeGet, self, []) !== "piped") {
-          return null;
-        }
-        const existing = reflectApply(weakGet, streams, [self]);
-        if (existing) {
-          return existing;
-        }
-        const stream = new ReadableStreamCtor(readableSource(async function pull(controller) {
-          const buffer = new Uint8ArrayCtor(16384);
-          const n = await reflectApply(read, self, [buffer]);
-          if (n === null) {
-            reflectApply(closeController, controller, []);
-            return;
-          }
-          if (n === 0) {
-            return;
-          }
-          reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
-        }, function cancel() {
-          reflectApply(closeRead, undefined, [self, isStderr]);
-        }));
-        reflectApply(weakSet, streams, [self, stream]);
-        return stream;
-      },
-    });
+  function define(name, get) {
+    defineProperty(proto, name, { enumerable: true, configurable: true, get });
   }
 
-  installReadable("stdout", stdoutModeGet, readStdout, stdoutStreams, false);
-  installReadable("stderr", stderrModeGet, readStderr, stderrStreams, true);
+  function readableOf(self, name, piped, readSide, streams, isStderr) {
+    if (!reflectApply(piped, self, [])) {
+      throw notPiped(name);
+    }
+    const existing = reflectApply(weakGet, streams, [self]);
+    if (existing) {
+      return existing;
+    }
+    const source = objectCreate(null);
+    source.type = "bytes";
+    source.pull = async function pull(controller) {
+      const buffer = new Uint8ArrayCtor(16384);
+      const n = await reflectApply(readSide, self, [buffer]);
+      if (n === null) {
+        reflectApply(closeController, controller, []);
+        const request = reflectApply(byobRequestGet, controller, []);
+        if (request !== null) reflectApply(respond, request, [0]);
+        return;
+      }
+      if (n !== 0) {
+        reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
+      }
+    };
+    source.cancel = function cancel() {
+      reflectApply(closeRead, undefined, [self, isStderr]);
+    };
+    const stream = new SubprocessReadableStream(source);
+    reflectApply(weakSet, streams, [self, stream]);
+    return stream;
+  }
 
-  Object.defineProperty(proto, "stdin", {
-    enumerable: true,
-    configurable: true,
-    get: function stdin() {
-      const self = requireChild(this);
-      if (reflectApply(stdinModeGet, self, []) !== "piped") {
-        return null;
-      }
-      const existing = reflectApply(weakGet, stdinStreams, [self]);
-      if (existing) {
-        return existing;
-      }
-      const stream = new WritableStreamCtor(writableSource(async function write(chunk) {
+  define("stdout", function stdout() {
+    return readableOf(requireChild(this), "stdout", stdoutPiped, readStdout, stdoutStreams, false);
+  });
+  define("stderr", function stderr() {
+    return readableOf(requireChild(this), "stderr", stderrPiped, readStderr, stderrStreams, true);
+  });
+  define("stdin", function stdin() {
+    const self = requireChild(this);
+    if (!reflectApply(stdinPiped, self, [])) {
+      throw notPiped("stdin");
+    }
+    const existing = reflectApply(weakGet, stdinStreams, [self]);
+    if (existing) {
+      return existing;
+    }
+    const stream = new WritableStreamCtor(writableSource(async function write(chunk) {
+      try {
         const view = bytesOf(chunk);
         let offset = 0;
         const length = reflectApply(typedByteLength, view, []);
@@ -2202,73 +1965,117 @@ const STREAMS: &str = r#"(function (requireChild, closeRead) {
           }
           offset += wrote;
         }
-      }, function close() {
-        reflectApply(closeStdin, self, []);
-      }, function abort() {
-        // `closeStdin` may have closed it already.
+      } catch (error) {
+        // The stream is errored, so nothing else can close the pipe.
         try {
           reflectApply(closeStdin, self, []);
         } catch {}
-      }));
-      reflectApply(weakSet, stdinStreams, [self, stream]);
-      return stream;
-    },
+        throw error;
+      }
+    }, function close() {
+      reflectApply(closeStdin, self, []);
+    }, function abort() {
+      // `closeStdin` may have closed it already.
+      try {
+        reflectApply(closeStdin, self, []);
+      } catch {}
+    }));
+    reflectApply(weakSet, stdinStreams, [self, stream]);
+    return stream;
   });
-})"#;
+  define("status", function status() {
+    return reflectApply(weakGet, statuses, [requireChild(this)]);
+  });
 
-#[cfg(test)]
-mod tests {
-  use super::*;
+  function outputOf(raw) {
+    const stdout = raw.stdout;
+    const stderr = raw.stderr;
+    return {
+      success: raw.success,
+      code: raw.code,
+      signal: raw.signal,
+      get stdout() {
+        if (stdout === null) throw notPiped("stdout");
+        return stdout;
+      },
+      get stderr() {
+        if (stderr === null) throw notPiped("stderr");
+        return stderr;
+      },
+    };
+  }
 
-  #[test]
-  fn collected_child_drops_unrequested_output() {
-    let id = 123;
-    PENDING.with(|table| {
-      table.borrow_mut().insert(
-        id,
-        Pending {
-          result: Some(Ok(Collected {
-            code: Some(0),
-            signal: None,
-            stdout: vec![1],
-            stderr: Vec::new(),
-          })),
-          output_waiter: None,
-          status_waiter: None,
-          output_done: false,
-          status_done: true,
-        },
-      );
+  async function settled(promise) {
+    return outputOf(await promise);
+  }
+
+  // The streams that are piped, read while the exit is awaited.
+  async function collectOutput(status, stdout, stderr) {
+    const first = stdout === null ? null : collect(stdout);
+    const second = stderr === null ? null : collect(stderr);
+    const exit = await status;
+    return outputOf({
+      success: exit.success,
+      code: exit.code,
+      signal: exit.signal,
+      stdout: await first,
+      stderr: await second,
     });
-    forget_child(id);
-    PENDING.with(|table| assert!(!table.borrow().contains_key(&id)));
   }
 
-  #[test]
-  fn spawn_materializes_the_checked_environment() {
-    let mut command = Command::new("unused");
-    let inherited = vec![
-      ("VISIBLE".into(), "snapshot".into()),
-      ("REMOVED".into(), "old".into()),
-    ];
-    apply_env(
-      &mut command,
-      &[EnvChange {
-        name: "REMOVED".into(),
-        value: None,
-      }],
-      inherited,
-    );
-    let entries: Vec<_> = command
-      .get_envs()
-      .filter_map(|(k, v)| v.map(|v| (k, v)))
-      .collect();
-    assert_eq!(
-      entries,
-      [(
-        std::ffi::OsStr::new("VISIBLE"),
-        std::ffi::OsStr::new("snapshot")
-      )]
-    );
+  const methods = {
+    async output() {
+      const self = requireChild(this);
+      const stdout = reflectApply(stdoutPiped, self, [])
+        ? readableOf(self, "stdout", stdoutPiped, readStdout, stdoutStreams, false)
+        : null;
+      const stderr = reflectApply(stderrPiped, self, [])
+        ? readableOf(self, "stderr", stderrPiped, readStderr, stderrStreams, true)
+        : null;
+      if (stdout !== null && reflectApply(lockedGet, stdout, [])) {
+        throw new TypeErrorCtor("Cannot collect output: 'stdout' is locked");
+      }
+      if (stderr !== null && reflectApply(lockedGet, stderr, [])) {
+        throw new TypeErrorCtor("Cannot collect output: 'stderr' is locked");
+      }
+      return await collectOutput(reflectApply(weakGet, statuses, [self]), stdout, stderr);
+    },
+    async [Symbol.asyncDispose]() {
+      const self = requireChild(this);
+      try {
+        reflectApply(kill, self, ["SIGTERM"]);
+      } catch {
+        // The process has already ended.
+      }
+      await reflectApply(weakGet, statuses, [self]);
+    },
+  };
+  for (const key of [ "output", Symbol.asyncDispose ]) {
+    defineProperty(proto, key, { writable: true, configurable: true, value: methods[key] });
   }
-}
+
+  class Command {
+    #command;
+    #options;
+    constructor(command, options = undefined) {
+      if (arguments.length === 0) {
+        throw new TypeErrorCtor("Not enough arguments");
+      }
+      this.#command = command;
+      this.#options = options;
+    }
+    spawn() {
+      const started = hostSpawn(this.#command, this.#options);
+      const child = started[0];
+      reflectApply(weakSet, statuses, [child, started[1]]);
+      return child;
+    }
+    output() {
+      return settled(hostOutput(this.#command, this.#options));
+    }
+    outputSync() {
+      return outputOf(hostOutputSync(this.#command, this.#options));
+    }
+  }
+  defineProperty(yuzuko, "Command", { writable: true, configurable: true, value: Command });
+})"#;

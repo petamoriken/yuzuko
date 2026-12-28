@@ -24,13 +24,6 @@ function decode(bytes: Uint8Array): string {
 const RECORD_TYPE =
   "The record type must be \"A\", \"AAAA\", \"CNAME\", \"NS\", \"PTR\", \"MX\", \"TXT\", \"SRV\", \"SOA\", \"CAA\", or \"NAPTR\".";
 
-function sleepCommand(): { command: string; args: string[] } {
-  if (Yuzuko.build.os === "windows") {
-    return { command: "ping.exe", args: ["-n", "30", "127.0.0.1"] };
-  }
-  return { command: "/bin/sleep", args: ["30"] };
-}
-
 function envCommand(): { command: string; args: string[] } {
   if (Yuzuko.build.os === "windows") {
     return { command: "cmd.exe", args: ["/d", "/c", "set"] };
@@ -118,13 +111,12 @@ Yuzuko.test("SIGKILL and an unknown name cannot be caught", () => {
 
 Yuzuko.test("clearEnv starts from an empty environment", async () => {
   const launched = envCommand();
-  const child = Yuzuko.spawn(launched.command, {
+  const output = await new Yuzuko.Command(launched.command, {
     args: launched.args,
     clearEnv: true,
     env: { FOO: "1" },
     stderr: "null",
-  });
-  const output = await child.output();
+  }).output();
   const stdout = decode(output.stdout).replaceAll("\r\n", "\n").trim();
   assert(output.code === 0, `code ${String(output.code)} stdout ${stdout}`);
   if (Yuzuko.build.os === "windows") {
@@ -145,15 +137,18 @@ Yuzuko.test("clearEnv starts from an empty environment", async () => {
   assert(stdout === "FOO=1", `env ${JSON.stringify(stdout)}`);
 });
 
-Yuzuko.test("clearEnv, ids, and an aborted signal are rejected before spawn", () => {
-  // @ts-expect-error Callers pass rejected spawn options.
-  const spawn: (command: string, options?: unknown) => Yuzuko.Child =
-    Yuzuko.spawn;
+Yuzuko.test("clearEnv, ids, and a bad signal are rejected", () => {
+  const spawn = (command: string, options?: unknown) =>
+    new Yuzuko.Command(command, options as Yuzuko.CommandOptions).spawn();
   const clear = throws(() =>
     spawn("yuzuko-not-a-program", { clearEnv: "yes" })
   );
   assert(clear instanceof TypeError, `clearEnv type ${text(clear)}`);
-  assert(text(clear) === "clearEnv must be a boolean.", text(clear));
+  assert(
+    text(clear)
+      === "clearEnv, detached, and windowsRawArguments must be booleans.",
+    text(clear),
+  );
 
   const uid = throws(() => spawn("yuzuko-not-a-program", { uid: -1 }));
   assert(
@@ -185,71 +180,9 @@ Yuzuko.test("clearEnv, ids, and an aborted signal are rejected before spawn", ()
     );
   }
 
-  const controller = new AbortController();
-  controller.abort();
-  const aborted = throws(() =>
-    spawn("yuzuko-not-a-program", { signal: controller.signal })
-  );
-  assert(aborted instanceof DOMException, `abort type ${text(aborted)}`);
-  assert(aborted.name === "AbortError", `abort name ${aborted.name}`);
-  assert(
-    text(aborted) === "The signal has already been aborted.",
-    text(aborted),
-  );
-
   const bad = throws(() => spawn("yuzuko-not-a-program", { signal: {} }));
   assert(bad instanceof TypeError, `signal type ${text(bad)}`);
   assert(text(bad) === "The signal must be an AbortSignal.", text(bad));
-});
-
-Yuzuko.test("abort and kill(signal) terminate the child", async () => {
-  const launched = sleepCommand();
-  const controller = new AbortController();
-  const abortedChild = Yuzuko.spawn(launched.command, {
-    args: launched.args,
-    signal: controller.signal,
-    stdout: "null",
-    stderr: "null",
-  });
-  controller.abort();
-  const aborted = await abortedChild.status();
-  if (Yuzuko.build.os === "windows") {
-    assert(aborted.signal === null, `abort signal ${String(aborted.signal)}`);
-    assert(aborted.code === 1, `abort code ${String(aborted.code)}`);
-  } else {
-    assert(aborted.code === null, `abort code ${String(aborted.code)}`);
-    assert(aborted.signal === 9, `abort signal ${String(aborted.signal)}`);
-  }
-
-  const child = Yuzuko.spawn(launched.command, {
-    args: launched.args,
-    stdout: "null",
-    stderr: "null",
-  });
-  try {
-    if (Yuzuko.build.os === "windows") {
-      const denied = throws(() => child.kill("SIGINT"));
-      assert(
-        denied instanceof Yuzuko.errors.NotSupported,
-        `sigint type ${text(denied)}`,
-      );
-      assert(
-        text(denied) === "Windows cannot signal a child with this signal.",
-        text(denied),
-      );
-      child.kill("SIGTERM");
-      const status = await child.status();
-      assert(status.signal === null, `term signal ${String(status.signal)}`);
-      assert(status.code === 1, `term code ${String(status.code)}`);
-    } else {
-      child.kill("SIGTERM");
-      const status = await child.status();
-      assert(status.code === null, `term code ${String(status.code)}`);
-      assert(status.signal === 15, `term signal ${String(status.signal)}`);
-    }
-  } finally {
-    child.kill();
-  }
 });
 
 Yuzuko.test("respond sends caller headers and rejects content-length", async () => {

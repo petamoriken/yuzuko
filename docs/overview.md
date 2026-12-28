@@ -328,11 +328,9 @@ Feature: `signal`.
 
 Feature: `child`.
 
-`Yuzuko.spawn` starts a program without a shell and returns a `Yuzuko.Child`. Standard input defaults to closed. Standard output and standard error default to collected output, each up to 1048576 bytes. `"piped"` exposes those streams as web streams.
+`new Yuzuko.Command(program, options)` describes a program to start without a shell, as `Deno.Command` does. `output()` and `outputSync()` return its exit and collected output, and `spawn()` returns a `Yuzuko.ChildProcess` with web streams, `status`, and `kill`.
 
 `clearEnv` starts from an empty environment. `uid` and `gid` are Unix ids. An `AbortSignal` can abort the child.
-
-`output` and `status` report how the process ends, and `kill` signals it. On Unix, `kill()` sends `SIGKILL` and `kill(signal)` can send another signal. On Windows, `kill()` terminates the process.
 
 ## Foreign functions
 
