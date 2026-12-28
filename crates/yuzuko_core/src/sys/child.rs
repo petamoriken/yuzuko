@@ -68,6 +68,7 @@ const UID: &str = "The user id must be an integer from 0 through 4294967295.";
 const GID: &str = "The group id must be an integer from 0 through 4294967295.";
 const SIGNAL_ABORT: &str = "The signal must be an AbortSignal.";
 const SIGNAL_TYPE: &str = "The signal must be a string or a number.";
+#[cfg(unix)]
 const KILL_UNKNOWN: &str = "The signal is not supported.";
 const TERMINATED: &str = "Child process has already terminated";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1091,7 +1092,10 @@ fn kill_child(
   if shared.done.load(Ordering::SeqCst) {
     return Err(OpError::type_(TERMINATED));
   }
+  #[cfg(unix)]
   let signal = signal_argument(scope, signo)?;
+  #[cfg(not(unix))]
+  signal_argument(scope, signo)?;
   let pid = *lock(&shared.live);
   let Some(pid) = pid else {
     return Ok(());
@@ -1099,10 +1103,7 @@ fn kill_child(
   #[cfg(unix)]
   signal_pid_with(pid, signal);
   #[cfg(not(unix))]
-  {
-    let () = signal;
-    signal_pid(pid);
-  }
+  signal_pid(pid);
   Ok(())
 }
 
@@ -1178,7 +1179,10 @@ fn kill_pid(
     .then(|| pid.int32_value(scope))
     .flatten()
     .ok_or_else(|| OpError::type_("The pid must be an integer."))?;
+  #[cfg(unix)]
   let signal = signal_argument(scope, Some(args.get(1)))?;
+  #[cfg(not(unix))]
+  signal_argument(scope, Some(args.get(1)))?;
   crate::permissions::check_run_all()?;
   #[cfg(unix)]
   if unsafe { libc::kill(pid, signal) } != 0 {
