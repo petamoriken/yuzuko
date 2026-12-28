@@ -16,7 +16,7 @@ fn host_services_cover_signals_child_http_and_datagrams() {
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
   assert!(
-    stdout.contains("ok | 8 passed | 0 failed | 0 ignored"),
+    stdout.contains("ok | 7 passed | 0 failed | 0 ignored"),
     "{stdout}\n{stderr}"
   );
 }

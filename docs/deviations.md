@@ -1343,7 +1343,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - The file system is present when it includes `fs`.
 - `Yuzuko.listenDatagram` and `Yuzuko.Datagram` are present when it includes `udp`.
 - `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` are present when it includes `tcp`.
-- `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` are present when it includes `http`.
+- `Yuzuko.serve` is present when it includes `http`, and `Yuzuko.upgradeWebSocket` when it also includes `socket`.
 - `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` are present when it includes `signal`.
 - `Yuzuko.Command` and `Yuzuko.ChildProcess` are present when it includes `child`.
 - `Yuzuko.dlopen` and `Yuzuko.Library` are present when it includes `ffi`.
@@ -1841,9 +1841,9 @@ The specifications set no such limit. The parsers recurse once per level, and an
 
 ### Server spans
 
-- `Yuzuko.listenHttp` records a server span.
+- `Yuzuko.serve` records a server span.
 - It ends when `respond` has accepted the response and is about to write, not when the body write finishes.
-- A drop without `respond` ends it with `error.type` `dropped`.
+- A request dropped without a response ends it with `error.type` `dropped`.
 - `url.full` uses the bound address, not the `Host` header.
 - `http.route` is not set.
 - HTTP/2 records `network.protocol.version` `2`.

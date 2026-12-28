@@ -20,33 +20,28 @@ oxc_str.workspace = true
 oxc_transformer.workspace = true
 libc.workspace = true
 rustls = { workspace = true, optional = true }
-h2 = { version = "0.4.21", optional = true }
-http = { version = "1.6", optional = true }
-bytes = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, default-features = false, features = ["io-util"] }
 unicode-width = "0.2"
 webpki-roots = { workspace = true, optional = true }
 url.workspace = true
 data-url.workspace = true
 percent-encoding.workspace = true
-httparse = { workspace = true, optional = true }
 icu_normalizer = "2.3"
 v8.workspace = true
 yuzuko_macros.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-notify = "8.2"
+notify = { version = "8.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_Dns", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [features]
 default = ["fs"]
-fs = []
+fs = ["dep:notify"]
 udp = []
 tcp = ["dep:rustls", "dep:webpki-roots"]
 dns = []
-http = ["dep:httparse", "dep:rustls", "dep:h2", "dep:http", "dep:bytes", "dep:tokio"]
+http = []
 signal = []
 child = []
 ffi = []

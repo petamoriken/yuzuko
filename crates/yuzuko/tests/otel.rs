@@ -409,7 +409,7 @@ fn fetch_exports_one_client_span_and_injects_traceparent() {
 }
 
 #[test]
-fn listen_http_parents_the_server_span_on_traceparent() {
+fn serve_parents_the_server_span_on_traceparent() {
   let pipes = spawn("tests/otel/otel_http.ts", &[], &console());
   let stderr = Arc::clone(&pipes.stderr);
   let port = wait_for_port(&stderr, Duration::from_secs(15));
@@ -451,12 +451,13 @@ fn listen_http_parents_the_server_span_on_traceparent() {
   assert_eq!(parts.next(), Some("CHILD"));
   let child_trace = parts.next().expect("child trace");
   let child_span = parts.next().expect("child span");
-  assert_ne!(child_trace, server.0.as_str(), "{stderr}");
+  // A span the handler starts is a child of the server span.
+  assert_eq!(child_trace, server.0.as_str(), "{stderr}");
   let inside = span_ids(&stderr, "inside");
   assert_eq!(inside.0, child_trace);
   assert_eq!(inside.1, child_span);
   assert!(
-    !stderr.contains(&format!("parent: {}", server.1)),
+    stderr.contains(&format!("parent: {}", server.1)),
     "{stderr}"
   );
 }

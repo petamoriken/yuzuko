@@ -184,13 +184,13 @@ fn file_drag() {
 #[test]
 #[cfg(all(feature = "http", feature = "socket", feature = "tcp"))]
 fn serve() {
-  simple("net/serve_test.ts", 18);
+  simple("net/serve_test.ts", 19);
 }
 
 #[test]
 #[cfg(all(feature = "http", feature = "tcp"))]
 fn http() {
-  simple("net/http_test.ts", 7);
+  simple("net/http_test.ts", 2);
 }
 
 #[test]

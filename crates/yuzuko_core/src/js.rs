@@ -629,7 +629,6 @@ pub fn float64_array<'s>(
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -649,7 +648,6 @@ pub(crate) enum MissingViewBuffer {
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -669,7 +667,6 @@ pub(crate) enum ShortCopy {
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -688,7 +685,6 @@ pub(crate) struct BufferCopy {
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -720,7 +716,6 @@ impl BufferCopy {
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -779,7 +774,6 @@ pub fn view_bytes(view: v8::Local<v8::ArrayBufferView>) -> Vec<u8> {
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -815,7 +809,6 @@ fn copy_view(
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -858,7 +851,6 @@ fn copy_shared(
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
   )),
   allow(dead_code)
@@ -899,7 +891,6 @@ fn copy_array(
     feature = "fs",
     feature = "udp",
     feature = "tcp",
-    feature = "http",
     feature = "child",
     feature = "ffi",
   )),
@@ -923,8 +914,8 @@ pub(crate) fn relocate_constructor(scope: &mut v8::PinScope, name: &str) {
 #[cfg(any(
   feature = "tcp",
   feature = "udp",
-  feature = "http",
   feature = "ffi",
+  feature = "http",
   feature = "child"
 ))]
 pub(crate) fn read_field<'s>(
@@ -1071,10 +1062,7 @@ pub(crate) fn url_href(
 
 /// `Error` whose message is `message`, or `TypeError` when the text cannot
 /// be allocated.
-#[cfg_attr(
-  not(any(feature = "udp", feature = "http", feature = "ffi")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "udp", feature = "ffi")), allow(dead_code))]
 pub(crate) fn thrown_error(
   scope: &mut v8::PinScope,
   message: &str,
@@ -1087,10 +1075,7 @@ pub(crate) fn thrown_error(
 }
 
 /// `Error`. A failed message allocation yields `undefined`.
-#[cfg_attr(
-  not(any(feature = "udp", feature = "tcp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "udp", feature = "tcp")), allow(dead_code))]
 pub(crate) fn error_exception<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,
@@ -1108,7 +1093,7 @@ pub(crate) fn type_exception<'s>(
 }
 
 /// `uint8_array` as a plain value.
-#[cfg(any(feature = "http", feature = "udp", feature = "child"))]
+#[cfg(any(feature = "udp", feature = "child"))]
 #[inline]
 pub(crate) fn uint8_array_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,

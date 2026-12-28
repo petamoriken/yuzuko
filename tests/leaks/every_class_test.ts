@@ -388,11 +388,6 @@ const rows: Record<string, Create> = {
     watcher.close();
     return watcher;
   },
-  "Yuzuko.HttpServer": () => {
-    const server = yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-    server.close();
-    return server;
-  },
   "Yuzuko.TcpListener": () => {
     const listener = yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
     listener.close();
@@ -515,15 +510,6 @@ const rows: Record<string, Create> = {
         new URL("../fixtures/media/progressive.mp4", import.meta.url),
       ),
     ),
-  "Yuzuko.HttpRequest": async () => {
-    const server = yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-    const answered = fetch(`http://127.0.0.1:${server.addr.port}/`);
-    const request = await server.accept();
-    await request.respond("a");
-    await (await answered).text();
-    server.close();
-    return request;
-  },
   "Yuzuko.TcpConn": async () => {
     const listener = yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
     const accepted = listener.accept();

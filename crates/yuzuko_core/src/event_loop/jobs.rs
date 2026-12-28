@@ -9,7 +9,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -124,7 +124,7 @@ pub fn offload<T: Send + 'static>(
 /// fulfillment value. A failure from `work` or `apply` rejects with
 /// `reject`. A panic in `work` fails with `panicked`. A promise that cannot
 /// be created is a `TypeError` with `no_promise`.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) fn settle<T: Send + 'static, F: Send + 'static, D: 'static>(
   scope: &mut v8::PinScope,
   no_promise: &'static str,
@@ -170,39 +170,24 @@ pub(crate) fn settle<T: Send + 'static, F: Send + 'static, D: 'static>(
 
 /// One non-blocking attempt. [`Pace::Later`] means the pool thread is free
 /// while the caller waits.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) enum Pace<T> {
   Ready(T),
   Later,
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) type Step<T> = Arc<dyn Fn() -> Pace<T> + Send + Sync>;
-
-/// Runs `step` on the host pool. [`Pace::Later`] waits `delay` on a host
-/// timer and runs `step` again. The pool thread does not sleep during that
-/// wait, so an idle socket cannot occupy a worker.
-///
-/// `step` is dropped before `finish` runs. A busy flag owned by `step` is
-/// therefore clear before promise reactions run.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
-pub(crate) fn drive<T: Send + 'static>(
-  delay: std::time::Duration,
-  step: Step<T>,
-  finish: impl FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
-) {
-  drive_step(delay, step, None, finish);
-}
 
 /// The jobs and timers that the operations of one handle wait on, so that
 /// `ref` and `unref` reach them.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Default)]
 pub(crate) struct Waits {
   state: std::sync::Mutex<WaitState>,
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Default)]
 struct WaitState {
   unreferenced: bool,
@@ -210,7 +195,7 @@ struct WaitState {
   timers: std::collections::HashSet<i32>,
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 impl Waits {
   fn state(&self) -> std::sync::MutexGuard<'_, WaitState> {
     self.state.lock().unwrap_or_else(|error| error.into_inner())
@@ -248,7 +233,7 @@ impl Waits {
   }
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 fn drive_step<T, Finish>(
   delay: std::time::Duration,
   step: Step<T>,
@@ -304,7 +289,7 @@ fn drive_step<T, Finish>(
 
 /// Like [`settle`], but [`Pace::Later`] from `step` polls again after `delay`
 /// without holding a pool thread. The promise settles once.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(feature = "udp")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
   scope: &mut v8::PinScope,
@@ -327,7 +312,7 @@ pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
 
 /// [`settle_paced`], keeping the event loop alive only while `waits` is
 /// referenced.
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_paced_held<
   T: Send + 'static,

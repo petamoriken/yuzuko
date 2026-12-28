@@ -143,20 +143,29 @@ Yuzuko.test("abort removes what is left after many listeners", async () => {
 });
 
 Yuzuko.test("abort reaches a pending fetch after a collection", async () => {
-  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-  const accepted = server.accept();
+  // Nothing answers the request until the test is over.
+  const release = Promise.withResolvers<Response>();
+  const accepted = Promise.withResolvers<void>();
+  const server = Yuzuko.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => {
+      accepted.resolve();
+      return release.promise;
+    },
+  );
   try {
     const controller = new AbortController();
     const response = fetch(`http://127.0.0.1:${server.addr.port}/`, {
       signal: controller.signal,
     });
-    await accepted;
+    await accepted.promise;
     await collect();
     controller.abort();
     const name = await response.then(() => "", (error) => error.name);
     assert(name === "AbortError", `name: ${name}`);
   } finally {
-    server.close();
+    release.resolve(new Response());
+    await server.shutdown();
   }
 });
 
@@ -205,14 +214,19 @@ Yuzuko.test("a signal made from a timeout signal still aborts", async () => {
 });
 
 Yuzuko.test("a timeout signal aborts a pending fetch", async () => {
-  // Nothing answers the request.
-  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
+  // Nothing answers the request until the test is over.
+  const release = Promise.withResolvers<Response>();
+  const server = Yuzuko.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => release.promise,
+  );
   try {
     const error = await fetch(`http://127.0.0.1:${server.addr.port}/`, {
       signal: AbortSignal.timeout(50),
     }).catch((error: Error) => error.name);
     assert(error === "TimeoutError", `${error}`);
   } finally {
-    server.close();
+    release.resolve(new Response());
+    await server.shutdown();
   }
 });

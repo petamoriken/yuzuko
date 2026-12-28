@@ -558,8 +558,6 @@ fn quiesce_for_reload(scope: &mut v8::PinScope) {
   crate::net::tcp::clear();
   #[cfg(feature = "tcp")]
   crate::net::tls::clear();
-  #[cfg(feature = "http")]
-  crate::net::http_server::clear();
   #[cfg(feature = "signal")]
   crate::sys::signal::release_listeners();
   #[cfg(feature = "child")]
@@ -2318,8 +2316,6 @@ fn install_realm(scope: &mut v8::PinScope<'_, '_>, test_mode: bool) {
   crate::net::udp::install(scope);
   #[cfg(feature = "tcp")]
   crate::net::tcp::install(scope);
-  #[cfg(feature = "http")]
-  crate::net::http_server::install(scope);
   #[cfg(feature = "signal")]
   crate::sys::signal::install(scope);
   #[cfg(feature = "child")]
@@ -2349,8 +2345,6 @@ fn teardown_realm() {
   crate::net::udp::clear();
   #[cfg(feature = "tcp")]
   crate::net::tcp::clear();
-  #[cfg(feature = "http")]
-  crate::net::http_server::clear();
   #[cfg(feature = "signal")]
   crate::sys::signal::clear();
   #[cfg(feature = "child")]

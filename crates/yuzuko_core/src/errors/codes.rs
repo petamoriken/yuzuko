@@ -67,7 +67,6 @@ fn filesystem_loop(error: &std::io::Error) -> bool {
     feature = "child",
     feature = "tcp",
     feature = "udp",
-    feature = "http",
   )),
   allow(dead_code)
 )]

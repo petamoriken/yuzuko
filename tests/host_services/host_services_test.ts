@@ -43,30 +43,6 @@ function sameBytes(left: Uint8Array, right: ArrayLike<number>): boolean {
   return true;
 }
 
-async function readAll(conn: Yuzuko.TcpConn): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const buffer = new Uint8Array(4096);
-    const count = await conn.read(buffer);
-    if (count === null) {
-      break;
-    }
-    if (count === 0) {
-      throw new Error("empty tcp read");
-    }
-    chunks.push(buffer.slice(0, count));
-    total += count;
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return bytes;
-}
-
 // A time limit that does not outlive the wait it bounds.
 function limit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -187,46 +163,6 @@ Yuzuko.test("clearEnv, ids, and a bad signal are rejected", () => {
   const bad = throws(() => spawn("yuzuko-not-a-program", { signal: {} }));
   assert(bad instanceof TypeError, `signal type ${text(bad)}`);
   assert(text(bad) === "The signal must be an AbortSignal.", text(bad));
-});
-
-Yuzuko.test("respond sends caller headers and rejects content-length", async () => {
-  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-  let client: Yuzuko.TcpConn | undefined;
-  try {
-    assert(Yuzuko.HttpRequest.prototype.respond.length === 1, "respond length");
-    const pending = server.accept();
-    client = await Yuzuko.connect({
-      hostname: "127.0.0.1",
-      port: server.addr.port!,
-    });
-    const requestBytes = new TextEncoder().encode(
-      "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
-    );
-    assert(await client.write(requestBytes) === requestBytes.length, "write");
-    const request = await pending;
-    const rejected = throws(() =>
-      request.respond("no", 200, { "content-length": "1" })
-    );
-    assert(rejected instanceof TypeError, `header type ${text(rejected)}`);
-    assert(text(rejected) === "The header cannot be set.", text(rejected));
-    await request.respond("hi", undefined, {
-      "X-Yuzuko": "one",
-      "content-type": "text/plain",
-      "Content-Type": "application/json",
-    });
-    const raw = decode(await readAll(client));
-    assert(raw.startsWith("HTTP/1.1 200 OK\r\n"), `status ${raw}`);
-    assert(
-      raw.includes("Content-Type: application/json\r\n"),
-      `type ${raw}`,
-    );
-    assert(!raw.includes("text/plain"), `replaced ${raw}`);
-    assert(raw.includes("X-Yuzuko: one\r\n"), `extra ${raw}`);
-    assert(raw.endsWith("\r\n\r\nhi"), `body ${raw}`);
-  } finally {
-    client?.close();
-    server.close();
-  }
 });
 
 Yuzuko.test("a connected datagram sends without an address", async () => {

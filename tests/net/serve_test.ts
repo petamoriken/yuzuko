@@ -12,7 +12,7 @@ function equals(actual: unknown, expected: unknown) {
 
 const quiet = { port: 0, hostname: "127.0.0.1", onListen() {} };
 
-function url(server: Yuzuko.HttpServeServer, path = "/") {
+function url(server: Yuzuko.HttpServer, path = "/") {
   return `http://127.0.0.1:${server.addr.port}${path}`;
 }
 
@@ -393,4 +393,17 @@ Yuzuko.test("upgradeWebSocket pings a quiet client and then drops it", async () 
   equals(await closed.promise, 1006);
   conn.close();
   await server.shutdown();
+});
+
+Yuzuko.test("serve rejects a certificate or key that is not PEM", () => {
+  const cert = "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----";
+  for (const tls of [{ cert, key: "x" }, { cert: "x", key: 1 as never }]) {
+    let name = "";
+    try {
+      Yuzuko.serve({ ...quiet, ...tls }, () => new Response());
+    } catch (error) {
+      name = (error as Error).name;
+    }
+    equals(name, "TypeError");
+  }
 });

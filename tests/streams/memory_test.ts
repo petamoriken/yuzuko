@@ -1,18 +1,6 @@
 // Run with `--expose-gc`, which `ts_suites` passes.
 declare const gc: () => void;
 
-async function collected(ref: WeakRef<object>): Promise<boolean> {
-  for (let turn = 0; turn < 20; turn++) {
-    // A `WeakRef` keeps its target until the current task ends.
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    gc();
-    if (ref.deref() === undefined) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // Runs `create` a few times, then makes more streams so the runtime sweeps the
 // dead ones. One value may stay, held by a stale reference the collector found.
 // A leak keeps every one of them.
@@ -52,31 +40,26 @@ async function serve(
   body: Uint8Array<ArrayBuffer>,
   run: (url: string) => Promise<void>,
 ): Promise<void> {
-  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
-  // Answers every request until the server closes. An aborted response may
-  // fail to send.
-  (async () => {
-    while (true) {
-      const request = await server.accept();
-      request.respond(body).catch(() => {});
-    }
-  })().catch(() => {});
+  const server = Yuzuko.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => new Response(body),
+  );
   try {
     await run(`http://127.0.0.1:${server.addr.port}/`);
   } finally {
-    server.close();
+    await server.shutdown();
   }
 }
 
 Yuzuko.test("a finished fetch releases its abort signal", async () => {
   await serve(new Uint8Array(16), async (url) => {
-    const signal = await (async () => {
+    const released = await freed(async () => {
       const controller = new AbortController();
       const response = await fetch(url, { signal: controller.signal });
       await response.arrayBuffer();
-      return new WeakRef(controller.signal);
-    })();
-    if (!await collected(signal)) {
+      return controller.signal;
+    });
+    if (!released) {
       throw new Error("the signal is still alive");
     }
   });

@@ -5102,7 +5102,7 @@ declare namespace Yuzuko {
   ) => Response | Promise<Response>;
 
   /** A running server of {@link serve}. */
-  interface HttpServeServer extends AsyncDisposable {
+  interface HttpServer extends AsyncDisposable {
     /** The bound address. */
     addr: ServeAddr;
     /** Resolves when the server has stopped and every connection has ended. */
@@ -5123,14 +5123,14 @@ declare namespace Yuzuko {
    * the address.
    * @throws {@link errors.AddrInUse} When the port is taken.
    */
-  function serve(handler: ServeHandler): HttpServeServer;
+  function serve(handler: ServeHandler): HttpServer;
   function serve(
     options: ServeOptions,
     handler: ServeHandler,
-  ): HttpServeServer;
+  ): HttpServer;
   function serve(
     options: ServeOptions & { handler: ServeHandler },
-  ): HttpServeServer;
+  ): HttpServer;
 
   /** Options for {@link upgradeWebSocket}. */
   interface UpgradeWebSocketOptions {
@@ -5158,245 +5158,6 @@ declare namespace Yuzuko {
     request: Request,
     options?: UpgradeWebSocketOptions,
   ): { socket: WebSocket; response: Response };
-
-  /**
-   * Bound HTTP server address.
-   *
-   * `hostname` is an IP address without brackets, or `localhost` on input.
-   * A returned address uses the IP the socket is bound to.
-   */
-  interface HttpAddr {
-    /** IP address, or `localhost` when naming a bind. */
-    hostname?: string;
-
-    /**
-     * TCP port.
-     *
-     * `0` on {@link listenHttp} asks for an ephemeral port.
-     */
-    port?: number;
-  }
-
-  /** Options for {@link listenHttp}. Omitted fields use the defaults. */
-  interface ListenHttpOptions {
-    /**
-     * Address to bind.
-     *
-     * @defaultValue `"127.0.0.1"`
-     */
-    hostname?: string;
-
-    /**
-     * Port to bind. `0` asks the operating system for a free port.
-     *
-     * @defaultValue 0
-     */
-    port?: number;
-
-    /**
-     * Set `SO_REUSEPORT` before the bind.
-     *
-     * Omitted, `null`, `undefined`, and `false` leave the bind unchanged.
-     * `true` is rejected on Windows.
-     */
-    reusePort?: boolean;
-
-    /**
-     * PEM certificate chain and private key for the listener.
-     *
-     * Omitted, `null`, and `undefined` listen in cleartext. `cert` is the
-     * chain and `key` is the private key. The first certificate is the leaf.
-     * The listener offers TLS 1.3 and TLS 1.2. ALPN offers `h2`, then
-     * `http/1.1`. Negotiated `h2` serves one HTTP/2 request. Any other result
-     * serves one HTTP/1 request. The server span's `url.scheme` is `https`.
-     */
-    tls?: { cert: string; key: string } | null;
-  }
-
-  /**
-   * An HTTP server.
-   *
-   * Installed on the main realm and on a dedicated worker when the runtime
-   * is built with the `http` feature, which is enabled by default. Absent
-   * from an `AudioWorklet` processor realm. A build that does not enable
-   * `http` leaves this class and {@link listenHttp} absent. The feature does
-   * not enable `tcp` or `fetch`. {@link listenHttp} throws
-   * {@link errors.NotCapable} when {@link permissions} does not
-   * grant the address. Cleartext HTTP/2 is the connection preface. `tls`
-   * serves HTTP/2 when ALPN selects `h2`, and HTTP/1 otherwise.
-   */
-  class HttpServer {
-    private constructor();
-
-    /**
-     * The bound address.
-     *
-     * Each read returns a new object. `hostname` is the bound IP, and `port`
-     * is not `0` after an ephemeral bind.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpServer`.
-     */
-    readonly addr: HttpAddr;
-
-    /**
-     * Accepts the next request.
-     *
-     * At most one accept waits. The promise rejects {@link errors.BadResource}
-     * with `The socket is closed.` when the server is closed, including when
-     * {@link HttpServer.close} runs while this call is waiting, and
-     * {@link errors.Busy} with `An accept is already waiting.` when another
-     * accept is waiting. A header block longer than 65536 bytes, or a body longer
-     * than 1048576 bytes, rejects {@link Error} with
-     * `The request is too large.` A malformed request, a failed TLS handshake,
-     * a malformed HTTP/2 preface, or a request that has
-     * not fully arrived 10 seconds after its connection was accepted, rejects
-     * {@link errors.Http} with `The request could not be read.` An
-     * operating-system failure while accepting the connection rejects that
-     * socket class, or {@link Error} with
-     * `The connection could not be accepted.` when the kind is not listed.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpServer`. `The socket operation failed.` when the promise cannot
-     * be created.
-     */
-    accept(): Promise<HttpRequest>;
-
-    /**
-     * Closes the listening socket.
-     *
-     * A waiting {@link HttpServer.accept} rejects. An accepted request stays
-     * open. Dropping the last handle also closes the listener.
-     *
-     * @throws {@link errors.BadResource} `The socket is closed.` when the
-     * server is already closed.
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpServer`.
-     */
-    close(): void;
-  }
-
-  /**
-   * One HTTP request on a connection accepted by {@link HttpServer}.
-   *
-   * `respond` writes one HTTP/1.1 response on an HTTP/1 connection, and one
-   * HTTP/2 response on HTTP/2, then closes the connection.
-   * A bad argument throws {@link TypeError} before a promise is returned.
-   */
-  class HttpRequest {
-    private constructor();
-
-    /**
-     * The request method.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpRequest`.
-     */
-    readonly method: string;
-
-    /**
-     * The origin-form request target, including the query.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpRequest`.
-     */
-    readonly url: string;
-
-    /**
-     * The request body.
-     *
-     * Each read returns a new `Uint8Array`. On HTTP/1, an absent
-     * `Content-Length` is empty. On HTTP/2, a missing `content-length` reads
-     * until the stream ends.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is not
-     * an `HttpRequest`.
-     */
-    readonly body: Uint8Array<ArrayBuffer>;
-
-    /**
-     * Writes the response and closes the connection.
-     *
-     * A string is encoded as UTF-8 and sent as `text/plain;charset=UTF-8`.
-     * A buffer is sent as `application/octet-stream`. The bytes are copied
-     * before the promise is returned. A second call while a write is waiting
-     * rejects {@link errors.Busy} with `A response is already waiting.`
-     * A second call after the write has succeeded throws {@link Error} with
-     * `The response was already sent.` `status` defaults to `200`. A closed
-     * request rejects {@link errors.BadResource} with
-     * `The socket is closed.` A write that returns zero rejects
-     * {@link errors.WriteZero} with `The response could not be written.`
-     * A listed socket failure rejects that class. Any other failed write
-     * rejects {@link Error} with `The response could not be written.`
-     * An HTTP/2 response does not send `connection`. It sends one response
-     * and then closes.
-     *
-     * @param body - Response payload. A view sends only its own bytes.
-     * @param status - HTTP status from 200 through 599. A `204` or `304`
-     * response sends no body, `Content-Length`, or `Content-Type`.
-     * @param headers - Extra response headers. A caller `content-type`
-     * replaces the default. `content-length`, `transfer-encoding`, and
-     * `connection` are rejected.
-     * @throws {@link TypeError} `Not enough arguments` when `body` is
-     * missing. `The data must be a string or a BufferSource.` when it is
-     * neither. `The buffer is detached.` when it is detached.
-     * `The data is too large.` when it is longer than 1048576 bytes.
-     * `The status must be an integer from 200 through 599.` when `status`
-     * is present and is not. `A 204 or 304 response cannot have a body.`
-     * when that status has a non-empty `body`. `The headers must be an
-     * object.` when
-     * `headers` is not an object. `There are too many headers.` when there
-     * are more than 64. `The header name is invalid.` when a name is not a
-     * token. `The header cannot be set.` for `content-length`,
-     * `transfer-encoding`, or `connection`. `The header value is invalid.`
-     * when a value is not a string or contains CR, LF, or NUL.
-     * `illegal invocation` when the receiver is not
-     * an `HttpRequest`. `The socket operation failed.` when the promise
-     * cannot be created.
-     */
-    respond(
-      body: string | AllowSharedBufferSource,
-      status?: number,
-      headers?: Record<string, string> | null,
-    ): Promise<void>;
-  }
-
-  /**
-   * Binds an HTTP server.
-   *
-   * An omitted argument, `null`, or `undefined` binds `127.0.0.1` and an
-   * ephemeral port. `hostname` defaults to `"127.0.0.1"`. `localhost` means
-   * that address. Any other hostname must be an IP address without brackets.
-   * There is no DNS lookup. `port` defaults to `0`. The call blocks the
-   * caller for the bind. An IPv6 bind is IPv6-only, so `::` does not
-   * accept IPv4.
-   *
-   * @throws {@link TypeError} `Options must be an object.` when `options` is
-   * not an object, `null`, or `undefined`.
-   * `The options could not be read.` when the options cannot be read.
-   * `The hostname must be an IP address or "localhost".` when the hostname
-   * is not. `The port must be an integer from 0 through 65535.` when the
-   * port is not. `reusePort must be a boolean.` when `reusePort` is not a
-   * boolean primitive. `tls must be an object.` when `tls` is present and is
-   * not an object. `The certificate must be PEM.` when `cert` is missing,
-   * not a string, or contains no PEM certificate. `The private key must be
-   * PEM.` when `key` is missing, not a string, or not PEM. `The certificate
-   * could not be read.` when a certificate block does not parse or the key
-   * does not match the leaf.
-   * @throws {@link errors.NotSupported} On Windows,
-   * `Windows cannot reuse a listening port.` when `reusePort` is `true`.
-   * @throws {@link Error} `The socket could not bind.` when the operating
-   * system refuses the address and the failure is not a socket class.
-   * `InvalidInput` throws {@link TypeError} with that message. The
-   * operating-system error may set `code` to its errno name.
-   * @throws {@link errors.AddrInUse} `The address is already in use.`
-   * @throws {@link errors.AddrNotAvailable} `The address is not available.`
-   * Another kind with a socket class on {@link errors} throws that class.
-   * @throws {@link errors.NotCapable} when {@link permissions}
-   * does not grant the address. Omitted options check `127.0.0.1` and port
-   * `0`.
-   */
-  function listenHttp(options?: ListenHttpOptions | null): HttpServer;
 
   /**
    * A process signal {@link addSignalListener} can catch.

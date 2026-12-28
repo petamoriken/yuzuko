@@ -310,13 +310,12 @@ Feature: `tcp`.
 
 Feature: `http`.
 
-`Yuzuko.listenHttp` returns a `Yuzuko.HttpServer` for HTTP/1.0, HTTP/1.1, and HTTP/2.
+`Yuzuko.serve` calls a handler with each `Request` and sends the `Response` it returns, over HTTP/1.1 or HTTP/2, and over HTTPS with `cert` and `key`. With `socket`, `Yuzuko.upgradeWebSocket` answers a WebSocket handshake with a `WebSocket`.
 
-The `tls` option takes a PEM certificate chain and private key. A connection that negotiates `h2` through ALPN, or starts with the cleartext HTTP/2 preface, carries one HTTP/2 request.
-
-`accept` resolves a `Yuzuko.HttpRequest` with `method`, `url`, and `body`. `respond` writes the response, with any headers the caller passes, and closes the connection.
-
-`reusePort: true` sets `SO_REUSEPORT` before the bind on macOS and Linux. This feature does not install the HTTP client or the TCP types.
+```ts
+const server = Yuzuko.serve({ port: 8000 }, (request) =>
+  new Response(`Hello, ${new URL(request.url).pathname}`));
+```
 
 ## Signals
 
@@ -393,7 +392,7 @@ Feature: `otel`. It does not enable a window, `fetch`, or `http`.
 
 There is no `Yuzuko.telemetry`. Export starts when `OTEL_YUZUKO` is `true`, `1`, or `yes`. The default export is OTLP HTTP protobuf to `http://localhost:4318`. `OTEL_EXPORTER_OTLP_PROTOCOL=console` prints spans, logs, and metrics on stderr.
 
-`http:` and `https:` `fetch` calls and `Yuzuko.listenHttp` requests are traced when those features are also enabled. `console` lines are exported with the active span. While export is on, the realm registers the globals that an installed `@opentelemetry/api` and `@opentelemetry/api-logs` delegate to.
+`http:` and `https:` `fetch` calls and `Yuzuko.serve` requests are traced when those features are also enabled. `console` lines are exported with the active span. While export is on, the realm registers the globals that an installed `@opentelemetry/api` and `@opentelemetry/api-logs` delegate to.
 
 Unless the metrics exporter is `none`, each metrics export also records V8 heap, garbage-collection, and referenced-timer metrics. The exporter does not check the net permission.
 

@@ -11,6 +11,7 @@ use crate::op::OpError;
 
 const HOSTNAME: &str = "The hostname must be an IP address or \"localhost\".";
 
+#[cfg(feature = "udp")]
 pub(crate) fn loopback_bind() -> Result<SocketAddr, OpError> {
   crate::permissions::check_net("127.0.0.1", 0)?;
   Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -238,7 +239,7 @@ pub(crate) fn is_io_retry(kind: std::io::ErrorKind) -> bool {
 }
 
 /// Whether a blocking `accept` should be tried again.
-#[cfg(any(feature = "tcp", feature = "http"))]
+#[cfg(feature = "tcp")]
 pub(crate) fn is_accept_retry(kind: std::io::ErrorKind) -> bool {
   use std::io::ErrorKind;
   matches!(

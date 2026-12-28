@@ -174,7 +174,7 @@ These names are compiled into every build. They are not Cargo features.
 | `socket` | `WebSocket`, `WebSocketStream`, `WebTransport` | |
 | `udp` | `Yuzuko.listenDatagram` and `Yuzuko.Datagram` | |
 | `tcp` | `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.listenTls`, `Yuzuko.TcpListener`, `Yuzuko.TlsListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
-| `http` | `Yuzuko.serve`, `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | `fetch` |
+| `http` | `Yuzuko.serve`, and with `socket`, `Yuzuko.upgradeWebSocket` | `fetch` |
 | `signal` | `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` | |
 | `child` | `Yuzuko.Command` and `Yuzuko.ChildProcess` | |
 | `ffi` | `Yuzuko.dlopen` and `Yuzuko.Library` | |
@@ -504,7 +504,7 @@ A snapshot the host returns is a plain object of data properties, and that objec
 
 Freezing the snapshot does not freeze a `Date` or a `Uint8Array` stored on it. `Date` methods still change the time. The bytes of a `Uint8Array` stay writable.
 
-An address record returned by `Datagram.addr`, `TcpListener.addr`, `TcpConn.localAddr`, `TcpConn.remoteAddr`, `TlsConn.localAddr`, `TlsConn.remoteAddr`, or `HttpServer.addr` is not frozen, because the same shape is also an input. Assigning `addr`, `localAddr`, or `remoteAddr` itself behaves like any readonly property: strict mode throws `TypeError`.
+An address record returned by `Datagram.addr`, `TcpListener.addr`, `TcpConn.localAddr`, `TcpConn.remoteAddr`, `TlsConn.localAddr`, `TlsConn.remoteAddr`, or the `addr` of a `serve` server is not frozen, because the same shape is also an input. Assigning `addr`, `localAddr`, or `remoteAddr` itself behaves like any readonly property: strict mode throws `TypeError`.
 
 `Yuzuko.pid`, `Yuzuko.ppid`, and `Yuzuko.noColor` stay writable data properties.
 
@@ -769,7 +769,7 @@ An HTTP/3 `Alt-Svc` alternative is checked for that alternative's host and port 
 
 ### Network operations that are checked
 
-`listenDatagram`, `listen`, and `listenHttp` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`, and a deny of `127.0.0.1` then refuses it. A grant of `localhost` needs no grant of the address. `connect` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
+`listenDatagram` and `listen` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`, and a deny of `127.0.0.1` then refuses it. A grant of `localhost` needs no grant of the address. `connect` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
 
 `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, and `WebTransport` check `http:`, `https:`, `ws:`, and `wss:` against the URL host and its default port. `blob:` and `data:` are not a net check. `file:` fetch is a read check and stays inside the entry directory.
 
@@ -5173,7 +5173,7 @@ The handshake runs before the promise resolves. The promise resolves a `TlsConn`
 
 ## Socket errors
 
-`listenDatagram`, `listen`, `listenTls`, `TlsListener.accept`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connect`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write`, and `listenHttp` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
+`listenDatagram`, `listen`, `listenTls`, `TlsListener.accept`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connect`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
 
 | Kind | Class | Message |
 | --- | --- | --- |
@@ -5194,19 +5194,15 @@ A poll that is waiting tries again about every 50 ms and does not hold a pool th
 `InvalidInput` throws `TypeError` with that call's generic message. The thrown operating-system error has `code` set to the errno name Deno would set, when that name exists. A UDP receive that the operating system reports as a connection reset keeps waiting.
 
 - A failure that is not in the table keeps the generic `Error` message for that call: `The socket could not bind.`, `The connection could not be opened.`, `The connection could not be accepted.`, `The bytes could not be read.`, `The bytes could not be written.`, `The datagram could not be sent.`, `The datagram could not be received.`, or `The socket could not be connected.`
-- `listen`, `listenDatagram`, and `listenHttp` throw that class synchronously when the bind reports a kind in the table. A closed socket, listener, connection, or HTTP server throws `BadResource` with `The socket is closed.`
+- `listen`, `listenDatagram`, and `serve` throw that class synchronously when the bind reports a kind in the table. A closed socket, listener, connection throws `BadResource` with `The socket is closed.`
 - A malformed HTTP request rejects `Http` with `The request could not be read.`
 - An HTTP write that returns zero rejects `WriteZero` with `The response could not be written.`
 
 ## HTTP
 
-The `http` feature installs `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent.
+The `http` feature installs `Yuzuko.serve` on the main realm and in a dedicated worker, and `Yuzuko.upgradeWebSocket` when `socket` is also enabled. An `AudioWorklet` processor realm has neither. The feature enables `fetch`, whose `Request` and `Response` they use. It does not enable `tcp`.
 
-`listenHttp` checks the net permission in Permissions. A process with no policy may accept connections on any address the operating-system user can use. The feature does not enable `tcp`. It enables `fetch`, whose `Request` and `Response` `serve` uses.
-
-The names are not on `globalThis`. `listenHttp` is not a constructor. `Yuzuko.HttpServer` and `Yuzuko.HttpRequest` have no public constructor. `new Yuzuko.HttpServer()` and `new Yuzuko.HttpRequest()` throw `TypeError` with `Illegal constructor`.
-
-Calling a method, or reading `addr`, `method`, `url`, or `body`, on a value that is not that object throws `TypeError` with `illegal invocation`.
+`serve` checks the net permission for the address before it binds. A process with no policy may accept connections on any address the operating-system user can use. An IPv6 address is bound IPv6-only, so `::` does not accept an IPv4 connection.
 
 ### serve
 
@@ -5238,7 +5234,7 @@ The returned object has:
 - `ref()` and `unref()`, which choose whether the server keeps the process alive.
 - `[Symbol.asyncDispose]`, which is `shutdown`.
 
-`serve` needs `net` for the address, and records an OpenTelemetry server span as `listenHttp` does.
+`serve` records an OpenTelemetry server span.
 
 ### upgradeWebSocket
 
@@ -5251,97 +5247,6 @@ The handler returns `response`, the `101` answer. `socket` is a `WebSocket` that
 No extension is negotiated, and a message is at most 16 MiB.
 
 `server.shutdown()` does not close an upgraded socket. It stays open until one side closes it.
-
-### listenHttp options
-
-`listenHttp(options)` binds a TCP socket and returns the `HttpServer`. It has length 0.
-
-An omitted argument, `null`, or `undefined` binds `127.0.0.1` and port `0`. `options` otherwise must be an object. Anything else throws `TypeError` with `Options must be an object.` Unknown fields are ignored.
-
-`tls` may be omitted, `null`, or `undefined`, which listens in cleartext. A present value is the PEM listener described below.
-
-`reusePort` may be omitted, `null`, `undefined`, or `false`. The boolean primitive `true` creates the socket and sets `SO_REUSEPORT` before `bind` on macOS and Linux, and an IPv6 address is still IPv6-only. Any other value throws `TypeError` with `reusePort must be a boolean.` On Windows, `true` throws `Yuzuko.errors.NotSupported` with `Windows cannot reuse a listening port.` before a socket is created.
-
-`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, and an IPv6 address may be written in brackets. A DNS name or an empty string throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
-
-`port` defaults to `0` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 0 through 65535. `-0` is 0. Any other result throws `TypeError` with `The port must be an integer from 0 through 65535.` If `ToString` or `ToNumber` throws, or a getter throws, `listenHttp` throws that exception. When the options cannot be read for any other reason, it throws `TypeError` with `The options could not be read.` Port `0` asks the operating system for an ephemeral port.
-
-An IPv6 address is bound IPv6-only, so `::` does not accept an IPv4 connection. On macOS and Linux that is `IPV6_V6ONLY` set before `bind`. On Windows the operating-system default is IPv6-only.
-
-The call binds before it returns and blocks the caller for that bind. A failure whose kind is listed in Socket errors throws that class. Any other failure throws `Error` with `The socket could not bind.` The message does not include operating-system text.
-
-### HTTP protocol versions and TLS
-
-The server speaks HTTP/1.0, HTTP/1.1, and HTTP/2. Each accepted connection carries one request.
-
-`tls` omitted, `null`, or `undefined` listens in cleartext. A present `tls` must be an object. Anything else, including an array, throws `TypeError` with `tls must be an object.` `cert` and `key` are required strings. `cert` is a PEM certificate chain and `key` is a PEM private key.
-
-- The first certificate is the leaf. A missing or non-string `cert`, or a `cert` string that contains no PEM certificate, throws `TypeError` with `The certificate must be PEM.`
-- A missing or non-string `key`, or a `key` string that is not PEM, throws `TypeError` with `The private key must be PEM.`
-- A certificate block that does not parse, or a key that does not match the leaf, throws `TypeError` with `The certificate could not be read.`
-- The listener offers TLS 1.3 and TLS 1.2 and does not ask for a client certificate.
-
-ALPN offers `h2` and then `http/1.1`. Negotiated `h2` serves one HTTP/2 request. Any other ALPN result, including none, serves one HTTP/1 request on that TLS connection. A failed handshake rejects `accept` with `Yuzuko.errors.Http` and `The request could not be read.` Cleartext HTTP/2 is only a connection whose first bytes are the 24-byte preface `PRI * HTTP/2.0` CR LF CR LF `SM` CR LF CR LF. Any other first bytes are HTTP/1. A preface that has not finished uses the same accept deadline as a slow HTTP/1 client.
-
-### HTTP/2 requests
-
-An HTTP/2 request uses `:method` and `:path`. `:path` must be origin-form, begin with `/`, be at most 8192 bytes, and is returned without decoding. `content-length` must match the DATA frames. Duplicate `content-length` values must be identical.
-
-A missing `content-length` reads until the stream ends. `transfer-encoding` rejects the request. The body limit is 1048576 bytes.
-
-### HTTP/1 requests
-
-An HTTP/1 request version must be `HTTP/1.0` or `HTTP/1.1`. The request target must be origin-form, beginning with `/`, at most 8192 bytes, and is returned without decoding. A missing `Host` header is accepted.
-
-`Transfer-Encoding` is accepted only when every coding is `identity`, and it does not replace `Content-Length`. A missing `Content-Length` is an empty body. Duplicate `Content-Length` values must be identical.
-
-The server does not send `100 Continue`. Bytes after the request body are ignored. The connection disables Nagle's algorithm when the operating system allows it.
-
-### HTTP accept and request properties
-
-`addr` on a server returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `transport` is `"tcp"`, as it is on the addresses of a connection. `port` is the bound port and is not `0` after an ephemeral bind.
-
-`accept()` has length 0. It returns a promise for the next request and does not block the realm thread. The promise resolves an `HttpRequest`. At most one `accept` waits.
-
-A second call rejects `Busy` with `An accept is already waiting.` A closed server rejects `BadResource` with `The socket is closed.` `close` while an accept is waiting rejects that accept with `BadResource` and the same message.
-
-A header block longer than 65536 bytes, or a body longer than 1048576 bytes, rejects `Error` with `The request is too large.` A malformed request rejects `Http` with `The request could not be read.` A request that has not fully arrived 10 seconds after its connection was accepted rejects the same way and closes that connection, so a silent or slow client does not hold the server.
-
-A waiting `accept` does not hold a pool thread. An operating-system failure while accepting the connection rejects the class in Socket errors, or `Error` with `The connection could not be accepted.` when the kind is not listed. A panic in the background call rejects `Http` with `The request could not be read.` The messages do not include operating-system text. When the runtime cannot create that promise, `accept` throws `TypeError` with `The socket operation failed.`
-
-`method` is the request method. `url` is the request target, including the query. `body` returns a new `Uint8Array` of the request body on each read. That view is not frozen. `method`, `url`, and `body` are getters with no setter. In strict mode, assigning one throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged.
-
-### HTTP responses
-
-`respond(body, status, headers)` has length 1. `body` is a string primitive or a `BufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, or a view, including a view with a byte offset. A string is encoded as UTF-8. Any other value throws `TypeError` with `The data must be a string or a BufferSource.` A detached buffer throws `The buffer is detached.` A body longer than 1048576 bytes throws `The data is too large.` Those checks throw before a promise is returned.
-
-The bytes are copied before the call returns, so the caller may reuse the buffer. `status` defaults to `200` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 200 through 599, because `respond` writes the final response. Any other result throws `TypeError` with `The status must be an integer from 200 through 599.` A `204` or `304` status with a non-empty body throws `TypeError` with `A 204 or 304 response cannot have a body.` The call then returns a promise and writes on a background thread.
-
-A client that does not read the response does not hold a pool thread.
-
-On HTTP/1 the response is `HTTP/1.1` with that status, a reason phrase, `Content-Length`, `Content-Type`, and `Connection: close`. On HTTP/2 the response is `:status` with `content-length` and `content-type`, then DATA, then GOAWAY, and it does not include `connection`. An HTTP/2 header value must be visible ASCII. Any other value rejects `Error` with `The response could not be written.` A `204` or `304` response omits `Content-Length`, `Content-Type`, and the body.
-
-A string uses `text/plain;charset=UTF-8`. A buffer uses `application/octet-stream`.
-
-#### Response headers
-
-`headers` may be omitted, `null`, or `undefined`, and then that content type is unchanged. Otherwise it must be an object and not an array. Any other value throws `TypeError` with `The headers must be an object.` Own enumerable string keys are header names, in enumeration order, at most 64.
-
-More than 64 throws `TypeError` with `There are too many headers.` A name must be an RFC 9110 token. An empty or other invalid name throws `TypeError` with `The header name is invalid.` `content-length`, `transfer-encoding`, and `connection` throw `TypeError` with `The header cannot be set.` The comparison ignores ASCII case.
-
-A value must be a string primitive and must not contain CR, LF, or NUL. The call does not use `ToString`. Any other value throws `TypeError` with `The header value is invalid.` A `content-type` entry replaces the default, the last one wins, and it is written once as `Content-Type`.
-
-Every other header is written after `Content-Type`, once per entry, keeping the caller's spelling. On HTTP/1 those headers come before `Connection: close`. Duplicate names other than `content-type` each become their own line.
-
-#### Response write results
-
-The promise resolves `undefined`, and the connection then closes. A second `respond` while a write is waiting rejects `Busy` with `A response is already waiting.` A second `respond` after the write has succeeded throws `Error` with `The response was already sent.` A closed request rejects `BadResource` with `The socket is closed.` A failed write whose kind is listed in Socket errors rejects that class and closes the request.
-
-A write that returns zero rejects `WriteZero` with `The response could not be written.` and closes the request. Any other failed write rejects `Error` with `The response could not be written.` and closes the request. A panic rejects that `Error`. When the runtime cannot create that promise, `respond` throws `TypeError` with `The socket operation failed.`
-
-### Closing HTTP servers and requests
-
-`close()` has length 0. It closes the listening socket. A second `close` throws `BadResource` with `The socket is closed.` Dropping the last server handle also closes the listener. An accepted request stays open until `respond` finishes or that request is dropped. Dropping a request closes its connection. An open server or request does not keep the process alive. A waiting `accept` or `respond` does, until that promise settles.
 
 ## Signals
 
@@ -5934,20 +5839,19 @@ When `tracecontext` is on, the client span's `traceparent` and `tracestate` are 
 
 `XMLHttpRequest`, `EventSource`, and `importScripts` are not traced.
 
-`Yuzuko.listenHttp` starts one server span when the request is delivered to JavaScript. The span name is the method. The kind is server.
+`Yuzuko.serve` starts one server span when the request is delivered to JavaScript. The span name is the method. The kind is server.
 
 The parent is a valid incoming `traceparent` when `tracecontext` is on, otherwise the active context when the request is delivered, otherwise a new trace. The first `traceparent` and the first `tracestate` are kept, compared as header names without case.
 
-Attributes at start are `http.request.method`, `url.full`, `url.scheme`, `url.path`, `url.query` when the target has a query, and `network.protocol.version` of `1.0`, `1.1`, or `2`. `url.scheme` is `https` when the listener was bound with `tls`, and `http` otherwise, including cleartext HTTP/2. `url.full` is `{scheme}://{address}:{port}{target}` using the bound address, with an IPv6 address in brackets. `http.route` is not set.
+Attributes at start are `http.request.method`, `url.full`, `url.scheme`, `url.path`, `url.query` when the target has a query, and `network.protocol.version` of `1.0`, `1.1`, or `2`. `url.scheme` is `https` when `serve` has `cert` and `key`, and `http` otherwise, including cleartext HTTP/2. `url.full` is `{scheme}://{address}:{port}{target}` using the bound address, with an IPv6 address in brackets. `http.route` is not set.
 
-The span ends when `respond` has accepted the status, headers, and body and is about to write, or when the request is dropped without `respond`.
+The span ends when the head of the response is about to be written, or when the request is dropped without one.
 
-- `http.response.status_code` is set for `respond`.
+- `http.response.status_code` is set for a response.
 - A status of 500 or above sets span status ERROR.
 - A drop sets span status ERROR and `error.type` `dropped`.
 
-The promise reaction for `await server.accept()` restores the context captured when that `await` began, including an empty context. A span started after the `await` is a child of that earlier context, or a new trace when the `await` had none. It is not a child of the server span. The server span is still exported under the parent above.
-
+The server span is the active context while the handler runs, so a span the handler starts is its child.
 ### Server, user, and runtime metrics
 
 Server metrics use cumulative temporality.
@@ -6963,7 +6867,7 @@ Crates:
 | Crate | Role |
 | --- | --- |
 | `yuzuko` | CLI. `run`, `test`, `package`, and `repl`. Calls each enabled extension's `install`. Links a feature crate only when that Cargo feature is on |
-| `yuzuko_core` | Isolate, platform, event loop, module loader (`oxc_resolver`, oxc type erasure), extension trait, timers, console, exception conversion. The `fs` feature compiles the `Yuzuko` file system. The `udp` feature compiles `Yuzuko.listenDatagram`. The `tcp` feature compiles `Yuzuko.listen` and `Yuzuko.connect`. The `http` feature compiles `Yuzuko.listenHttp`. The `signal` feature compiles `Yuzuko.addSignalListener`. The `child` feature compiles `Yuzuko.spawn`. The `ffi` feature compiles `Yuzuko.dlopen` |
+| `yuzuko_core` | Isolate, platform, event loop, module loader (`oxc_resolver`, oxc type erasure), extension trait, timers, console, exception conversion. The `fs` feature compiles the `Yuzuko` file system. The `udp` feature compiles `Yuzuko.listenDatagram`. The `tcp` feature compiles `Yuzuko.listen` and `Yuzuko.connect`. The `http` feature compiles the listener that `Yuzuko.serve` binds. The `signal` feature compiles `Yuzuko.addSignalListener`. The `child` feature compiles `Yuzuko.spawn`. The `ffi` feature compiles `Yuzuko.dlopen` |
 | `yuzuko_dom` | `EventTarget`, event classes, `AbortController`, and DOM geometry (`DOMPoint`, `DOMRect`, `DOMQuad`, `DOMMatrix`, and the CSS `<transform-list>` parser those matrices use). The `window` feature installs pointer and key events. The `fetch` feature installs `EventSource`. The `socket` feature installs `WebSocket`, `WebSocketStream`, and `WebTransport` |
 | `yuzuko_winter` | URL, encoding, Blob, crypto, streams. The `fetch` feature compiles the HTTP client. The `socket` feature compiles `WebSocket` and `WebTransport` |
 | `yuzuko_window` | `Yuzuko.Window`, winit, input mapping, IME, pointer lock, keyboard lock, fullscreen. Compiled with the `window` feature. The `accessibility` feature compiles virtual and computed accessibility nodes and links AccessKit |
@@ -6983,7 +6887,7 @@ Host objects are allocated with cppgc so V8 owns their lifetime. GPU resources t
 
 - Image decoders are pure Rust.
 - TLS uses rustls with the aws-lc-rs provider.
-- The HTTP client uses hyper for HTTP/1.1 and HTTP/2. The `Yuzuko.listenHttp` server parses HTTP/1 with httparse and uses h2 for HTTP/2.
+- The HTTP client and `Yuzuko.serve` use hyper for HTTP/1.1 and HTTP/2.
 - HTTP/3 uses quinn and h3.
 
 `https:` offers ALPN `h2` and `http/1.1` on TCP. `http:` stays HTTP/1.1.

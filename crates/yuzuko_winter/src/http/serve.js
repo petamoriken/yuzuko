@@ -84,6 +84,9 @@
       remoteAddr: { transport: "tcp", hostname: item[2], port: item[3] },
       completed: completed.promise,
     };
+    // What `enter` sets lasts for this job and what follows it, and must not
+    // reach the loop that takes the next request.
+    await undefined;
     const controller = new AbortControllerCtor();
     enter(rid, item[1], reflectApply(signalOf, controller, []));
     const ended = watch(rid);

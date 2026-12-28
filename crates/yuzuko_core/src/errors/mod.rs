@@ -106,10 +106,7 @@ pub(crate) fn construct<'s>(
   named_error(scope, name, message)
 }
 
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 pub(crate) fn exception(
   scope: &mut v8::PinScope,
   name: &str,
@@ -119,10 +116,7 @@ pub(crate) fn exception(
   OpError::thrown(scope, value)
 }
 
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 pub(crate) fn reject(
   scope: &mut v8::PinScope,
   name: &str,
@@ -225,7 +219,6 @@ pub(crate) fn io_exception_message(
     feature = "child",
     feature = "tcp",
     feature = "udp",
-    feature = "http",
   )),
   allow(dead_code)
 )]
@@ -253,12 +246,7 @@ pub(crate) fn attach_code(
 }
 
 #[cfg_attr(
-  not(any(
-    feature = "child",
-    feature = "tcp",
-    feature = "udp",
-    feature = "http",
-  )),
+  not(any(feature = "child", feature = "tcp", feature = "udp",)),
   allow(dead_code)
 )]
 pub(crate) fn coded_message<'s>(

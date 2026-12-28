@@ -1,7 +1,7 @@
 //! Operating-system socket failures that have a dedicated `Yuzuko.errors` class.
 //!
-//! `listen`, `connect`, `listenDatagram`, `Datagram.send`, and
-//! `listenHttp` call [`classify`]. A poll timeout is retried before this
+//! `listen`, `connect`, `listenDatagram`, `Datagram.send`, and `serve` call
+//! [`classify`]. A poll timeout is retried before this
 //! runs, so a 50ms wait does not become `TimedOut`. `WouldBlock` and
 //! `Interrupted` stay unclassified here; a file-system call maps them itself.
 //! [`map_io`] keeps that table, turns `InvalidInput` into a `TypeError`, and
@@ -24,10 +24,7 @@ pub(crate) enum Class {
   WriteZero,
 }
 
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 impl Class {
   pub(crate) fn name(self) -> &'static str {
     match self {
@@ -64,10 +61,7 @@ impl Class {
 
 /// Maps a socket `ErrorKind` onto a class. Other kinds, including
 /// `WouldBlock` and `Interrupted`, stay unclassified.
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 pub(crate) fn classify(kind: ErrorKind) -> Option<Class> {
   match kind {
     ErrorKind::AddrInUse => Some(Class::AddrInUse),
@@ -90,10 +84,7 @@ pub(crate) fn classify(kind: ErrorKind) -> Option<Class> {
 /// Kinds outside the socket table stay [`Mapped::Generic`]. `InvalidInput`
 /// is a `TypeError`. `code` is the errno name Deno would set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 pub(crate) enum Mapped {
   Class {
     class: Class,
@@ -106,10 +97,7 @@ pub(crate) enum Mapped {
 }
 
 /// Maps one operating-system error for a socket or HTTP call.
-#[cfg_attr(
-  not(any(feature = "tcp", feature = "udp", feature = "http")),
-  allow(dead_code)
-)]
+#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
 pub(crate) fn map_io(error: &std::io::Error) -> Mapped {
   let code = crate::errors::codes::error_code(error);
   if error.kind() == ErrorKind::InvalidInput {

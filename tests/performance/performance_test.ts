@@ -180,13 +180,12 @@ Yuzuko.test("fetch and XHR record resource timing", async () => {
   assert(xhrEntry.contentType === "text/plain", "xhr type");
   assert(xhrEntry.nextHopProtocol === "", "xhr protocol");
 
-  const server = Yuzuko.listenHttp({ hostname: "127.0.0.1", port: 0 });
+  const server = Yuzuko.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => new Response("pong"),
+  );
   try {
-    const pending = server.accept();
-    const fetching = fetch(`http://127.0.0.1:${server.addr.port}/pong`);
-    const request = await pending;
-    await request.respond("pong");
-    const http = await fetching;
+    const http = await fetch(`http://127.0.0.1:${server.addr.port}/pong`);
     assert(await http.text() === "pong", "pong");
     const entry = resourceNamed(
       `http://127.0.0.1:${server.addr.port}/pong`,
@@ -205,7 +204,7 @@ Yuzuko.test("fetch and XHR record resource timing", async () => {
     assert(entry.responseStatus === 200, "http status");
     assert(entry.initiatorType === "fetch", "http initiator");
   } finally {
-    server.close();
+    await server.shutdown();
   }
 });
 
