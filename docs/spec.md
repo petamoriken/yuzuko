@@ -4769,6 +4769,8 @@ File-system failures use the classes on `Yuzuko.errors`. The thrown value is an 
 - A closed file throws `BadResource`.
 - An unsupported operation, a seek on a file that cannot seek, a read-only file system, a busy resource, `DirectoryNotEmpty`, and any other operating-system failure throw a plain `Error` whose message is the operating-system text.
 
+The message of an operating-system failure from a path function ends with the call and its absolute paths, as in Deno, such as `: readfile '/a'` and `: rename '/a' -> '/b'`. `makeTempDir` and `makeTempFile` end with `: tmpdir` and `: tmpfile`.
+
 When Deno would set `code` on that operating-system error, the thrown value has `code` set to that errno name. A failure that is not an operating-system error keeps the class named for that call. That includes `NotSupported` for a packaged bundle, for `chown` on Windows, and for `setRaw` on a file that is not a terminal.
 
 ### Permissions and ownership

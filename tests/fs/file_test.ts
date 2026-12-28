@@ -112,3 +112,24 @@ Yuzuko.test("a File posted to a worker reads there", async () => {
     }
   });
 });
+
+Yuzuko.test("a failure names the call and its paths, as Deno does", async () => {
+  await temporary(async (dir) => {
+    const missing = `${dir}/missing`;
+    const other = `${dir}/other`;
+    const message = async (run: () => unknown) => {
+      try {
+        await run();
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "no error";
+    };
+    const read = await message(() => Yuzuko.readTextFile(missing));
+    assert(read.endsWith(`: readfile '${missing}'`), read);
+    const stat = await message(() => Yuzuko.statSync(missing));
+    assert(stat.endsWith(`: stat '${missing}'`), stat);
+    const rename = await message(() => Yuzuko.rename(missing, other));
+    assert(rename.endsWith(`: rename '${missing}' -> '${other}'`), rename);
+  });
+});

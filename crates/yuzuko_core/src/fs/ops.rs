@@ -424,7 +424,8 @@ fn open_op(
   let (path, flags) = open_args(scope, args)?;
   settle!(
     scope,
-    move || io::open_file(&path, flags),
+    move || io::open_file(&path, flags)
+      .map_err(|error| error.during("open", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, file| {
         let object =
@@ -441,7 +442,10 @@ fn open_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<New<FsFile>, OpError> {
   let (path, flags) = open_args(scope, args)?;
-  let file = ready(scope, io::open_file(&path, flags))?;
+  let file = ready(
+    scope,
+    io::open_file(&path, flags).map_err(|error| error.during("open", &[&path])),
+  )?;
   Ok(New(FsFile::from_std(file)))
 }
 
@@ -464,7 +468,8 @@ fn create_op(
   let flags = OpenFlags::create_file();
   settle!(
     scope,
-    move || io::open_file(&path, flags),
+    move || io::open_file(&path, flags)
+      .map_err(|error| error.during("open", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, file| {
         let object =
@@ -481,7 +486,11 @@ fn create_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<New<FsFile>, OpError> {
   let path = create_args(scope, args)?;
-  let file = ready(scope, io::open_file(&path, OpenFlags::create_file()))?;
+  let file = ready(
+    scope,
+    io::open_file(&path, OpenFlags::create_file())
+      .map_err(|error| error.during("open", &[&path])),
+  )?;
   Ok(New(FsFile::from_std(file)))
 }
 
@@ -503,7 +512,9 @@ fn file_op(
   let path = read_path(scope, args)?;
   settle!(
     scope,
-    move || io::open_regular(&path).map(|file| (path, file)),
+    move || io::open_regular(&path)
+      .map_err(|error| error.during("open", &[&path]))
+      .map(|file| (path, file)),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, opened| {
         let (path, file): (std::path::PathBuf, std::fs::File) = opened;
@@ -519,7 +530,10 @@ fn file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
   let path = read_path(scope, args)?;
-  let file = ready(scope, io::open_regular(&path))?;
+  let file = ready(
+    scope,
+    io::open_regular(&path).map_err(|error| error.during("open", &[&path])),
+  )?;
   let object = file_object(scope, &path, &file);
   let object: v8::Local<v8::Value> = ready(scope, object)?.into();
   Ok(Js(v8::Global::new(scope, object)))
@@ -533,7 +547,8 @@ fn read_file_op(
   let path = read_path(scope, args)?;
   settle!(
     scope,
-    move || io::read_bytes(&path),
+    move || io::read_bytes(&path)
+      .map_err(|error| error.during("readfile", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::bytes_value)
     }
@@ -546,7 +561,12 @@ fn read_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Bytes, OpError> {
   let path = read_path(scope, args)?;
-  ready(scope, io::read_bytes(&path).map(Bytes))
+  ready(
+    scope,
+    io::read_bytes(&path)
+      .map_err(|error| error.during("readfile", &[&path]))
+      .map(Bytes),
+  )
 }
 
 callback!(read_text_file, read_text_file_op);
@@ -557,7 +577,8 @@ fn read_text_file_op(
   let path = read_path(scope, args)?;
   settle!(
     scope,
-    move || io::read_text(&path),
+    move || io::read_text(&path)
+      .map_err(|error| error.during("readfile", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, text: String| {
         value::string_value(scope, &text)
@@ -572,7 +593,10 @@ fn read_text_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
   let path = read_path(scope, args)?;
-  ready(scope, io::read_text(&path))
+  ready(
+    scope,
+    io::read_text(&path).map_err(|error| error.during("readfile", &[&path])),
+  )
 }
 
 fn write_file_args(
@@ -594,7 +618,8 @@ fn write_file_op(
   let (path, bytes, flags) = write_file_args(scope, args)?;
   settle!(
     scope,
-    move || io::write_bytes(&path, &bytes, flags),
+    move || io::write_bytes(&path, &bytes, flags)
+      .map_err(|error| error.during("writefile", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -607,7 +632,11 @@ fn write_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, bytes, flags) = write_file_args(scope, args)?;
-  ready(scope, io::write_bytes(&path, &bytes, flags))
+  ready(
+    scope,
+    io::write_bytes(&path, &bytes, flags)
+      .map_err(|error| error.during("writefile", &[&path])),
+  )
 }
 
 fn write_text_args(
@@ -629,7 +658,8 @@ fn write_text_file_op(
   let (path, text, flags) = write_text_args(scope, args)?;
   settle!(
     scope,
-    move || io::write_text(&path, &text, flags),
+    move || io::write_text(&path, &text, flags)
+      .map_err(|error| error.during("writefile", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -642,7 +672,11 @@ fn write_text_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, text, flags) = write_text_args(scope, args)?;
-  ready(scope, io::write_text(&path, &text, flags))
+  ready(
+    scope,
+    io::write_text(&path, &text, flags)
+      .map_err(|error| error.during("writefile", &[&path])),
+  )
 }
 
 fn mkdir_args(
@@ -663,7 +697,8 @@ fn mkdir_op(
   let (path, flags) = mkdir_args(scope, args)?;
   settle!(
     scope,
-    move || io::mkdir_path(&path, flags),
+    move || io::mkdir_path(&path, flags)
+      .map_err(|error| error.during("mkdir", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -676,7 +711,11 @@ fn mkdir_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, flags) = mkdir_args(scope, args)?;
-  ready(scope, io::mkdir_path(&path, flags))
+  ready(
+    scope,
+    io::mkdir_path(&path, flags)
+      .map_err(|error| error.during("mkdir", &[&path])),
+  )
 }
 
 fn remove_args(
@@ -697,7 +736,8 @@ fn remove_op(
   let (path, flags) = remove_args(scope, args)?;
   settle!(
     scope,
-    move || io::remove_path(&path, flags),
+    move || io::remove_path(&path, flags)
+      .map_err(|error| error.during("remove", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -710,7 +750,11 @@ fn remove_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, flags) = remove_args(scope, args)?;
-  ready(scope, io::remove_path(&path, flags))
+  ready(
+    scope,
+    io::remove_path(&path, flags)
+      .map_err(|error| error.during("remove", &[&path])),
+  )
 }
 
 fn permit_remove(
@@ -752,7 +796,8 @@ fn rename_op(
   let (from, to) = rename_args(scope, args)?;
   settle!(
     scope,
-    move || io::rename_path(&from, &to),
+    move || io::rename_path(&from, &to)
+      .map_err(|error| error.during("rename", &[&from, &to])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -765,7 +810,11 @@ fn rename_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (from, to) = rename_args(scope, args)?;
-  ready(scope, io::rename_path(&from, &to))
+  ready(
+    scope,
+    io::rename_path(&from, &to)
+      .map_err(|error| error.during("rename", &[&from, &to])),
+  )
 }
 
 callback!(stat, stat_op);
@@ -792,7 +841,9 @@ fn stat_kind(
   let path = read_entry_path(scope, args)?;
   settle!(
     scope,
-    move || io::stat_path(&path, follow),
+    move || io::stat_path(&path, follow).map_err(
+      |error| error.during(if follow { "stat" } else { "lstat" }, &[&path])
+    ),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, info| {
         value::info_value(scope, &info)
@@ -823,7 +874,9 @@ fn stat_sync_kind(
   follow: bool,
 ) -> Result<Js, OpError> {
   let path = read_entry_path(scope, args)?;
-  let info = io::stat_path(&path, follow);
+  let info = io::stat_path(&path, follow).map_err(|error| {
+    error.during(if follow { "stat" } else { "lstat" }, &[&path])
+  });
   let info = ready(scope, info)?;
   let value = value::info_value(scope, &info);
   let value = ready(scope, value)?;
@@ -838,7 +891,8 @@ fn read_dir_op(
   let path = read_path(scope, args)?;
   settle!(
     scope,
-    move || io::read_directory(&path),
+    move || io::read_directory(&path)
+      .map_err(|error| error.during("readdir", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, entries: Vec<io::Entry>| {
         value::entries_value(scope, &entries)
@@ -853,7 +907,8 @@ fn read_dir_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<Js, OpError> {
   let path = read_path(scope, args)?;
-  let entries = io::read_directory(&path);
+  let entries = io::read_directory(&path)
+    .map_err(|error| error.during("readdir", &[&path]));
   let entries = ready(scope, entries)?;
   let value = value::entries_value(scope, &entries);
   let value = ready(scope, value)?;
@@ -878,7 +933,8 @@ fn copy_file_op(
   let (from, to) = copy_args(scope, args)?;
   settle!(
     scope,
-    move || io::copy_path(&from, &to),
+    move || io::copy_path(&from, &to)
+      .map_err(|error| error.during("copy", &[&from, &to])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -891,7 +947,11 @@ fn copy_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (from, to) = copy_args(scope, args)?;
-  ready(scope, io::copy_path(&from, &to))
+  ready(
+    scope,
+    io::copy_path(&from, &to)
+      .map_err(|error| error.during("copy", &[&from, &to])),
+  )
 }
 
 callback!(real_path, real_path_op);
@@ -902,7 +962,8 @@ fn real_path_op(
   let path = read_path(scope, args)?;
   settle!(
     scope,
-    move || io::real_path(&path),
+    move || io::real_path(&path)
+      .map_err(|error| error.during("realpath", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, path: String| {
         value::string_value(scope, &path)
@@ -917,7 +978,10 @@ fn real_path_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
   let path = read_path(scope, args)?;
-  ready(scope, io::real_path(&path))
+  ready(
+    scope,
+    io::real_path(&path).map_err(|error| error.during("realpath", &[&path])),
+  )
 }
 
 fn truncate_args(
@@ -938,7 +1002,8 @@ fn truncate_op(
   let (path, len) = truncate_args(scope, args)?;
   settle!(
     scope,
-    move || io::truncate_path(&path, len),
+    move || io::truncate_path(&path, len)
+      .map_err(|error| error.during("truncate", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -951,7 +1016,11 @@ fn truncate_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, len) = truncate_args(scope, args)?;
-  ready(scope, io::truncate_path(&path, len))
+  ready(
+    scope,
+    io::truncate_path(&path, len)
+      .map_err(|error| error.during("truncate", &[&path])),
+  )
 }
 
 callback!(make_temp_dir, make_temp_dir_op);
@@ -987,7 +1056,9 @@ fn temp_kind(
   let spec = temp_args(scope, args)?;
   settle!(
     scope,
-    move || io::make_temp(directory, spec),
+    move || io::make_temp(directory, spec).map_err(
+      |error| error.during(if directory { "tmpdir" } else { "tmpfile" }, &[])
+    ),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, path: String| {
         value::string_value(scope, &path)
@@ -1002,7 +1073,10 @@ fn make_temp_dir_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
   let spec = temp_args(scope, args)?;
-  ready(scope, io::make_temp(true, spec))
+  ready(
+    scope,
+    io::make_temp(true, spec).map_err(|error| error.during("tmpdir", &[])),
+  )
 }
 
 callback!(make_temp_file_sync, make_temp_file_sync_op);
@@ -1011,7 +1085,10 @@ fn make_temp_file_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
   let spec = temp_args(scope, args)?;
-  ready(scope, io::make_temp(false, spec))
+  ready(
+    scope,
+    io::make_temp(false, spec).map_err(|error| error.during("tmpfile", &[])),
+  )
 }
 
 fn ready_mode(
@@ -1101,7 +1178,8 @@ fn chmod_op(
   let (path, mode) = chmod_args(scope, args)?;
   settle!(
     scope,
-    move || io::chmod(&path, mode),
+    move || io::chmod(&path, mode)
+      .map_err(|error| error.during("chmod", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -1114,7 +1192,10 @@ fn chmod_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, mode) = chmod_args(scope, args)?;
-  ready(scope, io::chmod(&path, mode))
+  ready(
+    scope,
+    io::chmod(&path, mode).map_err(|error| error.during("chmod", &[&path])),
+  )
 }
 
 callback!(chown, chown_op);
@@ -1125,7 +1206,8 @@ fn chown_op(
   let (path, uid, gid) = chown_args(scope, args)?;
   settle!(
     scope,
-    move || io::chown(&path, uid, gid),
+    move || io::chown(&path, uid, gid)
+      .map_err(|error| error.during("chown", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -1138,7 +1220,10 @@ fn chown_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, uid, gid) = chown_args(scope, args)?;
-  ready(scope, io::chown(&path, uid, gid))
+  ready(
+    scope,
+    io::chown(&path, uid, gid).map_err(|error| error.during("chown", &[&path])),
+  )
 }
 
 callback!(umask, umask_op);
@@ -1176,7 +1261,8 @@ fn link_op(
   let (old, new) = link_args(scope, args)?;
   settle!(
     scope,
-    move || io::link(&old, &new),
+    move || io::link(&old, &new)
+      .map_err(|error| error.during("link", &[&old, &new])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -1189,7 +1275,10 @@ fn link_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (old, new) = link_args(scope, args)?;
-  ready(scope, io::link(&old, &new))
+  ready(
+    scope,
+    io::link(&old, &new).map_err(|error| error.during("link", &[&old, &new])),
+  )
 }
 
 callback!(symlink, symlink_op);
@@ -1200,7 +1289,8 @@ fn symlink_op(
   let (old, new, kind) = symlink_args(scope, args)?;
   settle!(
     scope,
-    move || io::symlink(&old, &new, kind),
+    move || io::symlink(&old, &new, kind)
+      .map_err(|error| error.during("symlink", &[&old, &new])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -1213,7 +1303,11 @@ fn symlink_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (old, new, kind) = symlink_args(scope, args)?;
-  ready(scope, io::symlink(&old, &new, kind))
+  ready(
+    scope,
+    io::symlink(&old, &new, kind)
+      .map_err(|error| error.during("symlink", &[&old, &new])),
+  )
 }
 
 fn read_link_args(
@@ -1233,7 +1327,8 @@ fn read_link_op(
   let path = read_link_args(scope, args)?;
   settle!(
     scope,
-    move || io::read_link(&path),
+    move || io::read_link(&path)
+      .map_err(|error| error.during("readlink", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, |scope, text: String| {
         value::string_value(scope, &text)
@@ -1248,7 +1343,10 @@ fn read_link_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<String, OpError> {
   let path = read_link_args(scope, args)?;
-  ready(scope, io::read_link(&path))
+  ready(
+    scope,
+    io::read_link(&path).map_err(|error| error.during("readlink", &[&path])),
+  )
 }
 
 callback!(utime, utime_op);
@@ -1259,7 +1357,8 @@ fn utime_op(
   let (path, atime, mtime) = utime_args(scope, args)?;
   settle!(
     scope,
-    move || io::utime(&path, atime, mtime),
+    move || io::utime(&path, atime, mtime)
+      .map_err(|error| error.during("utime", &[&path])),
     |scope, resolver, result| {
       complete(scope, resolver, result, value::undefined_value)
     }
@@ -1272,7 +1371,11 @@ fn utime_sync_op(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<(), OpError> {
   let (path, atime, mtime) = utime_args(scope, args)?;
-  ready(scope, io::utime(&path, atime, mtime))
+  ready(
+    scope,
+    io::utime(&path, atime, mtime)
+      .map_err(|error| error.during("utime", &[&path])),
+  )
 }
 
 callback!(watch_fs, watch_fs_op);

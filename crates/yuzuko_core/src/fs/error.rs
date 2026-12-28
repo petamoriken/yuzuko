@@ -5,6 +5,7 @@
 //! class becomes a plain `Error`.
 
 use std::io;
+use std::path::Path;
 
 use crate::op::{OpError, OpException};
 
@@ -136,6 +137,25 @@ impl FsError {
       message: error.to_string(),
       code,
     }
+  }
+
+  /// Names the call and its paths after the message of an operating-system
+  /// failure, as Deno does: `...: rename '/a' -> '/b'`.
+  pub(super) fn during(mut self, call: &str, paths: &[&Path]) -> Self {
+    if let Self::Os {
+      message,
+      code: Some(_),
+      ..
+    } = &mut self
+    {
+      message.push_str(": ");
+      message.push_str(call);
+      for (index, path) in paths.iter().enumerate() {
+        let joint = if index == 0 { " " } else { " -> " };
+        message.push_str(&format!("{joint}'{}'", path.display()));
+      }
+    }
+    self
   }
 
   pub(super) fn bundle() -> Self {
