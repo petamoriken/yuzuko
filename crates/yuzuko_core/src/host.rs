@@ -125,6 +125,10 @@ pub struct HostState {
   pub(crate) wasm_bridge: Option<v8::Global<v8::Module>>,
   /// Function templates for `#[op]` classes, so inheritance reuses one template.
   pub templates: HashMap<std::any::TypeId, v8::Global<v8::FunctionTemplate>>,
+  /// Whether an error no script handled ends the process.
+  pub exit_on_uncaught: bool,
+  /// The unhandled rejection that ended the process.
+  pub fatal_rejection: Option<String>,
   pub unhandled: HashMap<i32, String>,
   /// Rejections waiting for the notification task. A handler attached before
   /// that task removes the entry and no event is fired.
@@ -219,6 +223,8 @@ impl HostState {
       wasm_instances: None,
       wasm_bridge: None,
       templates: HashMap::new(),
+      exit_on_uncaught: false,
+      fatal_rejection: None,
       unhandled: HashMap::new(),
       deferred_rejections: HashMap::new(),
       deferred_imports: HashMap::new(),

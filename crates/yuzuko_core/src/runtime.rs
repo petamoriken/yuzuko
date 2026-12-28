@@ -241,16 +241,23 @@ pub fn run_file_sandboxed(
     |_| {},
     |scope| {
       host::set_file_root(&path);
+      host::with_mut(|state| state.exit_on_uncaught = true);
       if let Some(sandbox) = &sandbox {
         host::set_sandbox_dir(sandbox);
       }
       modules::note_program_entry(&path);
-      let module = modules::compile_entry(scope, &path)?;
-      let module = v8::Local::new(scope, module);
-      let value = instantiate_and_evaluate(scope, module)?;
-      settle(scope, value)?;
-      pump(scope)?;
-      report_unhandled()
+      let outcome = (|| {
+        let module = modules::compile_entry(scope, &path)?;
+        let module = v8::Local::new(scope, module);
+        let value = instantiate_and_evaluate(scope, module)?;
+        settle(scope, value)?;
+        pump(scope)?;
+        report_unhandled()
+      })();
+      match host::with_mut(|state| state.fatal_rejection.take()) {
+        Some(message) => Err(RuntimeError::message(message)),
+        None => outcome,
+      }
     },
   )
 }
@@ -3423,6 +3430,16 @@ unsafe extern "C" fn on_promise_reject(message: v8::PromiseRejectMessage) {
   }
 }
 
+/// What follows an error that no script handled, after it was printed. A
+/// running test fails. A program run ends with status 1.
+pub fn uncaught_error(scope: &mut v8::PinScope, text: impl FnOnce() -> String) {
+  if host::with(|state| state.in_test) {
+    host::note_test_error(text());
+  } else if host::with(|state| state.exit_on_uncaught) {
+    crate::sys::process::exit_now(scope, 1);
+  }
+}
+
 pub(crate) fn flush_rejection_notifications(scope: &mut v8::PinScope) {
   let deferred = host::with_mut(|state| {
     state.rejection_notify_queued = false;
@@ -3454,6 +3471,13 @@ pub(crate) fn flush_rejection_notifications(scope: &mut v8::PinScope) {
         state.unhandled.remove(&hash);
       });
     }
+  }
+  // A test reports these when its body has finished.
+  if host::with(|state| state.exit_on_uncaught && !state.in_test)
+    && let Err(error) = report_unhandled()
+  {
+    host::with_mut(|state| state.fatal_rejection = Some(error.message));
+    crate::sys::process::exit_now(scope, 1);
   }
 }
 

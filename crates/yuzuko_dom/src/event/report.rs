@@ -99,6 +99,8 @@ pub fn report_error(scope: &mut v8::PinScope, error: v8::Local<v8::Value>) {
     if yuzuko_core::is_dedicated_worker() {
       forward_worker_error(scope, error);
       yuzuko_core::op::keep_terminating(scope);
+    } else {
+      yuzuko_core::uncaught_error(scope, || message);
     }
   }
 }

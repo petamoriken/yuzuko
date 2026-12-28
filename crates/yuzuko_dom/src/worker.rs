@@ -221,6 +221,7 @@ fn deliver_failure(
   column: u32,
   parse: bool,
 ) {
+  let text = message.clone();
   let event = if parse {
     plain_error_event(scope)
   } else {
@@ -236,7 +237,11 @@ fn deliver_failure(
     return;
   };
   let target = v8::Local::new(scope, wrapper);
-  let _ = target::dispatch(scope, target, event);
+  // The worker has printed the error. An owner that does not prevent the
+  // event leaves it unhandled.
+  if target::dispatch(scope, target, event).unwrap_or(false) {
+    yuzuko_core::uncaught_error(scope, || text);
+  }
 }
 
 fn plain_error_event<'s>(

@@ -296,3 +296,6 @@ required-features = ["webgpu"]
 name = "webgl_cts"
 required-features = ["webgl"]
 
+
+[[test]]
+name = "uncaught"

@@ -109,7 +109,9 @@ Yuzuko.test("module workers, nested workers, and errors", async () => {
 
   const failing = new Worker(script("throw.js"));
   const message = await new Promise<string>((resolve, reject) => {
-    failing.onerror = (event: ErrorEvent) => resolve(event.message || "");
+    failing.onerror = (
+      event: ErrorEvent,
+    ) => (event.preventDefault(), resolve(event.message || ""));
     setTimeout(() => reject(new Error("error event timed out")), 5000);
   });
   assert(message.includes("worker-boom"), message);
@@ -786,7 +788,9 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
 
   const empty = new Worker("");
   const emptyKind = await new Promise<string>((resolve, reject) => {
-    empty.onerror = (event: Event) => resolve(event.constructor.name);
+    empty.onerror = (
+      event: Event,
+    ) => (event.preventDefault(), resolve(event.constructor.name));
     setTimeout(() => reject(new Error("empty worker timed out")), 5000);
   });
   assert(emptyKind === "Event", emptyKind);
@@ -799,7 +803,9 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
 
   const parsed = new Worker("data:text/javascript,function(");
   const parsedKind = await new Promise<string>((resolve, reject) => {
-    parsed.onerror = (event: Event) => resolve(event.constructor.name);
+    parsed.onerror = (
+      event: Event,
+    ) => (event.preventDefault(), resolve(event.constructor.name));
     setTimeout(() => reject(new Error("parse error timed out")), 5000);
   });
   assert(parsedKind === "Event", parsedKind);
@@ -854,6 +860,7 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const nestedFile = await new Promise<string>((resolve, reject) => {
     nested.onerror = (event: Event) => {
+      event.preventDefault();
       const filename = "filename" in event
         ? String((event as ErrorEvent).filename)
         : "";
@@ -869,6 +876,7 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const lateMessage = await new Promise<string>((resolve, reject) => {
     late.onerror = (event: Event) => {
+      event.preventDefault();
       const message = "message" in event
         ? String((event as ErrorEvent).message)
         : "";
@@ -894,6 +902,7 @@ Yuzuko.test("worker URLs, decoding, and parse errors", async () => {
   );
   const chainFile = await new Promise<string>((resolve, reject) => {
     chain.onerror = (event: Event) => {
+      event.preventDefault();
       const filename = "filename" in event
         ? String((event as ErrorEvent).filename)
         : "";

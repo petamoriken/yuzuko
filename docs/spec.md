@@ -1219,6 +1219,8 @@ After the window is closed, `requestAnimationFrame` returns `0` and does not que
 
 Other windows and outstanding timers or promises remain. When no `Window` or `Tray` is open and the task queue is empty, the process exits with status 0. An uncaught exception and an unhandled rejection exit with status 1. `Yuzuko.exit` ends the process with the status from that call before this idle exit.
 
+An exception is uncaught when no `error` listener prevents it, including one passed to `reportError` and one a `Worker` reports. In `yuzuko run` and a packaged application, the process prints it and exits 1 at once, as in Deno. An `unhandledrejection` listener that prevents the event keeps the process running. The REPL and `--watch` print the error and continue.
+
 A promise microtask runs before the next macrotask. A due timer runs before a completed task queued on the realm, except that after a timer runs, a completed task that is waiting runs before the next timer. A timer scheduled from a timer callback nested more than five deep waits at least 4 ms, and a timer scheduled from the microtask checkpoint after that callback is not nested. Posting a V8 foreground task wakes the event loop.
 
 When the connection to the window system ends, for example because the Wayland compositor or the X server exits, every open `Window` receives `close` as it does when the operating system destroys it. The runtime prints `error: The connection to the window system was lost (status N).` to stderr once, where N is winit's exit status, and stops running the window event loop.
@@ -6304,7 +6306,7 @@ The run installs the permission policy described in Permissions and does not ask
 
 `--allow-all` grants every kind. `--allow-*` grants only the values it names. The runner does not apply `permissions` from `yuzuko.json`.
 
-The runner evaluates one file at a time in one isolate, in registration order. A thrown exception or a rejected promise fails that test. Ignored tests are reported and do not fail the run.
+The runner evaluates one file at a time in one isolate, in registration order. A thrown exception or a rejected promise fails that test, and so does an uncaught exception reported while it runs. Ignored tests are reported and do not fail the run.
 
 If any test sets `only`, the run executes only those tests and then exits 1, so a focused test cannot stay green.
 

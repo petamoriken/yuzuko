@@ -151,15 +151,8 @@ fn install_args(scope: &mut v8::PinScope, yuzuko: v8::Local<v8::Object>) {
 
 use crate::js::define_function as define_fn;
 
-fn exit(
-  scope: &mut v8::PinScope,
-  args: v8::FunctionCallbackArguments,
-  mut _ret: v8::ReturnValue,
-) {
-  let Ok(code) = exit_byte(scope, args.get(0)) else {
-    crate::js::throw_type(scope, EXIT_CODE);
-    return;
-  };
+/// Requests `code` and stops the script that is running.
+pub(crate) fn exit_now(scope: &mut v8::PinScope, code: u8) {
   request_exit(code);
   scope.terminate_execution();
   // Termination is delivered at a JavaScript stack check. A host call does
@@ -171,6 +164,18 @@ fn exit(
   {
     let _ = script.run(scope);
   }
+}
+
+fn exit(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut _ret: v8::ReturnValue,
+) {
+  let Ok(code) = exit_byte(scope, args.get(0)) else {
+    crate::js::throw_type(scope, EXIT_CODE);
+    return;
+  };
+  exit_now(scope, code);
 }
 
 fn exit_byte(

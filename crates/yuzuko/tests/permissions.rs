@@ -2102,7 +2102,10 @@ fn a_file_worker_requires_read() {
     r#"const worker = new Worker(new URL("./secret.txt", import.meta.url));
 const result = await new Promise((resolve) => {
   worker.onmessage = (event) => resolve("msg:" + event.data);
-  worker.onerror = (event) => resolve("err:" + event.message);
+  worker.onerror = (event) => {
+    event.preventDefault();
+    resolve("err:" + event.message);
+  };
 });
 console.log(result);
 worker.terminate();
@@ -2160,7 +2163,7 @@ fn a_sandboxed_http_worker_requires_read() {
   const worker = new Worker(url);
   const result = await new Promise((resolve) => {{
     worker.onmessage = (event) => resolve("msg " + event.data);
-    worker.onerror = (event) => resolve("err " + String(event.message).replaceAll("\n", " | "));
+    worker.onerror = (event) => (event.preventDefault(), resolve("err " + String(event.message).replaceAll("\n", " | ")));
     setTimeout(() => resolve("timeout"), 1500);
   }});
   console.log(label + " " + result);
