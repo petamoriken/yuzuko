@@ -817,14 +817,13 @@ fn test_records_empty_args_and_exit_skips_the_summary() {
     &[],
     Duration::from_secs(20),
   );
-  assert_eq!(stopped.status.code(), Some(6), "{}", text(&stopped.stderr));
+  assert_eq!(stopped.status.code(), Some(1), "{}", text(&stopped.stderr));
   let stdout = text(&stopped.stdout);
   let stderr = text(&stopped.stderr);
-  assert!(!stdout.contains("ok |"), "{stdout}");
-  assert!(!stdout.contains("failed |"), "{stdout}");
-  assert!(!stderr.contains("exit_from_runner"), "{stderr}");
+  assert!(stdout.contains("failed | exit from a test"), "{stdout}");
+  assert!(stdout.contains("ok | the next test still runs"), "{stdout}");
   assert!(
-    !stderr.to_ascii_lowercase().contains("uncaught"),
+    stderr.contains("Test case attempted to exit with exit code: 6"),
     "{stderr}"
   );
 }

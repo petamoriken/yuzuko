@@ -175,6 +175,15 @@ fn exit(
     crate::js::throw_type(scope, EXIT_CODE);
     return;
   };
+  // A test that exits fails, and the tests after it still run, as in Deno.
+  if crate::host::with(|state| state.in_test) {
+    let message = format!("Test case attempted to exit with exit code: {code}");
+    if let Some(text) = v8::String::new(scope, &message) {
+      let error = v8::Exception::error(scope, text);
+      scope.throw_exception(error);
+    }
+    return;
+  }
   exit_now(scope, code);
 }
 

@@ -3828,6 +3828,8 @@ declare namespace Yuzuko {
    * dedicated worker ends the whole process and does not dispatch an error
    * event for that worker.
    *
+   * @throws {@link Error} `Test case attempted to exit with exit code: <code>`
+   * from a running test of `yuzuko test`, which does not end the run.
    * @throws {@link TypeError} `The exit code must be an integer from 0 through 255.`
    * when `code` is not that integer. The process stays alive.
    */

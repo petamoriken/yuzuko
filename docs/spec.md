@@ -6214,7 +6214,7 @@ If any test sets `only`, the run executes only those tests and then exits 1, so 
 
 The summary line is `ok | <passed> passed | <failed> failed | <ignored> ignored`. Exit status is 0 when every executed test passes and none set `only`. It is 1 when a test fails or any test set `only`.
 
-`Yuzuko.exit` during evaluation or from a test function stops the run with that status, and the summary line is not printed.
+`Yuzuko.exit` while a module is evaluating stops the run with that status, and the summary line is not printed. While a test runs on the main realm, it throws `Error` with `Test case attempted to exit with exit code: <code>` instead, as in Deno, so the test fails and the run continues.
 
 A running realtime `AudioContext` keeps rendering while a test function runs and while its promise is pending. It does not keep the test from finishing: the runner stops rendering between tests and continues when the next test starts. An `ended` event or a worklet message that is still to come arrives during a later test.
 
