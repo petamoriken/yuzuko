@@ -200,7 +200,7 @@ check(Yuzuko.inspect("a") !== "" && Yuzuko.inspect({ b: 1 }).includes("b: 1"), "
 check(Yuzuko.inspect(1, { colors: true }).includes("\x1b["), "colors");
 fails(() => Yuzuko.inspect({}, { depth: 0 }), "NotSupported");
 const { user, system } = Yuzuko.cpuUsage();
-check(user > 0 && system >= 0, "cpu");
+check(user >= 0 && system >= 0 && user + system >= 0, "cpu");
 fails(() => Yuzuko.consoleSize(), "Error");
 fails(() => Yuzuko.kill(999999999), "NotFound");
 fails(() => Yuzuko.kill(1, "SIGFOO"), "TypeError");

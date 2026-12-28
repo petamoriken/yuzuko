@@ -68,7 +68,13 @@ const UID: &str = "The user id must be an integer from 0 through 4294967295.";
 const GID: &str = "The group id must be an integer from 0 through 4294967295.";
 const SIGNAL_ABORT: &str = "The signal must be an AbortSignal.";
 const SIGNAL_TYPE: &str = "The signal must be a string or a number.";
-#[cfg(unix)]
+#[cfg(not(unix))]
+const POSIX_SIGNALS: [&str; 24] = [
+  "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS",
+  "SIGFPE", "SIGKILL", "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM",
+  "SIGTERM", "SIGCHLD", "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU",
+  "SIGURG", "SIGWINCH", "SIGSYS",
+];
 const KILL_UNKNOWN: &str = "The signal is not supported.";
 const TERMINATED: &str = "Child process has already terminated";
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1069,6 +1075,32 @@ fn signal_pid(pid: u32) {
   }
 }
 
+/// [`signal_pid`] for a caller that reports a failure.
+#[cfg(windows)]
+fn terminate_process(pid: i32) -> std::io::Result<()> {
+  use windows_sys::Win32::Foundation::CloseHandle;
+  use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+  };
+  // There are no process groups, which zero and a negative number name.
+  let Ok(pid @ 1..) = u32::try_from(pid) else {
+    return Err(std::io::ErrorKind::InvalidInput.into());
+  };
+  unsafe {
+    let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+    if handle.is_null() {
+      return Err(std::io::Error::last_os_error());
+    }
+    let ended = if TerminateProcess(handle, 1) == 0 {
+      Err(std::io::Error::last_os_error())
+    } else {
+      Ok(())
+    };
+    let _ = CloseHandle(handle);
+    ended
+  }
+}
+
 #[cfg(not(any(unix, windows)))]
 fn signal_pid(_pid: u32) {}
 
@@ -1142,6 +1174,13 @@ fn signal_argument(
       }),
   }
   .ok_or_else(|| OpError::type_(KILL_UNKNOWN))?;
+  // A name no system has is a mistake, not a missing feature.
+  #[cfg(not(unix))]
+  if let Some(name) = name.as_deref()
+    && !POSIX_SIGNALS.contains(&name)
+  {
+    return Err(OpError::type_(KILL_UNKNOWN));
+  }
   #[cfg(not(unix))]
   if !matches!(name.as_deref(), Some("SIGKILL" | "SIGTERM"))
     && !matches!(number, Some(9 | 15))
@@ -1194,16 +1233,28 @@ fn kill_pid(
         "The process was not found.",
       ));
     }
-    return Err(crate::errors::io_exception(
+    return Err(crate::errors::io_exception_message(
       scope,
       &error,
       "The process could not be signalled.",
     ));
   }
-  #[cfg(not(unix))]
-  {
-    let () = signal;
-    signal_pid(pid.unsigned_abs());
+  #[cfg(windows)]
+  if let Err(error) = terminate_process(pid) {
+    // Windows reports a process that does not exist as a bad parameter.
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+      return Err(crate::errors::exception(
+        scope,
+        "NotFound",
+        "The process was not found.",
+      ));
+    }
+    return Err(crate::errors::io_exception_message(
+      scope,
+      &error,
+      "The process could not be signalled.",
+    ));
   }
   Ok(())
 }
