@@ -1,14 +1,17 @@
 //! Credential headers across fetch redirects.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-fetch-redirect-{}-{}-{name}",
     std::process::id(),
@@ -19,7 +22,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 /// Reads one request head and returns it with lowercase header names.

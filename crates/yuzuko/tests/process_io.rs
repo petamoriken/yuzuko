@@ -5,6 +5,10 @@
 
 #![cfg(feature = "fs")]
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -15,7 +19,7 @@ fn bin() -> PathBuf {
   PathBuf::from(env!("CARGO_BIN_EXE_yuzuko"))
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-process-io-{}-{}-{name}",
     std::process::id(),
@@ -26,7 +30,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  fs::canonicalize(&dir).unwrap_or(dir)
+  Scratch::new(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
 fn text(bytes: &[u8]) -> String {

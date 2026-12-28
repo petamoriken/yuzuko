@@ -1,13 +1,17 @@
 //! An error that no script handled ends `yuzuko run` and fails a test.
 
-use std::path::{Path, PathBuf};
+mod support;
+
+use support::Scratch;
+
+use std::path::Path;
 use std::process::{Command, Output};
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir()
     .join(format!("yuzuko-uncaught-{name}-{}", std::process::id()));
   std::fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {

@@ -1,3 +1,7 @@
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -493,7 +497,7 @@ fn delayed_v8_housekeeping_does_not_keep_the_process_alive() {
   assert_eq!(text(&output.stdout).trim(), "allocated");
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-process-{}-{}-{name}",
     std::process::id(),
@@ -504,7 +508,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 fn run_deadline(

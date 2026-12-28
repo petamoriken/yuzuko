@@ -1,6 +1,10 @@
 //! `yuzuko repl` through the real binary. Tab and Up need a terminal: a pty
 //! on Unix and a pseudo console on Windows.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -56,7 +60,7 @@ fn sgr_len(text: &str) -> Option<usize> {
   }
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-repl-{}-{}-{name}",
     std::process::id(),
@@ -67,7 +71,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 #[cfg(unix)]

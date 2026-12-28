@@ -1,18 +1,22 @@
 //! TypeScript erasure and `--transform-types` through the real binary.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 const ENUM: &str = "enum Color { Red = 7 }\nconsole.log(Color.Red);\n";
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir()
     .join(format!("yuzuko-type-erasure-{name}-{}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).expect("scratch");
-  dir
+  Scratch::new(dir)
 }
 
 fn write(dir: &Path, name: &str, text: &str) {

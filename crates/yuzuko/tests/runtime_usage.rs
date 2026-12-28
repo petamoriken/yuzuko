@@ -4,6 +4,10 @@
 //! The child is the binary this test built. A pipe is not a terminal, so a
 //! missing grant throws instead of prompting.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -13,7 +17,7 @@ fn bin() -> PathBuf {
   PathBuf::from(env!("CARGO_BIN_EXE_yuzuko"))
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-runtime-usage-{}-{}-{name}",
     std::process::id(),
@@ -24,7 +28,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  fs::canonicalize(&dir).unwrap_or(dir)
+  Scratch::new(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
 fn text(bytes: &[u8]) -> String {

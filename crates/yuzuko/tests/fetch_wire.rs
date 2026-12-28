@@ -1,14 +1,17 @@
 //! Malformed HTTP/1 responses reject a fetch without ending the process.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::Duration;
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-fetch-wire-{}-{}-{name}",
     std::process::id(),
@@ -19,7 +22,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 fn read_head(stream: &mut TcpStream) {

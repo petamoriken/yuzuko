@@ -1,6 +1,10 @@
 //! The host bundle holds the real `yuzuko` binary: a `.app` on macOS and a
 //! directory on Windows and Linux.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,7 +16,7 @@ fn bin() -> PathBuf {
   PathBuf::from(env!("CARGO_BIN_EXE_yuzuko"))
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-package-{}-{}-{name}",
     std::process::id(),
@@ -23,7 +27,7 @@ fn scratch(name: &str) -> PathBuf {
   ));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  dir
+  Scratch::new(dir)
 }
 
 fn write(path: &Path, text: &str) {

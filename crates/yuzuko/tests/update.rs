@@ -1,6 +1,10 @@
 //! Update checks against a host bundle that contains the real `yuzuko`
 //! binary.
 
+mod support;
+
+use support::Scratch;
+
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -23,7 +27,7 @@ fn text(bytes: &[u8]) -> String {
   String::from_utf8_lossy(bytes).replace('\r', "")
 }
 
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
   let dir = std::env::temp_dir().join(format!(
     "yuzuko-update-{name}-{}-{}",
     std::process::id(),
@@ -36,7 +40,7 @@ fn scratch(name: &str) -> PathBuf {
   fs::create_dir_all(&dir).unwrap();
   // Windows temp paths and `/var` on macOS are not the spelling `canonicalize`
   // returns. A read grant on the other spelling does not cover a worker file.
-  fs::canonicalize(&dir).unwrap_or(dir)
+  Scratch::new(fs::canonicalize(&dir).unwrap_or(dir))
 }
 
 fn signing() -> SigningKey {
