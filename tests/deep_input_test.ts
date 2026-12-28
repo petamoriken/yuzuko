@@ -14,6 +14,20 @@ Yuzuko.test("nested SVG groups decode or are refused", async () => {
       + "<g>".repeat(depth) + "</g>".repeat(depth) + "</svg>",
     ], { type: "image/svg+xml" });
   (await createImageBitmap(svg(1000))).close();
+  // CSS math has its own walk over the tree, which once grew with the cube of
+  // the depth and took seconds here.
+  const math = (depth: number) =>
+    new Blob([
+      `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">`
+      + "<g>".repeat(depth) + `<rect width="calc(1px)" height="4"/>`
+      + "</g>".repeat(depth) + "</svg>",
+    ], { type: "image/svg+xml" });
+  const start = performance.now();
+  (await createImageBitmap(math(1000))).close();
+  assert(performance.now() - start < 5000, "the CSS math walk is slow");
+  let refused = "";
+  await createImageBitmap(math(100_000)).catch((error) => refused = error.name);
+  assert(refused !== "", "a very deep document with CSS math was accepted");
   let name = "";
   await createImageBitmap(svg(100_000)).catch((error) => name = error.name);
   assert(name !== "", "a very deep document was accepted");

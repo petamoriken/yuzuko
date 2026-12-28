@@ -26,7 +26,12 @@ pub(super) fn scan(text: &str) -> Result<Scanned, SvgDecodeError> {
   })
 }
 
-fn parse(text: &str) -> Result<usvg::roxmltree::Document<'_>, SvgDecodeError> {
+/// The one place an SVG of the caller's is parsed: what walks the tree
+/// recurses once for each level, so the depth is checked here.
+#[allow(clippy::disallowed_methods)]
+pub(super) fn parse(
+  text: &str,
+) -> Result<usvg::roxmltree::Document<'_>, SvgDecodeError> {
   let options = usvg::roxmltree::ParsingOptions {
     allow_dtd: true,
     ..usvg::roxmltree::ParsingOptions::default()

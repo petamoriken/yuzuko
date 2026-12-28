@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use super::scan;
 use cssparser::AtRuleParser;
 use cssparser::BasicParseErrorKind;
 use cssparser::CowRcStr;
@@ -117,13 +118,7 @@ pub(super) fn collect(
   if !mentions_inline_size(xml) {
     return WrappedText::default();
   }
-  let options = usvg::roxmltree::ParsingOptions {
-    allow_dtd: true,
-    ..Default::default()
-  };
-  let Ok(document) =
-    usvg::roxmltree::Document::parse_with_options(xml, options)
-  else {
+  let Ok(document) = scan::parse(xml) else {
     return WrappedText::default();
   };
   let mut fonts = layout_fonts();
@@ -2167,17 +2162,24 @@ fn usvg_font_size(
     cursor = current.parent_element();
   }
   chain.reverse();
-  let mut size = 12.0;
-  for element in chain {
-    let Some(value) = usvg_specified(element, env, "font-size") else {
-      continue;
-    };
-    if value == "inherit" {
-      continue;
-    }
-    size = usvg_font_length(&value, size);
+  chain.into_iter().fold(ROOT_FONT_SIZE, |size, element| {
+    usvg_child_font_size(element, env, size)
+  })
+}
+
+/// The font size usvg starts from.
+const ROOT_FONT_SIZE: f32 = 12.0;
+
+/// The font size of `element`, whose parent has `parent`.
+fn usvg_child_font_size(
+  element: usvg::roxmltree::Node<'_, '_>,
+  env: &Cascade<'_>,
+  parent: f32,
+) -> f32 {
+  match usvg_specified(element, env, "font-size") {
+    Some(value) if value != "inherit" => usvg_font_length(&value, parent),
+    _ => parent,
   }
-  size
 }
 
 fn usvg_font_length(value: &str, parent: f32) -> f32 {
@@ -3717,13 +3719,8 @@ pub(super) fn substitute_geometry(text: &str) -> String {
   if !mentions_math(text) {
     return text.to_string();
   }
-  let options = usvg::roxmltree::ParsingOptions {
-    allow_dtd: true,
-    ..Default::default()
-  };
-  let Ok(document) =
-    usvg::roxmltree::Document::parse_with_options(text, options)
-  else {
+  // `scan` refuses the text this leaves alone.
+  let Ok(document) = scan::parse(text) else {
     return text.to_string();
   };
   let sheet = stylesheets(&document);
@@ -3734,6 +3731,7 @@ pub(super) fn substitute_geometry(text: &str) -> String {
   let pass = GeoPass {
     sheet: &sheet,
     parent_em: 16.0,
+    parent_usvg_em: ROOT_FONT_SIZE,
     rem: 16.0,
     viewport: root_viewport,
     len: text.len(),
@@ -4015,6 +4013,7 @@ struct GeoPass<'a> {
   sheet: &'a [Rule],
   /// CSS font size of the parent. `em` on this element starts here.
   parent_em: f32,
+  parent_usvg_em: f32,
   /// `rem`. On the root this is the initial `medium` until properties resolve.
   rem: f32,
   viewport: Option<(f64, f64)>,
@@ -4041,13 +4040,14 @@ fn walk_geometry(
   };
   let css_em =
     winning_font_size(&ordered_decls(node, &cascade), pass.parent_em, pass.rem);
-  let usvg_em = usvg_font_size(node, &cascade);
+  let usvg_em = usvg_child_font_size(node, &cascade, pass.parent_usvg_em);
   // Properties on the root use its computed font size as `rem`. Descendants
   // keep that same root size.
   let rem = if outermost { css_em } else { pass.rem };
   let here = GeoPass {
     sheet: pass.sheet,
     parent_em: css_em,
+    parent_usvg_em: pass.parent_usvg_em,
     rem,
     viewport: pass.viewport,
     len: pass.len,
@@ -4079,6 +4079,7 @@ fn walk_geometry(
   };
   let child = GeoPass {
     parent_em: css_em,
+    parent_usvg_em: usvg_em,
     viewport: child_viewport,
     ..here
   };

@@ -7,4 +7,7 @@ disallowed-methods = [
   # `yuzuko_webgpu` checks a shader of the caller's before naga recurses on it.
   { path = "naga::front::wgsl::parse_str", reason = "use crate::wgsl::parse" },
   { path = "naga::front::wgsl::Frontend::parse", reason = "use crate::wgsl::parse" },
+  # `yuzuko_canvas` checks the depth of an SVG of the caller's.
+  { path = "roxmltree::Document::parse", reason = "use scan::parse" },
+  { path = "roxmltree::Document::parse_with_options", reason = "use scan::parse" },
 ]
