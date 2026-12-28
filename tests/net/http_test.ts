@@ -300,13 +300,8 @@ Yuzuko.test("HTTP arguments and close use the server", async () => {
         }
         assert(host === HOSTNAME, host);
 
-        let brackets = "";
-        try {
-          Yuzuko.listenHttp({ hostname: "[::1]", port: 0 });
-        } catch (error) {
-          brackets = error instanceof TypeError ? error.message : "other";
-        }
-        assert(brackets === HOSTNAME, brackets);
+        // An IPv6 address may be written in brackets.
+        Yuzuko.listenHttp({ hostname: "[::1]", port: 0 }).close();
 
         let boom = "";
         try {
@@ -529,7 +524,7 @@ Yuzuko.test("a malformed request rejects Http", async () => {
   try {
     await deadline(
       (async () => {
-        conn = await Yuzuko.connectTcp({
+        conn = await Yuzuko.connect({
           hostname: "127.0.0.1",
           port: server.addr.port!,
         });
@@ -571,7 +566,7 @@ Yuzuko.test("a client that does not read leaves the host pool free", async () =>
         for (let index = 0; index < 8; index += 1) {
           const pending = server.accept();
           inflight.push(pending);
-          const client = await Yuzuko.connectTcp({
+          const client = await Yuzuko.connect({
             hostname: "127.0.0.1",
             port: server.addr.port!,
           });
@@ -649,7 +644,7 @@ async function closesAfter(
     controller: AbortController,
   ) => Promise<void>,
 ): Promise<void> {
-  const listener = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+  const listener = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
   const served = (async () => {
     const connection = await listener.accept();
     const buffer = new Uint8Array(4096);

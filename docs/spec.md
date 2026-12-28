@@ -173,7 +173,7 @@ These names are compiled into every build. They are not Cargo features.
 | `fs` | The `Yuzuko` file system, including `Yuzuko.stdin`, `Yuzuko.stdout`, and `Yuzuko.stderr` | |
 | `socket` | `WebSocket`, `WebSocketStream`, `WebTransport` | |
 | `udp` | `Yuzuko.listenDatagram` and `Yuzuko.Datagram` | |
-| `tcp` | `Yuzuko.listenTcp`, `Yuzuko.connectTcp`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.TcpListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
+| `tcp` | `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.TcpListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
 | `http` | `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | |
 | `signal` | `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` | |
 | `child` | `Yuzuko.Command` and `Yuzuko.ChildProcess` | |
@@ -742,7 +742,7 @@ The first check uses the host string the caller passed. A trailing DNS root dot 
 
 ### Resolved address checks
 
-`fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, `WebTransport`, `autoUpdate`, `connectTcp`, `connectTls`, and `Datagram.send` check a resolved address again before the connection when it is loopback, private, link-local, unique-local, site-local (`fec0::/10`), NAT64 (`64:ff9b::/96`), shared (`100.64.0.0/10`), multicast, broadcast, or unspecified. That includes `169.254.169.254` and an IPv4-mapped form of one of those addresses.
+`fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, `WebTransport`, `autoUpdate`, `connect`, `connectTls`, and `Datagram.send` check a resolved address again before the connection when it is loopback, private, link-local, unique-local, site-local (`fec0::/10`), NAT64 (`64:ff9b::/96`), shared (`100.64.0.0/10`), multicast, broadcast, or unspecified. That includes `169.254.169.254` and an IPv4-mapped form of one of those addresses.
 
 A grant of the name does not cover that address. An address outside those ranges needs no grant of its own, and is refused only when a deny names it. `2001:db8::/32` and a public address such as `8.8.8.8` are in that outside set. When the lookup returns more than one address, the connection uses only an address that this check allows.
 
@@ -754,7 +754,7 @@ An HTTP/3 `Alt-Svc` alternative is checked for that alternative's host and port 
 
 ### Network operations that are checked
 
-`listenDatagram`, `listenTcp`, and `listenHttp` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`, and a deny of `127.0.0.1` then refuses it. A grant of `localhost` needs no grant of the address. `connectTcp` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
+`listenDatagram`, `listen`, and `listenHttp` check `127.0.0.1` and port `0` when the options are omitted. A present hostname is checked before `localhost` is rewritten to `127.0.0.1`, and a deny of `127.0.0.1` then refuses it. A grant of `localhost` needs no grant of the address. `connect` and `Datagram.send` check the destination. `accept`, `receive`, and a later read or write on a socket that already bound are not checked again.
 
 `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, and `WebTransport` check `http:`, `https:`, `ws:`, and `wss:` against the URL host and its default port. `blob:` and `data:` are not a net check. `file:` fetch is a read check and stays inside the entry directory.
 
@@ -4937,13 +4937,13 @@ An omitted argument, `null`, or `undefined` binds `127.0.0.1` and port `0`. `opt
 
 An IPv6 address is bound IPv6-only, so `::` does not accept an IPv4 connection. On macOS and Linux that is `IPV6_V6ONLY` set before `bind`. On Windows the operating-system default is IPv6-only.
 
-`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, without surrounding brackets. A DNS name, an empty string, or a bracketed address throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
+`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, and an IPv6 address may be written in brackets. A DNS name or an empty string throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
 
 `port` defaults to `0` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 0 through 65535. `-0` is 0. Any other result throws `TypeError` with `The port must be an integer from 0 through 65535.` If `ToString` or `ToNumber` throws, or a getter throws, `listenDatagram` throws that exception. When the options cannot be read for any other reason, it throws `TypeError` with `The options could not be read.` Port `0` asks the operating system for an ephemeral port.
 
 The call binds before it returns and blocks the caller for that bind. A failure whose kind is listed in Socket errors throws that class. Any other failure throws `Error` with `The socket could not bind.` The messages do not include operating-system text.
 
-`addr` returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `port` is the bound port and is not `0` after an ephemeral bind. Those values do not change.
+`addr` returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `transport` is `"tcp"`, as it is on the addresses of a connection. `port` is the bound port and is not `0` after an ephemeral bind. Those values do not change.
 
 ### Sending datagrams
 
@@ -4957,7 +4957,7 @@ A present `addr`, including `null`, must be an object. `null` or any other value
 
 An IP address, without surrounding brackets, is that address. A decimal, hexadecimal, or shortened IPv4 form is that address and is not a DNS lookup. A leading zero that has both a decimal and an octal reading is still a DNS name. The net check denies it when either reading is denied and allows it only when both readings are allowed.
 
-Any other non-empty name is a DNS name. The lookup uses the trimmed text, including its case and a trailing DNS root dot. An empty string or a bracketed address throws `TypeError` with `The hostname must be an IP address or "localhost".`
+Any other non-empty name is a DNS name. The lookup uses the trimmed text, including its case and a trailing DNS root dot. An empty string throws `TypeError` with `The hostname must be an IP address or "localhost".`
 
 The address's `port` uses `ToNumber` and must be an integer from 1 through 65535. An omitted `port` throws. Any other result throws `TypeError` with `The port must be an integer from 1 through 65535.` The net check uses the host string before the lookup. A name denial throws `Yuzuko.errors.NotCapable` before a promise is returned.
 
@@ -5011,43 +5011,47 @@ A failure throws `Error` with `The multicast group could not be joined.` or `The
 
 ## TCP
 
-The `tcp` feature installs `Yuzuko.listenTcp`, `Yuzuko.connectTcp`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent.
+The `tcp` feature installs `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent.
 
-`listenTcp` and `connectTcp` check the net permission in Permissions. A process with no policy may connect to any address the operating-system user can use. The names are not on `globalThis`.
+`listen` and `connect` check the net permission in Permissions. A process with no policy may connect to any address the operating-system user can use. The names are not on `globalThis`.
 
-`listenTcp` and `connectTcp` are not constructors. `Yuzuko.TcpListener` and `Yuzuko.TcpConn` have no public constructor. `new Yuzuko.TcpListener()` and `new Yuzuko.TcpConn()` throw `TypeError` with `Illegal constructor`. Calling a method, or reading an address, on a value that is not that object throws `TypeError` with `illegal invocation`.
+`listen` and `connect` are not constructors. `Yuzuko.TcpListener` and `Yuzuko.TcpConn` have no public constructor. `new Yuzuko.TcpListener()` and `new Yuzuko.TcpConn()` throw `TypeError` with `Illegal constructor`. Calling a method, or reading an address, on a value that is not that object throws `TypeError` with `illegal invocation`.
 
-### listenTcp options
+`listen`, `connect`, and the objects they return follow `Deno.listen`, `Deno.connect`, `Deno.Listener`, and `Deno.Conn`.
 
-`listenTcp(options)` binds a TCP socket and returns the `TcpListener`. It has length 0.
+### listen options
 
-An omitted argument, `null`, or `undefined` binds `127.0.0.1` and port `0`. `options` otherwise must be an object. Anything else throws `TypeError` with `Options must be an object.` Unknown fields are ignored.
+`listen(options)` binds a TCP socket and returns the `TcpListener`. It has length 1. `options` must be an object. Anything else, including an omitted argument, throws `TypeError` with `Options must be an object.` Unknown fields are ignored.
 
 `reusePort` may be omitted, `null`, `undefined`, or `false`. The boolean primitive `true` creates the socket and sets `SO_REUSEPORT` before `bind` on macOS and Linux, and an IPv6 address is still IPv6-only. Any other value throws `TypeError` with `reusePort must be a boolean.` On Windows, `true` throws `Yuzuko.errors.NotSupported` with `Windows cannot reuse a listening port.` before a socket is created.
 
 An IPv6 address is bound IPv6-only, so `::` does not accept an IPv4 connection. On macOS and Linux that is `IPV6_V6ONLY` set before `bind`. On Windows the operating-system default is IPv6-only.
 
-`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, without surrounding brackets. A DNS name, an empty string, or a bracketed address throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
+`hostname` defaults to `"0.0.0.0"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, and an IPv6 address may be written in brackets. A DNS name or an empty string throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
 
-`port` defaults to `0` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 0 through 65535. `-0` is 0. Any other result throws `TypeError` with `The port must be an integer from 0 through 65535.` If `ToString` or `ToNumber` throws, or a getter throws, `listenTcp` throws that exception. When the options cannot be read for any other reason, it throws `TypeError` with `The options could not be read.` Port `0` asks the operating system for an ephemeral port.
+`port` defaults to `0` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 0 through 65535. `-0` is 0. Any other result throws `TypeError` with `The port must be an integer from 0 through 65535.` If `ToString` or `ToNumber` throws, or a getter throws, `listen` throws that exception. When the options cannot be read for any other reason, it throws `TypeError` with `The options could not be read.` Port `0` asks the operating system for an ephemeral port.
 
 The call binds before it returns and blocks the caller for that bind. A failure whose kind is listed in Socket errors throws that class. Any other failure throws `Error` with `The socket could not bind.` The messages do not include operating-system text.
 
-`addr` on a listener returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `port` is the bound port and is not `0` after an ephemeral bind.
+`addr` on a listener returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `transport` is `"tcp"`, as it is on the addresses of a connection. `port` is the bound port and is not `0` after an ephemeral bind.
 
 `accept()` has length 0. It returns a promise for the next connection and does not block the realm thread. The promise resolves a `TcpConn`. At most one `accept` waits on a listener.
+
+A listener is an async iterable of its connections, and has `next` and `return`. `return` closes it, and the iteration ends when it is closed. `ref` and `unref` choose whether a waiting `accept` keeps the process alive, and `[Symbol.dispose]` closes a listener that is still open.
 
 A second call rejects `Busy` with `An accept is already waiting.` A closed listener rejects `BadResource` with `The socket is closed.` `close` while an accept is waiting rejects that same message.
 
 An operating-system failure whose kind is listed in Socket errors rejects that class. Any other operating-system failure rejects `Error` with `The connection could not be accepted.` A panic in the background call rejects that same message. The messages do not include operating-system text. When the runtime cannot create that promise, `accept` throws `TypeError` with `The socket operation failed.`
 
-### connectTcp
+### connect
 
-`connectTcp(addr)` has length 1. Fewer arguments throw `TypeError` with `Not enough arguments.` `addr` must be an object. `null`, `undefined`, or any other value throws `TypeError` with `The address must be an object.` A failure while reading it throws `TypeError` with `The address could not be read.` The exact ASCII case-insensitive name `localhost` means `127.0.0.1` and is not a DNS lookup.
+`options.transport` is `"tcp"` or omitted, and anything else is a `TypeError`. `options.signal` is an `AbortSignal`: an abort rejects with its reason, and a connection that opens afterwards is closed. An attempt that was aborted does not keep the process alive. `connect` rejects with everything it would throw.
 
-An IP address, without surrounding brackets, is that address. A decimal, hexadecimal, or shortened IPv4 form is that address and is not a DNS lookup. A leading zero that has both a decimal and an octal reading is still a DNS name. The net check denies it when either reading is denied and allows it only when both readings are allowed.
+`connect(addr)` has length 1. Fewer arguments throw `TypeError` with `Not enough arguments.` `addr` must be an object. `null`, `undefined`, or any other value throws `TypeError` with `The address must be an object.` A failure while reading it throws `TypeError` with `The address could not be read.` The exact ASCII case-insensitive name `localhost` means `127.0.0.1` and is not a DNS lookup.
 
-Any other non-empty name is a DNS name. The lookup uses the trimmed text, including its case and a trailing DNS root dot. An empty string or a bracketed address throws `TypeError` with `The hostname must be an IP address or "localhost".`
+An IP address is that address, and an IPv6 address may be written in brackets. A decimal, hexadecimal, or shortened IPv4 form is that address and is not a DNS lookup. A leading zero that has both a decimal and an octal reading is still a DNS name. The net check denies it when either reading is denied and allows it only when both readings are allowed.
+
+Any other non-empty name is a DNS name. The lookup uses the trimmed text, including its case and a trailing DNS root dot. An empty string throws `TypeError` with `The hostname must be an IP address or "localhost".`
 
 The address's `port` uses `ToNumber` and must be an integer from 1 through 65535. An omitted `port` throws. Any other result throws `TypeError` with `The port must be an integer from 1 through 65535.` The net check uses the host string before the lookup. A name denial throws `Yuzuko.errors.NotCapable` before a promise is returned.
 
@@ -5055,19 +5059,23 @@ The call then returns a promise, resolves the name, checks each restricted addre
 
 A name that cannot be resolved rejects `Error` with `The host could not be resolved.` A lookup that the operating system reports as timed out is that resolve failure, not `TimedOut`. A connect failure uses the classes in Socket errors. When every address fails, the rejection is the last of those failures.
 
-Any other failure rejects `Error` with `The connection could not be opened.` A panic rejects that message. When the runtime cannot create that promise, `connectTcp` throws `TypeError` with `The socket operation failed.`
+Any other failure rejects `Error` with `The connection could not be opened.` A panic rejects that message. When the runtime cannot create that promise, `connect` throws `TypeError` with `The socket operation failed.`
 
-`localAddr` and `remoteAddr` each return a new plain object on each read. The object is not frozen. Each property is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is an IP address without brackets. `port` is the local or peer port. A connection disables Nagle's algorithm when the operating system allows it.
+`localAddr` and `remoteAddr` each return a new plain object on each read. The object is not frozen. Each property is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is an IP address without brackets. `port` is the local or peer port. A connection disables Nagle's algorithm when the operating system allows it. `setNoDelay(on)` and `setKeepAlive(on)` set that and `SO_KEEPALIVE`, and `on` defaults to true.
+
+`readable` is a byte `ReadableStream` and `writable` is a `WritableStream`, each the same object on every read. The end of the peer's stream, `cancel` of `readable`, and `close` or `abort` of `writable` close the connection.
+
+`closeWrite()` shuts the write side down, so the peer reads the end of the stream. A second call resolves, and a later `write` rejects `BrokenPipe` with `The write side is closed.` `ref` and `unref` choose whether a waiting `read` or `write` keeps the process alive, and `[Symbol.dispose]` closes a connection that is still open.
 
 `read(buffer)` has length 1. `buffer` is a `BufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, or a view, including a view with a byte offset. A string or any other value throws `TypeError` with `The data must be a BufferSource.` A detached buffer throws `The buffer is detached.` A buffer longer than 2147483647 bytes throws `The buffer is too large.` A zero-length buffer resolves `0` and does not wait.
 
 Otherwise the call returns a promise and reads on a background thread. The promise resolves the number of bytes copied into `buffer`, which may be less than `buffer.byteLength`, or `null` when the peer has ended the stream. The copy happens when the promise settles. If `buffer` was detached or no longer covers those bytes, the promise rejects `Error` with `The buffer is detached.` At most one `read` waits on a connection.
 
-A second call rejects `Busy` with `A read is already waiting.` A `write` may wait at the same time. A closed connection rejects `BadResource` with `The socket is closed.` `close` while a read is waiting rejects that same message, including when the operating system reports end of stream because this side closed.
+A second call rejects `Busy` with `A read is already waiting.` A `write` may wait at the same time. A closed connection rejects `BadResource` with `The socket is closed.` `close` while a `read` or a `write` is waiting rejects it `Interrupted` with `operation canceled`.
 
 A failure whose kind is listed in Socket errors rejects that class. A clean read of zero bytes resolves `null` and is not `UnexpectedEof`. A poll while the read is waiting is not `TimedOut`, and that wait does not hold a pool thread. Any other operating-system failure rejects `Error` with `The bytes could not be read.` A panic rejects that same message. When the runtime cannot create that promise, `read` throws `TypeError` with `The socket operation failed.`
 
-`write(data)` has length 1. `data` uses the same `BufferSource` rules and the same 2147483647-byte limit. Those checks throw before a promise is returned.
+`write(data)` has length 1. `data` uses the same `BufferSource` rules and the same 2147483647-byte limit. `read` and `write` reject with what those checks throw.
 
 The bytes are copied before the call returns, so the caller may reuse the buffer. An empty buffer resolves `0` and does not wait. Otherwise the call returns a promise, writes every copied byte, and resolves that count. It does not resolve a short write.
 
@@ -5075,7 +5083,7 @@ At most one `write` waits. A second call rejects `Busy` with `A write is already
 
 A poll while the write is waiting is not `TimedOut`, and that wait does not hold a pool thread. A write that returns zero rejects `WriteZero` with `The bytes could not be written.` Any other operating-system failure rejects `Error` with `The bytes could not be written.` A panic rejects that same message. When the runtime cannot create that promise, `write` throws `TypeError` with `The socket operation failed.`
 
-`close()` has length 0 on a listener and on a connection. It ends the socket. A second `close` throws `BadResource` with `The socket is closed.` Dropping the last handle also closes it. An open listener or connection does not keep the process alive. A waiting `accept`, `connectTcp`, `read`, or `write` does, until that promise settles. There is no half-close. DNS names and TLS are described in DNS and TLS.
+`close()` has length 0 on a listener and on a connection. It ends the socket. A second `close` throws `BadResource` with `The socket is closed.` Dropping the last handle also closes it. An open listener or connection does not keep the process alive. A waiting `accept`, `connect`, `read`, or `write` does, until that promise settles. DNS names and TLS are described in DNS and TLS.
 
 ## DNS
 
@@ -5120,7 +5128,7 @@ For the other types, an empty answer resolves `[]`. `NXDOMAIN`, `SERVFAIL`, a ti
 
 ### connectTls
 
-`connectTls(options)` has length 1. `options` must be an object. `hostname` uses the same destination rules as `connectTcp`, including a DNS name.
+`connectTls(options)` has length 1. `options` must be an object. `hostname` uses the same destination rules as `connect`, including a DNS name.
 
 `port` defaults to 443 when it is omitted or `undefined`. A present port uses `ToNumber` and must be an integer from 1 through 65535.
 
@@ -5130,7 +5138,7 @@ The net check uses the hostname and port before the lookup. A name denial throws
 
 The call then returns a promise. It resolves the name, checks restricted addresses, connects, and completes the TLS handshake before the promise resolves. The promise resolves a `TlsConn`.
 
-Certificate verification is not skipped. The server name is `hostname`. A handshake that does not finish rejects `Error` with `The TLS handshake failed.` A connect or resolve failure uses the same classes and messages as `connectTcp`. The handshake does not use the short poll timeout.
+Certificate verification is not skipped. The server name is `hostname`. A handshake that does not finish rejects `Error` with `The TLS handshake failed.` A connect or resolve failure uses the same classes and messages as `connect`. The handshake does not use the short poll timeout.
 
 `startTls(conn, options)` upgrades an open `TcpConn`. `conn` must be a `TcpConn`. Another value throws `TypeError` with `The connection must be a TcpConn.` `options.hostname` is the server name and is checked with the same string rules as a connect hostname. `options.caCerts` uses the same PEM rules.
 
@@ -5142,7 +5150,7 @@ The handshake runs before the promise resolves. The promise resolves a `TlsConn`
 
 ## Socket errors
 
-`listenDatagram`, `listenTcp`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connectTcp`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write`, and `listenHttp` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
+`listenDatagram`, `listen`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connect`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write`, and `listenHttp` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
 
 | Kind | Class | Message |
 | --- | --- | --- |
@@ -5163,7 +5171,7 @@ A poll that is waiting tries again about every 50 ms and does not hold a pool th
 `InvalidInput` throws `TypeError` with that call's generic message. The thrown operating-system error has `code` set to the errno name Deno would set, when that name exists. A UDP receive that the operating system reports as a connection reset keeps waiting.
 
 - A failure that is not in the table keeps the generic `Error` message for that call: `The socket could not bind.`, `The connection could not be opened.`, `The connection could not be accepted.`, `The bytes could not be read.`, `The bytes could not be written.`, `The datagram could not be sent.`, `The datagram could not be received.`, or `The socket could not be connected.`
-- `listenTcp`, `listenDatagram`, and `listenHttp` throw that class synchronously when the bind reports a kind in the table. A closed socket, listener, connection, or HTTP server throws `BadResource` with `The socket is closed.`
+- `listen`, `listenDatagram`, and `listenHttp` throw that class synchronously when the bind reports a kind in the table. A closed socket, listener, connection, or HTTP server throws `BadResource` with `The socket is closed.`
 - A malformed HTTP request rejects `Http` with `The request could not be read.`
 - An HTTP write that returns zero rejects `WriteZero` with `The response could not be written.`
 
@@ -5187,7 +5195,7 @@ An omitted argument, `null`, or `undefined` binds `127.0.0.1` and port `0`. `opt
 
 `reusePort` may be omitted, `null`, `undefined`, or `false`. The boolean primitive `true` creates the socket and sets `SO_REUSEPORT` before `bind` on macOS and Linux, and an IPv6 address is still IPv6-only. Any other value throws `TypeError` with `reusePort must be a boolean.` On Windows, `true` throws `Yuzuko.errors.NotSupported` with `Windows cannot reuse a listening port.` before a socket is created.
 
-`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, without surrounding brackets. A DNS name, an empty string, or a bracketed address throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
+`hostname` defaults to `"127.0.0.1"` when it is omitted or `undefined`. A present value is converted with `ToString`. `localhost` is ASCII case-insensitive and means `127.0.0.1`. Any other value must be an IP address, and an IPv6 address may be written in brackets. A DNS name or an empty string throws `TypeError` with `The hostname must be an IP address or "localhost".` There is no DNS lookup.
 
 `port` defaults to `0` when it is omitted or `undefined`. A present value is converted with `ToNumber` and must be an integer from 0 through 65535. `-0` is 0. Any other result throws `TypeError` with `The port must be an integer from 0 through 65535.` If `ToString` or `ToNumber` throws, or a getter throws, `listenHttp` throws that exception. When the options cannot be read for any other reason, it throws `TypeError` with `The options could not be read.` Port `0` asks the operating system for an ephemeral port.
 
@@ -5224,7 +5232,7 @@ The server does not send `100 Continue`. Bytes after the request body are ignore
 
 ### HTTP accept and request properties
 
-`addr` on a server returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `port` is the bound port and is not `0` after an ephemeral bind.
+`addr` on a server returns a new plain object on each read. The object is not frozen. `addr` is a getter with no setter. In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. `hostname` is the bound IP address, so a `localhost` bind reports `127.0.0.1`. `transport` is `"tcp"`, as it is on the addresses of a connection. `port` is the bound port and is not `0` after an ephemeral bind.
 
 `accept()` has length 0. It returns a promise for the next request and does not block the realm thread. The promise resolves an `HttpRequest`. At most one `accept` waits.
 
@@ -6888,7 +6896,7 @@ Crates:
 | Crate | Role |
 | --- | --- |
 | `yuzuko` | CLI. `run`, `test`, `package`, and `repl`. Calls each enabled extension's `install`. Links a feature crate only when that Cargo feature is on |
-| `yuzuko_core` | Isolate, platform, event loop, module loader (`oxc_resolver`, oxc type erasure), extension trait, timers, console, exception conversion. The `fs` feature compiles the `Yuzuko` file system. The `udp` feature compiles `Yuzuko.listenDatagram`. The `tcp` feature compiles `Yuzuko.listenTcp` and `Yuzuko.connectTcp`. The `http` feature compiles `Yuzuko.listenHttp`. The `signal` feature compiles `Yuzuko.addSignalListener`. The `child` feature compiles `Yuzuko.spawn`. The `ffi` feature compiles `Yuzuko.dlopen` |
+| `yuzuko_core` | Isolate, platform, event loop, module loader (`oxc_resolver`, oxc type erasure), extension trait, timers, console, exception conversion. The `fs` feature compiles the `Yuzuko` file system. The `udp` feature compiles `Yuzuko.listenDatagram`. The `tcp` feature compiles `Yuzuko.listen` and `Yuzuko.connect`. The `http` feature compiles `Yuzuko.listenHttp`. The `signal` feature compiles `Yuzuko.addSignalListener`. The `child` feature compiles `Yuzuko.spawn`. The `ffi` feature compiles `Yuzuko.dlopen` |
 | `yuzuko_dom` | `EventTarget`, event classes, `AbortController`, and DOM geometry (`DOMPoint`, `DOMRect`, `DOMQuad`, `DOMMatrix`, and the CSS `<transform-list>` parser those matrices use). The `window` feature installs pointer and key events. The `fetch` feature installs `EventSource`. The `socket` feature installs `WebSocket`, `WebSocketStream`, and `WebTransport` |
 | `yuzuko_winter` | URL, encoding, Blob, crypto, streams. The `fetch` feature compiles the HTTP client. The `socket` feature compiles `WebSocket` and `WebTransport` |
 | `yuzuko_window` | `Yuzuko.Window`, winit, input mapping, IME, pointer lock, keyboard lock, fullscreen. Compiled with the `window` feature. The `accessibility` feature compiles virtual and computed accessibility nodes and links AccessKit |

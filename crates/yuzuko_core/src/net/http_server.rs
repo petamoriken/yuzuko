@@ -1331,6 +1331,7 @@ fn listen_op(
     crate::net::endpoint::read_endpoint(
       scope,
       options,
+      "127.0.0.1",
       0,
       PORT_BIND,
       OPTIONS,

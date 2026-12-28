@@ -1342,7 +1342,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - `EventSource` is present when it includes `fetch`.
 - The file system is present when it includes `fs`.
 - `Yuzuko.listenDatagram` and `Yuzuko.Datagram` are present when it includes `udp`.
-- `Yuzuko.listenTcp`, `Yuzuko.connectTcp`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` are present when it includes `tcp`.
+- `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.TcpListener`, and `Yuzuko.TcpConn` are present when it includes `tcp`.
 - `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` are present when it includes `http`.
 - `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` are present when it includes `signal`.
 - `Yuzuko.Command` and `Yuzuko.ChildProcess` are present when it includes `child`.

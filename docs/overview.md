@@ -298,9 +298,9 @@ Feature: `udp`.
 
 Feature: `tcp`.
 
-`Yuzuko.listenTcp` returns a `Yuzuko.TcpListener`, and its `accept` resolves a `Yuzuko.TcpConn`. `Yuzuko.connectTcp` opens a connection. `read` and `write` copy bytes.
+`Yuzuko.listen` returns a `Yuzuko.TcpListener`, and its `accept` resolves a `Yuzuko.TcpConn`. `Yuzuko.connect` opens a connection. Both follow `Deno.listen` and `Deno.connect`: a connection has `readable` and `writable` streams, and a listener is an async iterable.
 
-- The `listenTcp` hostname is an IP address or `localhost`, and a DNS name is rejected. `connectTcp` also accepts a DNS name.
+- The `listen` hostname is an IP address or `localhost`, and a DNS name is rejected. `connect` also accepts a DNS name.
 - `reusePort: true` sets `SO_REUSEPORT` before the bind on macOS and Linux.
 - A `TcpConn` is plain TCP. `Yuzuko.connectTls` opens a TLS connection and `Yuzuko.startTls` upgrades an open `TcpConn`. Both resolve a `Yuzuko.TlsConn`.
 

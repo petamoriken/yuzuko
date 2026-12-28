@@ -379,3 +379,43 @@ mod tests {
     value
   }
 }
+
+/// Turns `SO_KEEPALIVE` on or off.
+#[cfg(feature = "tcp")]
+pub(crate) fn set_keepalive(
+  stream: &std::net::TcpStream,
+  on: bool,
+) -> std::io::Result<()> {
+  let value = i32::from(on);
+  #[cfg(unix)]
+  let failed = {
+    use std::os::fd::AsRawFd;
+    unsafe {
+      libc::setsockopt(
+        stream.as_raw_fd(),
+        libc::SOL_SOCKET,
+        libc::SO_KEEPALIVE,
+        (&raw const value).cast(),
+        size_of::<i32>() as libc::socklen_t,
+      )
+    }
+  };
+  #[cfg(windows)]
+  let failed = {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock;
+    unsafe {
+      WinSock::setsockopt(
+        stream.as_raw_socket() as _,
+        WinSock::SOL_SOCKET,
+        WinSock::SO_KEEPALIVE,
+        (&raw const value).cast(),
+        size_of::<i32>() as i32,
+      )
+    }
+  };
+  if failed != 0 {
+    return Err(std::io::Error::last_os_error());
+  }
+  Ok(())
+}

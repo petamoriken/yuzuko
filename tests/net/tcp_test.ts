@@ -17,8 +17,8 @@ const CONNECT = "The connection was refused.";
 
 type Conn = Yuzuko.TcpConn;
 
-declare const listenTcp: unknown;
-declare const connectTcp: unknown;
+declare const listen: unknown;
+declare const connect: unknown;
 declare const TcpListener: unknown;
 declare const TcpConn: unknown;
 
@@ -81,12 +81,12 @@ Yuzuko.test("local TCP sockets exchange bytes", async () => {
   try {
     await deadline(
       (async () => {
-        assert(typeof listenTcp === "undefined", "global listenTcp");
-        assert(typeof connectTcp === "undefined", "global connectTcp");
+        assert(typeof listen === "undefined", "global listen");
+        assert(typeof connect === "undefined", "global connect");
         assert(typeof TcpListener === "undefined", "global TcpListener");
         assert(typeof TcpConn === "undefined", "global TcpConn");
-        assert(Yuzuko.listenTcp.length === 0, "listen length");
-        assert(Yuzuko.connectTcp.length === 1, "connect length");
+        assert(Yuzuko.listen.length === 1, "listen length");
+        assert(Yuzuko.connect.length === 1, "connect length");
         assert(
           Yuzuko.TcpListener.prototype.accept.length === 0,
           "accept length",
@@ -102,7 +102,7 @@ Yuzuko.test("local TCP sockets exchange bytes", async () => {
           "conn close length",
         );
 
-        const listener = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        const listener = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
         open.push(listener);
         assert(listener instanceof Yuzuko.TcpListener, "instanceof listener");
         assert(
@@ -116,7 +116,7 @@ Yuzuko.test("local TCP sockets exchange bytes", async () => {
 
         const accepted = listener.accept();
         inflight.push(accepted);
-        const client = await Yuzuko.connectTcp({
+        const client = await Yuzuko.connect({
           hostname: "localhost",
           port: listener.addr.port!,
         });
@@ -172,19 +172,15 @@ Yuzuko.test("local TCP sockets exchange bytes", async () => {
         const end = await server.read(new Uint8Array(8));
         assert(end === null, `eof ${end}`);
 
-        const omitted = Yuzuko.listenTcp();
-        const absent = Yuzuko.listenTcp(null);
-        // @ts-expect-error An explicit undefined port uses the default.
-        const explicit = Yuzuko.listenTcp({ port: undefined });
-        open.push(omitted, absent, explicit);
+        const omitted = Yuzuko.listen({ port: 0 });
+        // @ts-expect-error An explicit undefined port uses port 0.
+        const explicit: typeof omitted = Yuzuko.listen({ port: undefined });
+        open.push(omitted, explicit);
         assert(
-          omitted.addr.hostname === "127.0.0.1" && omitted.addr.port! > 0,
+          omitted.addr.hostname === "0.0.0.0" && omitted.addr.port! > 0,
           "omitted",
         );
-        assert(
-          absent.addr.hostname === "127.0.0.1" && absent.addr.port! > 0,
-          "null options",
-        );
+        assert(omitted.addr.transport === "tcp", "transport");
         assert(explicit.addr.port! > 0, "undefined port");
 
         worker = new Worker(new URL("../workers/tcp.js", import.meta.url), {
@@ -242,7 +238,7 @@ Yuzuko.test("local TCP sockets exchange bytes", async () => {
           typeof ready.port === "number" && ready.port > 0,
           `worker port ${ready.port}`,
         );
-        const local = await Yuzuko.connectTcp({
+        const local = await Yuzuko.connect({
           hostname: "127.0.0.1",
           port: ready.port,
         });
@@ -306,7 +302,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         let options = "";
         try {
           // @ts-expect-error A number is not listen options.
-          Yuzuko.listenTcp(1);
+          Yuzuko.listen(1);
         } catch (error) {
           options = error instanceof TypeError ? error.message : "other";
         }
@@ -314,19 +310,11 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
 
         let host = "";
         try {
-          Yuzuko.listenTcp({ hostname: "example.com", port: 0 });
+          Yuzuko.listen({ hostname: "example.com", port: 0 });
         } catch (error) {
           host = error instanceof TypeError ? error.message : "other";
         }
         assert(host === HOSTNAME, host);
-
-        let brackets = "";
-        try {
-          Yuzuko.connectTcp({ hostname: "[::1]", port: 9 });
-        } catch (error) {
-          brackets = error instanceof TypeError ? error.message : "other";
-        }
-        assert(brackets === HOSTNAME, brackets);
 
         let boom = "";
         try {
@@ -336,7 +324,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
               throw new Error("boom");
             },
           };
-          Yuzuko.listenTcp({ hostname });
+          Yuzuko.listen({ hostname });
         } catch (error) {
           boom = error instanceof Error ? error.message : "other";
         }
@@ -346,7 +334,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         let convertedHostname: string = { toString: () => "127.0.0.1" };
         // @ts-expect-error Port is read with valueOf.
         let convertedPort: number = { valueOf: () => 0 };
-        const converted = Yuzuko.listenTcp({
+        const converted = Yuzuko.listen({
           hostname: convertedHostname,
           port: convertedPort,
         });
@@ -361,7 +349,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         ) {
           let message = "";
           try {
-            Yuzuko.listenTcp({ port });
+            Yuzuko.listen({ port });
           } catch (error) {
             message = error instanceof TypeError ? error.message : "other";
           }
@@ -370,30 +358,26 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
 
         let destPort = "";
         try {
-          await Yuzuko.connectTcp({ hostname: "127.0.0.1", port: 0 });
+          await Yuzuko.connect({ hostname: "127.0.0.1", port: 0 });
         } catch (error) {
           destPort = error instanceof TypeError ? error.message : "other";
         }
         assert(destPort === PORT_DEST, destPort);
 
         let missing = "";
-        let returned: unknown = "unset";
         try {
-          // @ts-expect-error connectTcp requires an address.
-          returned = Yuzuko.connectTcp();
+          // @ts-expect-error connect requires an address.
+          await Yuzuko.connect();
         } catch (error) {
           missing = error instanceof TypeError ? error.message : "other";
         }
-        assert(
-          !(returned instanceof Promise),
-          "short connect returned a promise",
-        );
+        assert(missing === "Not enough arguments", missing);
         assert(missing === "Not enough arguments", missing);
 
         let refusedBind = "";
         let refusedCode = "";
         try {
-          Yuzuko.listenTcp({ hostname: "192.0.2.1", port: 0 });
+          Yuzuko.listen({ hostname: "192.0.2.1", port: 0 });
         } catch (error) {
           if (error instanceof Yuzuko.errors.AddrNotAvailable) {
             refusedBind = error.message;
@@ -405,14 +389,14 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         assert(refusedBind === UNAVAILABLE, refusedBind);
         assert(refusedCode === "EADDRNOTAVAIL", refusedCode);
 
-        const listener = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        const listener = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
         open.push(listener);
         const port = listener.addr.port!;
         listener.close();
         let refused = "";
         let refusedClass = false;
         try {
-          await Yuzuko.connectTcp({ hostname: "127.0.0.1", port });
+          await Yuzuko.connect({ hostname: "127.0.0.1", port });
         } catch (error) {
           refused = error instanceof Error ? error.message : "other";
           refusedClass = error instanceof Yuzuko.errors.ConnectionRefused;
@@ -420,7 +404,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         assert(refused === CONNECT, refused);
         assert(refusedClass, "refused class");
 
-        const live = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        const live = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
         open.push(live);
         let invoked = "";
         try {
@@ -439,7 +423,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
           busy = error instanceof Yuzuko.errors.Busy ? error.message : "other";
         }
         assert(busy === BUSY_ACCEPT, busy);
-        const client = await Yuzuko.connectTcp({
+        const client = await Yuzuko.connect({
           hostname: "127.0.0.1",
           port: live.addr.port!,
         });
@@ -447,34 +431,24 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         const server = await pending;
         open.push(server);
 
-        returned = "unset";
         let data = "";
         try {
           // @ts-expect-error A string is not a buffer source.
-          returned = client.write("hi");
+          await client.write("hi");
         } catch (error) {
           data = error instanceof TypeError ? error.message : "other";
         }
-        assert(
-          !(returned instanceof Promise),
-          "string write returned a promise",
-        );
         assert(data === DATA, data);
 
         const detachedBuffer = new ArrayBuffer(4);
         const detachedView = new Uint8Array(detachedBuffer);
         structuredClone(detachedView, { transfer: [detachedBuffer] });
-        returned = "unset";
         let detached = "";
         try {
-          returned = client.write(detachedView);
+          await client.write(detachedView);
         } catch (error) {
           detached = error instanceof TypeError ? error.message : "other";
         }
-        assert(
-          !(returned instanceof Promise),
-          "detached write returned a promise",
-        );
         assert(detached === DETACHED, detached);
 
         const blocked = server.read(new Uint8Array(4));
@@ -488,7 +462,7 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
             : "other";
         }
         assert(busyRead === BUSY_READ, busyRead);
-        returned = "unset";
+        let returned: unknown = "unset";
         let tlsBusy = "";
         try {
           returned = Yuzuko.startTls(server, { hostname: "127.0.0.1" });
@@ -507,11 +481,11 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
         try {
           await blocked;
         } catch (error) {
-          closedRead = error instanceof Yuzuko.errors.BadResource
+          closedRead = error instanceof Yuzuko.errors.Interrupted
             ? error.message
             : "other";
         }
-        assert(closedRead === CLOSED, closedRead);
+        assert(closedRead === "operation canceled", closedRead);
 
         let second = "";
         try {
@@ -573,13 +547,13 @@ Yuzuko.test("waiting reads leave the host pool free", async () => {
   try {
     await deadline(
       (async () => {
-        const held = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        const held = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
         open.push(held);
         const silent: Conn[] = [];
         for (let index = 0; index < 8; index += 1) {
           const accepted = held.accept();
           inflight.push(accepted);
-          const client = await Yuzuko.connectTcp({
+          const client = await Yuzuko.connect({
             hostname: "127.0.0.1",
             port: held.addr.port!,
           });
@@ -592,11 +566,11 @@ Yuzuko.test("waiting reads leave the host pool free", async () => {
           inflight.push(conn.read(new Uint8Array(8)));
         }
 
-        const probe = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+        const probe = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
         open.push(probe);
         const accepted = probe.accept();
         inflight.push(accepted);
-        const client = await Yuzuko.connectTcp({
+        const client = await Yuzuko.connect({
           hostname: "127.0.0.1",
           port: probe.addr.port!,
         });
@@ -618,4 +592,103 @@ Yuzuko.test("waiting reads leave the host pool free", async () => {
       inflight.map((promise) => promise.then(() => undefined, () => undefined)),
     );
   }
+});
+
+Yuzuko.test("a connection and a listener behave as in Deno", async (t) => {
+  using listener = Yuzuko.listen({ port: 0, hostname: "127.0.0.1" });
+  async function pair(): Promise<[Yuzuko.TcpConn, Yuzuko.TcpConn]> {
+    const accepted = listener.accept();
+    const client = await Yuzuko.connect({ port: listener.addr.port! });
+    return [client, await accepted];
+  }
+  async function failure(work: Promise<unknown>): Promise<string> {
+    try {
+      await work;
+    } catch (error) {
+      return (error as Error).name;
+    }
+    return "";
+  }
+
+  await t.step("close interrupts a waiting read", async () => {
+    const [client, server] = await pair();
+    using _ = client;
+    const read = failure(server.read(new Uint8Array(1)));
+    server.close();
+    assert(await read === "Interrupted", await read);
+  });
+
+  await t.step("streams close the connection", async () => {
+    const [client, server] = await pair();
+    const writer = client.writable.getWriter();
+    await writer.write(new Uint8Array([1, 2]));
+    await writer.close();
+    const chunks: number[] = [];
+    for await (const chunk of server.readable) {
+      chunks.push(...chunk);
+    }
+    assert(chunks.join() === "1,2", chunks.join());
+    assert(client.readable === client.readable, "one stream");
+    for (const conn of [client, server]) {
+      assert(await failure(conn.read(new Uint8Array(1))) === "BadResource", "");
+    }
+  });
+
+  await t.step("closeWrite ends only the write side", async () => {
+    const [client, server] = await pair();
+    using _client = client;
+    using _server = server;
+    client.setNoDelay();
+    client.setKeepAlive(false);
+    await client.closeWrite();
+    await client.closeWrite();
+    assert(await server.read(new Uint8Array(1)) === null, "end");
+    assert(await server.write(new Uint8Array([3])) === 1, "other side");
+    const name = await failure(client.write(new Uint8Array(1)));
+    assert(name === "BrokenPipe", name);
+  });
+
+  await t.step("a listener is an async iterable", async () => {
+    using other = Yuzuko.listen({ port: 0, hostname: "[::1]" });
+    const client = Yuzuko.connect({
+      hostname: "[::1]",
+      port: other.addr.port!,
+    });
+    for await (const conn of other) {
+      conn.close();
+      break;
+    }
+    (await client).close();
+    assert(await failure(other.accept()) === "BadResource", "closed");
+    for await (const _ of other) {
+      throw new Error("accepted after close");
+    }
+  });
+
+  await t.step("connect takes a signal", async () => {
+    const reason = new Error("stop");
+    const port = listener.addr.port!;
+    const aborted = Yuzuko.connect({ port, signal: AbortSignal.abort(reason) });
+    await aborted.then(
+      () => assert(false, "connected"),
+      (error) => assert(error === reason, String(error)),
+    );
+    const controller = new AbortController();
+    const pending = failure(
+      Yuzuko.connect({
+        hostname: "10.255.255.1",
+        port: 9,
+        signal: controller.signal,
+      }),
+    );
+    controller.abort();
+    const name = await pending;
+    assert(name === "AbortError", name);
+  });
+
+  await t.step("a bad argument rejects", async () => {
+    const connecting = Yuzuko.connect({ port: 70000 });
+    assert(connecting instanceof Promise, "promise");
+    assert(await failure(connecting) === "TypeError", "port");
+  });
 });

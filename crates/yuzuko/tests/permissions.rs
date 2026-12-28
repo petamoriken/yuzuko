@@ -566,8 +566,8 @@ fn a_deny_of_an_address_covers_localhost() {
   write(
     &dir.join("main.ts"),
     r#"const tries = [
-  () => Yuzuko.connectTcp({ hostname: "localhost", port: 9 }),
-  () => Yuzuko.listenTcp({ hostname: "localhost", port: 0 }),
+  () => Yuzuko.connect({ hostname: "localhost", port: 9 }),
+  () => Yuzuko.listen({ hostname: "localhost", port: 0 }),
   () => Yuzuko.listenDatagram({ hostname: "localhost", port: 0 }),
 ];
 for (const run of tries) {
@@ -3869,7 +3869,7 @@ async function capture(kind, body) {
 }
 await capture("read", () => Yuzuko.readTextFile("secret.txt"));
 await capture("write", () => Yuzuko.writeTextFile("secret.txt", "x"));
-await capture("net", () => Yuzuko.connectTcp({ hostname: "127.0.0.1", port: 9 }));
+await capture("net", () => Yuzuko.connect({ hostname: "127.0.0.1", port: 9 }));
 await capture("env", () => Yuzuko.env.get("YUZUKO_PERM_CANARY"));
 await capture("run", () => new Yuzuko.Command("true").spawn());
 await capture("ffi", () => Yuzuko.dlopen("missing-lib", {}));

@@ -230,7 +230,7 @@ fn a_dns_name_connects_resolves_and_sends() {
 const udpPort = Number(Yuzuko.args[1]);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-const conn = await Yuzuko.connectTcp({ hostname: "localhost.", port: tcpPort });
+const conn = await Yuzuko.connect({ hostname: "localhost.", port: tcpPort });
 await conn.write(enc.encode("name-ping"));
 const buf = new Uint8Array(9);
 let got = 0;
@@ -288,7 +288,7 @@ try {
 }
 let connectMissing = "";
 try {
-  await Yuzuko.connectTcp({
+  await Yuzuko.connect({
     hostname: "yuzuko-no-such.invalid.",
     port: 9,
   });
@@ -506,7 +506,7 @@ await direct.write(enc.encode("tls-ping"));
 const directText = await directReading;
 const directRemote = direct.remoteAddr.hostname;
 direct.close();
-const tcp = await Yuzuko.connectTcp({ hostname: "127.0.0.1", port });
+const tcp = await Yuzuko.connect({ hostname: "127.0.0.1", port });
 const started = await Yuzuko.startTls(tcp, {
   hostname: "localhost",
   caCerts: [ca],
@@ -587,11 +587,11 @@ const installed = names.every((name) => {
   const ctor = Yuzuko.errors[name];
   return typeof ctor === "function" && ctor.prototype instanceof Error;
 });
-const first = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+const first = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
 const busyPort = first.addr.port;
 let addrInUse = "bound";
 try {
-  const second = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: busyPort });
+  const second = Yuzuko.listen({ hostname: "127.0.0.1", port: busyPort });
   second.close();
 } catch (error) {
   addrInUse = [
@@ -602,12 +602,12 @@ try {
   ].join(" ");
 }
 first.close();
-const held = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+const held = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
 const closedPort = held.addr.port;
 held.close();
 let refused = "connected";
 try {
-  await Yuzuko.connectTcp({ hostname: "127.0.0.1", port: closedPort });
+  await Yuzuko.connect({ hostname: "127.0.0.1", port: closedPort });
 } catch (error) {
   refused = [
     error.name,
@@ -616,10 +616,10 @@ try {
     error instanceof DOMException,
   ].join(" ");
 }
-const ending = await Yuzuko.connectTcp({ hostname: "127.0.0.1", port: finPort });
+const ending = await Yuzuko.connect({ hostname: "127.0.0.1", port: finPort });
 const ended = await ending.read(new Uint8Array(8));
 ending.close();
-const peer = await Yuzuko.connectTcp({ hostname: "127.0.0.1", port: resetPort });
+const peer = await Yuzuko.connect({ hostname: "127.0.0.1", port: resetPort });
 let writeError = "none";
 for (let attempt = 0; attempt < 40; attempt += 1) {
   try {
@@ -698,7 +698,7 @@ fn a_missing_net_grant_throws_not_capable() {
 const lines = [];
 let returned = "unset";
 try {
-  returned = Yuzuko.connectTcp({ hostname: "127.0.0.1", port: 9 });
+  await Yuzuko.connect({ hostname: "127.0.0.1", port: 9 });
   lines.push("connect returned");
 } catch (error) {
   lines.push("connect " + describe(error, returned));
@@ -712,7 +712,7 @@ try {
 }
 returned = "unset";
 try {
-  returned = Yuzuko.listenTcp();
+  returned = Yuzuko.listen({ port: 0, hostname: "127.0.0.1" });
   lines.push("listen returned");
 } catch (error) {
   lines.push("listen " + describe(error, returned));
@@ -768,7 +768,7 @@ try {
   lines.push("resolve " + describe(error));
 }
 try {
-  const pending = Yuzuko.connectTcp({ hostname: "localhost.", port: 9 });
+  const pending = Yuzuko.connect({ hostname: "localhost.", port: 9 });
   if (!(pending instanceof Promise)) {
     lines.push("connect sync");
   } else {

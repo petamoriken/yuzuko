@@ -254,13 +254,8 @@ Yuzuko.test("datagram arguments and close use the socket", async () => {
     }
     assert(host === HOSTNAME, host);
 
-    let brackets = "";
-    try {
-      Yuzuko.listenDatagram({ hostname: "[::1]", port: 0 });
-    } catch (error) {
-      brackets = error instanceof TypeError ? error.message : "other";
-    }
-    assert(brackets === HOSTNAME, brackets);
+    // An IPv6 address may be written in brackets.
+    Yuzuko.listenDatagram({ hostname: "[::1]", port: 0 }).close();
 
     let boom = "";
     try {

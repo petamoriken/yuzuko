@@ -244,7 +244,7 @@ fn signal() {
 #[test]
 #[cfg(feature = "tcp")]
 fn tcp() {
-  simple("net/tcp_test.ts", 3);
+  simple("net/tcp_test.ts", 4);
 }
 
 #[test]

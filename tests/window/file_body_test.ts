@@ -274,7 +274,7 @@ function headerEnd(bytes: Uint8Array): number {
 
 Yuzuko.test("fetch and XMLHttpRequest send a dropped file", async () => {
   await withDroppedFile(async (file) => {
-    const listener = Yuzuko.listenTcp({ port: 0 });
+    const listener = Yuzuko.listen({ port: 0, hostname: "127.0.0.1" });
     const url = `http://127.0.0.1:${listener.addr.port}/`;
     const serve = async () => {
       const conn = await listener.accept();
@@ -314,7 +314,7 @@ Yuzuko.test("fetch and XMLHttpRequest send a dropped file", async () => {
 
 Yuzuko.test("WebSocket sends a dropped file in order", async () => {
   await withDroppedFile(async (file) => {
-    const listener = Yuzuko.listenTcp({ port: 0 });
+    const listener = Yuzuko.listen({ port: 0, hostname: "127.0.0.1" });
     const serve = async () => {
       const conn = await listener.accept();
       const head = await receive(conn, (bytes) => headerEnd(bytes) >= 0);

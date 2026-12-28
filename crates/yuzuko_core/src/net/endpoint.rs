@@ -1,6 +1,6 @@
 //! Hostname and port checked before a TCP or UDP socket call.
 //!
-//! `listenTcp`, `connectTcp`, `listenDatagram`, and `Datagram.send` read the
+//! `listen`, `connect`, `listenDatagram`, and `Datagram.send` read the
 //! same object shape. Each call keeps its own error text. The net check and
 //! the address parse run once, in that order, for every call.
 
@@ -19,6 +19,7 @@ pub(crate) fn loopback_bind() -> Result<SocketAddr, OpError> {
 pub(crate) fn read_endpoint(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
+  default_host: &str,
   min_port: u16,
   port_message: &'static str,
   object_message: &'static str,
@@ -32,7 +33,7 @@ pub(crate) fn read_endpoint(
   };
   let hostname = match read_field(scope, object, "hostname", read_message)? {
     Some(value) if !value.is_undefined() => String::from_v8(scope, value)?,
-    _ => "127.0.0.1".to_string(),
+    _ => default_host.to_string(),
   };
   let port = match read_field(scope, object, "port", read_message)? {
     Some(value) if !value.is_undefined() => {
@@ -41,7 +42,16 @@ pub(crate) fn read_endpoint(
     _ if min_port > 0 => return Err(OpError::type_(port_message)),
     _ => 0,
   };
-  checked_host(&hostname, port)
+  checked_host(unbracket(&hostname), port)
+}
+
+/// An IPv6 address may be written in brackets, as in a URL.
+fn unbracket(hostname: &str) -> &str {
+  hostname
+    .strip_prefix('[')
+    .and_then(|rest| rest.strip_suffix(']'))
+    .filter(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+    .unwrap_or(hostname)
 }
 
 /// A connect or send destination.
@@ -101,7 +111,8 @@ pub(crate) fn destination(
       None => 0,
     },
   };
-  crate::permissions::check_net(&hostname, port)?;
+  let hostname = unbracket(&hostname);
+  crate::permissions::check_net(hostname, port)?;
   let host = hostname.trim().to_string();
   if host.is_empty() || host.contains('[') || host.contains(']') {
     return Err(OpError::type_(HOSTNAME));
@@ -181,7 +192,7 @@ mod tests {
         let tcp = "";
         let udp = "";
         try {
-          Yuzuko.listenTcp({ hostname: "not-an-ip", port: 9 });
+          Yuzuko.listen({ hostname: "not-an-ip", port: 9 });
         } catch (error) {
           tcp = error.name + " " + error.message;
         }

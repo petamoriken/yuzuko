@@ -394,7 +394,7 @@ const rows: Record<string, Create> = {
     return server;
   },
   "Yuzuko.TcpListener": () => {
-    const listener = yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+    const listener = yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
     listener.close();
     return listener;
   },
@@ -525,9 +525,9 @@ const rows: Record<string, Create> = {
     return request;
   },
   "Yuzuko.TcpConn": async () => {
-    const listener = yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+    const listener = yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
     const accepted = listener.accept();
-    const connection = await yuzuko.connectTcp(listener.addr);
+    const connection = await yuzuko.connect(listener.addr);
     (await accepted).close();
     connection.close();
     listener.close();

@@ -1,6 +1,6 @@
 //! Operating-system socket failures that have a dedicated `Yuzuko.errors` class.
 //!
-//! `listenTcp`, `connectTcp`, `listenDatagram`, `Datagram.send`, and
+//! `listen`, `connect`, `listenDatagram`, `Datagram.send`, and
 //! `listenHttp` call [`classify`]. A poll timeout is retried before this
 //! runs, so a 50ms wait does not become `TimedOut`. `WouldBlock` and
 //! `Interrupted` stay unclassified here; a file-system call maps them itself.

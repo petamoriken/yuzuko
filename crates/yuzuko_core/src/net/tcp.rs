@@ -1,13 +1,15 @@
 //! Optional `Yuzuko` TCP sockets.
 //!
-//! The `tcp` feature installs `listenTcp`, `connectTcp`, `TcpListener`, and
+//! The `tcp` feature installs `listen`, `connect`, `TcpListener`, and
 //! `TcpConn` on the main realm and on a dedicated worker. `accept`,
 //! `connect`, `read`, and `write` run on the host pool and settle on that
 //! realm's event loop. A read, write, or accept that would block returns the
 //! pool thread and polls again after [`IO_WAIT`]. `connect` still blocks its
 //! pool thread until the operating system finishes it.
 
+use crate::event_loop::jobs::Waits;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener as StdListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,9 +44,15 @@ const BUSY_READ: &str = "A read is already waiting.";
 const BUSY_WRITE: &str = "A write is already waiting.";
 const NO_PROMISE: &str = "The socket operation failed.";
 const ARITY: &str = "Not enough arguments";
+const SHUT: &str = "The write side is closed.";
+const TRANSPORT: &str = "The transport must be \"tcp\".";
+const SIGNAL: &str = "The signal must be an AbortSignal.";
 
 thread_local! {
   static OPEN: RefCell<Vec<Live>> = const { RefCell::new(Vec::new()) };
+  /// The attempts an abort signal can still unreference, and the next id.
+  static CONNECTING: RefCell<(u32, HashMap<u32, Arc<Waits>>)> =
+    RefCell::default();
 }
 
 enum Live {
@@ -57,6 +65,7 @@ struct ListenerShared {
   bound: SocketAddr,
   closed: AtomicBool,
   accepting: AtomicBool,
+  waits: Arc<Waits>,
 }
 
 struct ConnShared {
@@ -66,6 +75,8 @@ struct ConnShared {
   closed: AtomicBool,
   reading: AtomicBool,
   writing: AtomicBool,
+  write_closed: AtomicBool,
+  waits: Arc<Waits>,
 }
 
 impl ListenerShared {
@@ -135,6 +146,16 @@ impl Drop for HoldAccept {
   }
 }
 
+impl Fail {
+  /// A close that happens while a read or a write waits interrupts it.
+  fn interrupted(self) -> Self {
+    match self {
+      Fail::Closed => Fail::Canceled,
+      fail => fail,
+    }
+  }
+}
+
 struct ReadIo {
   stream: Option<TcpStream>,
   buf: Vec<u8>,
@@ -158,6 +179,8 @@ pub(crate) struct ConnParts {
 #[derive(Clone, Debug)]
 pub(crate) enum Fail {
   Closed,
+  /// A read or a write that `close` ended.
+  Canceled,
   Connect,
   Accept,
   Read,
@@ -186,6 +209,7 @@ impl Fail {
   pub(crate) fn message(&self) -> &'static str {
     match self {
       Self::Closed => CLOSED,
+      Self::Canceled => "operation canceled",
       Self::Connect => CONNECT,
       Self::Accept => ACCEPT,
       Self::Read => READ_ERR,
@@ -290,6 +314,7 @@ fn finish_tcp(listener: StdListener) -> io::Result<Arc<ListenerShared>> {
     bound,
     closed: AtomicBool::new(false),
     accepting: AtomicBool::new(false),
+    waits: Arc::default(),
   });
   track_listener(&shared);
   Ok(shared)
@@ -588,6 +613,20 @@ pub(crate) enum TakeError {
 }
 
 impl TcpConn {
+  fn socket_option(
+    &self,
+    scope: &mut v8::PinScope,
+    set: impl FnOnce(&TcpStream) -> io::Result<()>,
+  ) -> Result<(), OpError> {
+    let slot = lock(&self.shared.stream);
+    let Some(stream) = slot.as_ref() else {
+      return Err(crate::errors::exception(scope, "BadResource", CLOSED));
+    };
+    set(stream).map_err(|error| {
+      crate::errors::io_exception(scope, &error, "The socket option failed.")
+    })
+  }
+
   pub(crate) fn remote_port(&self) -> u16 {
     self.shared.remote.port()
   }
@@ -621,14 +660,8 @@ impl TcpConn {
   }
 }
 
-#[op(name = "TcpListener")]
 impl Listener {
-  #[getter]
-  fn addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    address_value(scope, self.shared.bound)
-  }
-
-  fn accept(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+  fn accept_now(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
     if self.shared.is_closed() {
       return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
     }
@@ -651,11 +684,33 @@ impl Listener {
         Pace::Later => Pace::Later,
       }
     });
-    let settled = pace(scope, Fail::Accept, step, Finish::Conn);
+    let settled =
+      pace(scope, &self.shared.waits, Fail::Accept, step, Finish::Conn);
     if settled.is_err() {
       self.shared.accepting.store(false, Ordering::Release);
     }
     settled
+  }
+}
+
+#[op(name = "TcpListener")]
+impl Listener {
+  #[rename("ref")]
+  fn ref_(&self) {
+    self.shared.waits.set_referenced(true);
+  }
+
+  fn unref(&self) {
+    self.shared.waits.set_referenced(false);
+  }
+
+  #[getter]
+  fn addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    address_value(scope, self.shared.bound)
+  }
+
+  fn accept(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    rejecting(scope, |scope| self.accept_now(scope))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -667,19 +722,8 @@ impl Listener {
   }
 }
 
-#[op(name = "TcpConn")]
 impl TcpConn {
-  #[getter]
-  fn local_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    address_value(scope, self.shared.local)
-  }
-
-  #[getter]
-  fn remote_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    address_value(scope, self.shared.remote)
-  }
-
-  fn read(
+  fn read_now(
     &self,
     scope: &mut v8::PinScope,
     buffer: v8::Local<v8::Value>,
@@ -708,16 +752,27 @@ impl TcpConn {
     let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
       let _busy = &hold;
       let mut io = lock(&io);
-      read_once(&shared, length, &mut io)
+      match read_once(&shared, length, &mut io) {
+        Pace::Ready(result) => Pace::Ready(result.map_err(Fail::interrupted)),
+        Pace::Later => Pace::Later,
+      }
     });
-    let settled = pace(scope, Fail::Read, step, Finish::Read(dest));
+    let settled = pace(
+      scope,
+      &self.shared.waits,
+      Fail::Read,
+      step,
+      Finish::Read(dest),
+    );
     if settled.is_err() {
       self.shared.reading.store(false, Ordering::Release);
     }
     settled
   }
+}
 
-  fn write(
+impl TcpConn {
+  fn write_now(
     &self,
     scope: &mut v8::PinScope,
     data: v8::Local<v8::Value>,
@@ -737,6 +792,10 @@ impl TcpConn {
     {
       return rejected(scope, BUSY_WRITE);
     }
+    if self.shared.write_closed.load(Ordering::Acquire) {
+      self.shared.writing.store(false, Ordering::Release);
+      return crate::errors::reject(scope, "BrokenPipe", SHUT, NO_PROMISE);
+    }
     let shared = Arc::clone(&self.shared);
     let hold = HoldWrite(Arc::clone(&shared));
     let io = Mutex::new(WriteIo {
@@ -747,15 +806,95 @@ impl TcpConn {
       let _busy = &hold;
       let mut io = lock(&io);
       match write_once(&shared, &bytes, &mut io) {
-        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+        Pace::Ready(result) => {
+          Pace::Ready(result.map(Deliver::Count).map_err(Fail::interrupted))
+        }
         Pace::Later => Pace::Later,
       }
     });
-    let settled = pace(scope, Fail::Write, step, Finish::Count);
+    let settled =
+      pace(scope, &self.shared.waits, Fail::Write, step, Finish::Count);
     if settled.is_err() {
       self.shared.writing.store(false, Ordering::Release);
     }
     settled
+  }
+}
+
+#[op(name = "TcpConn")]
+impl TcpConn {
+  #[getter]
+  fn local_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    address_value(scope, self.shared.local)
+  }
+
+  #[getter]
+  fn remote_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    address_value(scope, self.shared.remote)
+  }
+
+  #[rename("ref")]
+  fn ref_(&self) {
+    self.shared.waits.set_referenced(true);
+  }
+
+  fn unref(&self) {
+    self.shared.waits.set_referenced(false);
+  }
+
+  /// Shuts the write side down. The peer reads the end of the stream.
+  fn close_write(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    if self.shared.is_closed() {
+      return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
+    }
+    if !self.shared.write_closed.swap(true, Ordering::AcqRel)
+      && let Some(stream) = lock(&self.shared.stream).as_ref()
+      && let Err(error) = stream.shutdown(Shutdown::Write)
+      && error.kind() != ErrorKind::NotConnected
+    {
+      return Err(crate::errors::io_exception(scope, &error, SHUT));
+    }
+    resolved_undefined(scope)
+  }
+
+  fn set_no_delay(
+    &self,
+    scope: &mut v8::PinScope,
+    value: Option<v8::Local<v8::Value>>,
+  ) -> Result<(), OpError> {
+    let on = value
+      .filter(|value| !value.is_undefined())
+      .is_none_or(|value| value.boolean_value(scope));
+    self.socket_option(scope, |stream| stream.set_nodelay(on))
+  }
+
+  fn set_keep_alive(
+    &self,
+    scope: &mut v8::PinScope,
+    value: Option<v8::Local<v8::Value>>,
+  ) -> Result<(), OpError> {
+    let on = value
+      .filter(|value| !value.is_undefined())
+      .is_none_or(|value| value.boolean_value(scope));
+    self.socket_option(scope, |stream| {
+      crate::net::bind::set_keepalive(stream, on)
+    })
+  }
+
+  fn read(
+    &self,
+    scope: &mut v8::PinScope,
+    buffer: v8::Local<v8::Value>,
+  ) -> Result<Js, OpError> {
+    rejecting(scope, |scope| self.read_now(scope, buffer))
+  }
+
+  fn write(
+    &self,
+    scope: &mut v8::PinScope,
+    data: v8::Local<v8::Value>,
+  ) -> Result<Js, OpError> {
+    rejecting(scope, |scope| self.write_now(scope, data))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -773,8 +912,8 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   move_constructor(scope, "TcpListener");
   move_constructor(scope, "TcpConn");
   let yuzuko = crate::namespace(scope, "Yuzuko");
-  define_fn(scope, yuzuko, "listenTcp", 0, listen_tcp);
-  define_fn(scope, yuzuko, "connectTcp", 1, connect_tcp);
+  define_fn(scope, yuzuko, "listen", 1, listen_tcp);
+  define_fn(scope, yuzuko, "connect", 1, connect_tcp);
 }
 
 fn listen_tcp(
@@ -798,9 +937,61 @@ fn connect_tcp(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match connect_op(scope, &args) {
+  let options = args.get(0);
+  let length = args.length();
+  match rejecting(scope, |scope| connect_op(scope, length, options)) {
     Ok(value) => value.to_v8(scope, &mut ret),
     Err(error) => OpException::throw(error, scope),
+  }
+}
+
+/// Runs an operation that returns a promise. What it throws rejects that
+/// promise instead, as in Deno.
+fn rejecting(
+  scope: &mut v8::PinScope,
+  operation: impl FnOnce(&mut v8::PinScope) -> Result<Js, OpError>,
+) -> Result<Js, OpError> {
+  v8::tc_scope!(let tc, scope);
+  let result = operation(tc);
+  let thrown = match result {
+    Ok(value) if !tc.has_caught() => return Ok(value),
+    Ok(_) => tc.exception(),
+    Err(error) => {
+      OpException::throw(error, tc);
+      tc.exception()
+    }
+  };
+  let failed = || OpError::type_(NO_PROMISE);
+  if !tc.can_continue() {
+    tc.rethrow();
+    return Err(failed());
+  }
+  let error = thrown.ok_or_else(failed)?;
+  tc.reset();
+  let resolver = crate::op::resolver(tc);
+  let _ = resolver.reject(tc, error);
+  let promise: v8::Local<v8::Value> = resolver.get_promise(tc).into();
+  Ok(Js(v8::Global::new(tc, promise)))
+}
+
+fn check_transport(
+  scope: &mut v8::PinScope,
+  options: v8::Local<v8::Value>,
+) -> Result<(), OpError> {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(options) else {
+    return Ok(());
+  };
+  let value = crate::js::read_field(scope, object, "transport", OPTIONS_READ)?;
+  use crate::op::FromV8;
+  match value {
+    Some(value) if !value.is_undefined() => {
+      if String::from_v8(scope, value)? == "tcp" {
+        Ok(())
+      } else {
+        Err(OpError::type_(TRANSPORT))
+      }
+    }
+    _ => Ok(()),
   }
 }
 
@@ -808,18 +999,16 @@ fn listen_op(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
 ) -> Result<New<Listener>, OpError> {
-  let addr = if options.is_null_or_undefined() {
-    crate::net::endpoint::loopback_bind()?
-  } else {
-    crate::net::endpoint::read_endpoint(
-      scope,
-      options,
-      0,
-      PORT_BIND,
-      OPTIONS,
-      OPTIONS_READ,
-    )?
-  };
+  check_transport(scope, options)?;
+  let addr = crate::net::endpoint::read_endpoint(
+    scope,
+    options,
+    "0.0.0.0",
+    0,
+    PORT_BIND,
+    OPTIONS,
+    OPTIONS_READ,
+  )?;
   let reuse = crate::net::endpoint::reuse_flag(scope, options, OPTIONS_READ)?;
   let shared = match if reuse {
     bind_tcp_reuse(addr)
@@ -836,26 +1025,196 @@ fn listen_op(
 
 fn connect_op(
   scope: &mut v8::PinScope,
-  args: &v8::FunctionCallbackArguments,
+  length: i32,
+  options: v8::Local<v8::Value>,
 ) -> Result<Js, OpError> {
-  if args.length() < 1 {
+  if length < 1 {
     return Err(OpError::type_(ARITY));
   }
+  check_transport(scope, options)?;
   let target = crate::net::endpoint::destination(
     scope,
-    args.get(0),
+    options,
     1,
     None,
     PORT_DEST,
     ADDRESS,
     ADDRESS_READ,
   )?;
-  settle(
-    scope,
-    Fail::Connect,
-    move || connect_target(target).map(Deliver::Conn),
-    Finish::Conn,
-  )
+  let signal = connect_signal(scope, options)?;
+  if let Some(signal) = signal
+    && crate::brand::signal_aborted(scope, signal)
+  {
+    let reason = crate::brand::signal_reason(scope, signal)
+      .ok_or_else(|| OpError::type_(SIGNAL))?;
+    let resolver = crate::op::resolver(scope);
+    let _ = resolver.reject(scope, reason);
+    let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+    return Ok(Js(v8::Global::new(scope, promise)));
+  }
+  // An abort unreferences the attempt, which the operating system goes on
+  // with until it times out.
+  let waits = Arc::<Waits>::default();
+  let target = Mutex::new(Some(target));
+  let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+    Pace::Ready(match lock(&target).take() {
+      Some(target) => connect_target(target).map(Deliver::Conn),
+      None => Err(Fail::Connect),
+    })
+  });
+  let connecting = pace(scope, &waits, Fail::Connect, step, Finish::Conn)?;
+  match signal {
+    Some(signal) => abortable(scope, connecting, signal, waits),
+    None => Ok(connecting),
+  }
+}
+
+fn connect_signal<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  options: v8::Local<v8::Value>,
+) -> Result<Option<v8::Local<'s, v8::Object>>, OpError> {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(options) else {
+    return Ok(None);
+  };
+  let value = crate::js::read_field(scope, object, "signal", ADDRESS_READ)?;
+  let Some(value) = value.filter(|value| !value.is_null_or_undefined()) else {
+    return Ok(None);
+  };
+  let signal = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| OpError::type_(SIGNAL))?;
+  if crate::brand::signal_reason(scope, signal).is_none() {
+    return Err(OpError::type_(SIGNAL));
+  }
+  Ok(Some(v8::Local::new(scope, signal)))
+}
+
+/// A promise that `signal` rejects while `connecting` is pending.
+fn abortable(
+  scope: &mut v8::PinScope,
+  connecting: Js,
+  signal: v8::Local<v8::Object>,
+  waits: Arc<Waits>,
+) -> Result<Js, OpError> {
+  let failed = || OpError::type_(NO_PROMISE);
+  let connecting = v8::Local::new(scope, &connecting.0);
+  let connecting =
+    v8::Local::<v8::Promise>::try_from(connecting).map_err(|_| failed())?;
+  let resolver = crate::op::resolver(scope);
+  let id = CONNECTING.with(|connecting| {
+    let mut connecting = connecting.borrow_mut();
+    let id = connecting.0;
+    connecting.0 = connecting.0.wrapping_add(1);
+    connecting.1.insert(id, waits);
+    id
+  });
+  let id = v8::Integer::new_from_unsigned(scope, id);
+  let elements = [resolver.into(), id.into()];
+  let data = v8::Array::new_with_elements(scope, &elements);
+  let abort = crate::op::build(scope, |_| {
+    v8::Function::builder(reject_aborted).data(data.into())
+  });
+  if !crate::brand::add_abort_algorithm(scope, signal, abort) {
+    return Err(failed());
+  }
+  // The signal holds `abort` weakly, so the reactions keep it alive.
+  let elements = [resolver.into(), signal.into(), abort.into(), id.into()];
+  let data = v8::Array::new_with_elements(scope, &elements);
+  let connected = crate::op::build(scope, |_| {
+    v8::Function::builder(on_connected).data(data.into())
+  });
+  let refused = crate::op::build(scope, |_| {
+    v8::Function::builder(on_refused).data(data.into())
+  });
+  connecting
+    .then2(scope, connected, refused)
+    .ok_or_else(failed)?;
+  let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+  Ok(Js(v8::Global::new(scope, promise)))
+}
+
+fn reject_aborted(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  let Ok(data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+    return;
+  };
+  let (Some(resolver), Some(id)) =
+    (data.get_index(scope, 0), data.get_index(scope, 1))
+  else {
+    return;
+  };
+  if let Some(id) = id.uint32_value(scope) {
+    CONNECTING.with(|connecting| {
+      if let Some(waits) = connecting.borrow().1.get(&id) {
+        waits.set_referenced(false);
+      }
+    });
+  }
+  if let Some(reason) = crate::brand::signal_reason(scope, args.this()) {
+    let _ = as_resolver(resolver).reject(scope, reason);
+  }
+}
+
+/// A resolver that this module stored in function data.
+fn as_resolver(value: v8::Local<v8::Value>) -> v8::Local<v8::PromiseResolver> {
+  // SAFETY: only `abortable` makes the data, from a resolver.
+  unsafe { v8::Local::cast_unchecked(value) }
+}
+
+fn held_resolver<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  data: v8::Local<v8::Value>,
+) -> Option<(
+  v8::Local<'s, v8::PromiseResolver>,
+  v8::Local<'s, v8::Object>,
+)> {
+  let data = v8::Local::<v8::Array>::try_from(data).ok()?;
+  let resolver = data.get_index(scope, 0)?;
+  let resolver = as_resolver(resolver);
+  let signal = data.get_index(scope, 1)?;
+  let signal = v8::Local::<v8::Object>::try_from(signal).ok()?;
+  if let Some(id) = data.get_index(scope, 3)?.uint32_value(scope) {
+    CONNECTING.with(|connecting| {
+      connecting.borrow_mut().1.remove(&id);
+    });
+  }
+  Some((resolver, signal))
+}
+
+fn on_connected(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  let Some((resolver, signal)) = held_resolver(scope, args.data()) else {
+    return;
+  };
+  let value = args.get(0);
+  if crate::brand::signal_aborted(scope, signal) {
+    // The promise is already rejected, so nothing would close it.
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value) {
+      // SAFETY: `object` is a live handle, and the borrow ends in this block.
+      if let Some(conn) =
+        unsafe { crate::op::host_ref::<TcpConn>(scope, object) }
+      {
+        let _ = conn.get().shared.mark_closed();
+      }
+    }
+    return;
+  }
+  let _ = resolver.resolve(scope, value);
+}
+
+fn on_refused(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  if let Some((resolver, _)) = held_resolver(scope, args.data()) {
+    let _ = resolver.reject(scope, args.get(0));
+  }
 }
 
 pub(crate) fn address_value(
@@ -870,6 +1229,10 @@ pub(crate) fn address_value(
     addr.port(),
   )
   .map_err(|_| OpError::type_(ADDRESS_READ))?;
+  let failed = || OpError::type_(ADDRESS_READ);
+  let key = v8::String::new(scope, "transport").ok_or_else(failed)?;
+  let value = v8::String::new(scope, "tcp").ok_or_else(failed)?;
+  let _ = object.create_data_property(scope, key.into(), value.into());
   Ok(Js::new(scope, object))
 }
 
@@ -1032,6 +1395,8 @@ fn conn_value<'s>(
     closed: AtomicBool::new(false),
     reading: AtomicBool::new(false),
     writing: AtomicBool::new(false),
+    write_closed: AtomicBool::new(false),
+    waits: Arc::default(),
   });
   track_conn(&shared);
   // Safety: `TcpConn::install` cached this realm's `TcpConn` template.
@@ -1039,25 +1404,23 @@ fn conn_value<'s>(
   Ok(object.into())
 }
 
-fn settle(
-  scope: &mut v8::PinScope,
-  panicked: Fail,
-  work: impl FnOnce() -> Result<Deliver, Fail> + Send + 'static,
-  finish: Finish,
-) -> Result<Js, OpError> {
-  crate::event_loop::jobs::settle(
-    scope, NO_PROMISE, panicked, work, finish, apply, fail_value,
-  )
-}
-
 fn pace(
   scope: &mut v8::PinScope,
+  waits: &Arc<Waits>,
   panicked: Fail,
   step: Step<Result<Deliver, Fail>>,
   finish: Finish,
 ) -> Result<Js, OpError> {
-  crate::event_loop::jobs::settle_paced(
-    scope, NO_PROMISE, panicked, IO_WAIT, step, finish, apply, fail_value,
+  crate::event_loop::jobs::settle_paced_held(
+    scope,
+    NO_PROMISE,
+    panicked,
+    IO_WAIT,
+    step,
+    finish,
+    apply,
+    fail_value,
+    Some(Arc::clone(waits)),
   )
 }
 
@@ -1069,6 +1432,14 @@ pub(crate) fn resolved_count(
     return Err(OpError::type_(NO_PROMISE));
   };
   let value = v8::Number::new(scope, count as f64).into();
+  let _ = resolver.resolve(scope, value);
+  let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+  Ok(Js(v8::Global::new(scope, promise)))
+}
+
+fn resolved_undefined(scope: &mut v8::PinScope) -> Result<Js, OpError> {
+  let resolver = crate::op::resolver(scope);
+  let value = v8::undefined(scope).into();
   let _ = resolver.resolve(scope, value);
   let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
   Ok(Js(v8::Global::new(scope, promise)))
@@ -1087,6 +1458,9 @@ pub(crate) fn fail_value<'s>(
 ) -> v8::Local<'s, v8::Value> {
   match fail {
     Fail::Closed => crate::errors::construct(scope, "BadResource", CLOSED),
+    Fail::Canceled => {
+      crate::errors::construct(scope, "Interrupted", "operation canceled")
+    }
     Fail::Class { class, code } => {
       crate::errors::class_value(scope, *class, *code)
     }
@@ -1103,6 +1477,207 @@ pub(crate) fn fail_value<'s>(
 }
 
 use crate::js::define_function as define_fn;
+
+/// The members of `TcpConn` and `TcpListener` that are written in script, as
+/// `Deno.Conn` and `Deno.Listener` have them.
+const SCRIPT: &str = r#"(function (yuzuko, ConnCtor, ListenerCtor) {
+  "use strict";
+  const reflectApply = Reflect.apply;
+  const defineProperty = Object.defineProperty;
+  const getDescriptor = Object.getOwnPropertyDescriptor;
+  const getPrototype = Object.getPrototypeOf;
+  const then = Promise.prototype.then;
+  const Uint8ArrayCtor = Uint8Array;
+  const TypeErrorCtor = TypeError;
+  const WeakMapCtor = WeakMap;
+  const weakGet = WeakMap.prototype.get;
+  const weakSet = WeakMap.prototype.set;
+  const badResource = yuzuko.errors.BadResource.prototype;
+  const interrupted = yuzuko.errors.Interrupted.prototype;
+  const conn = ConnCtor.prototype;
+  const listener = ListenerCtor.prototype;
+  const read = conn.read;
+  const write = conn.write;
+  const closeConn = conn.close;
+  const closeListener = listener.close;
+  const accept = listener.accept;
+  const readables = new WeakMapCtor();
+  const writables = new WeakMapCtor();
+
+  function closed(error) {
+    const prototype = getPrototype(error);
+    return prototype === badResource || prototype === interrupted;
+  }
+
+  function quietly(close, target) {
+    try {
+      reflectApply(close, target, []);
+    } catch (error) {
+      if (!closed(error)) {
+        throw error;
+      }
+    }
+  }
+
+  function method(target, key, value) {
+    defineProperty(target, key, {
+      __proto__: null,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+      value,
+    });
+  }
+
+  function lazy(name, cache, create) {
+    const getter = getDescriptor({
+      get [name]() {
+        // A brand check: `localAddr` throws on any other object.
+        reflectApply(localAddr, this, []);
+        let stream = reflectApply(weakGet, cache, [this]);
+        if (stream === undefined) {
+          stream = create(this);
+          reflectApply(weakSet, cache, [this, stream]);
+        }
+        return stream;
+      },
+    }, name).get;
+    defineProperty(conn, name, {
+      __proto__: null,
+      enumerable: true,
+      configurable: true,
+      get: getter,
+    });
+  }
+
+  const localAddr = getDescriptor(conn, "localAddr").get;
+
+  lazy("readable", readables, (socket) => {
+    const ReadableStreamCtor = globalThis.ReadableStream;
+    const byob = getDescriptor(
+      globalThis.ReadableByteStreamController.prototype,
+      "byobRequest",
+    ).get;
+    const respond = globalThis.ReadableStreamBYOBRequest.prototype.respond;
+    const viewGet = getDescriptor(
+      globalThis.ReadableStreamBYOBRequest.prototype,
+      "view",
+    ).get;
+    const closeStream = globalThis.ReadableByteStreamController.prototype.close;
+    function end(controller, request) {
+      reflectApply(closeStream, controller, []);
+      reflectApply(respond, request, [0]);
+      quietly(closeConn, socket);
+    }
+    return new ReadableStreamCtor({
+      __proto__: null,
+      type: "bytes",
+      autoAllocateChunkSize: 65536,
+      pull(controller) {
+        const request = reflectApply(byob, controller, []);
+        const view = reflectApply(viewGet, request, []);
+        return reflectApply(then, reflectApply(read, socket, [view]), [
+          (count) => {
+            if (count === null) {
+              end(controller, request);
+            } else {
+              reflectApply(respond, request, [count]);
+            }
+          },
+          (error) => {
+            if (!closed(error)) {
+              throw error;
+            }
+            end(controller, request);
+          },
+        ]);
+      },
+      cancel() {
+        quietly(closeConn, socket);
+      },
+    });
+  });
+
+  lazy("writable", writables, (socket) => {
+    return new globalThis.WritableStream({
+      __proto__: null,
+      write(chunk) {
+        return reflectApply(then, reflectApply(write, socket, [chunk]), [
+          () => {},
+        ]);
+      },
+      close() {
+        quietly(closeConn, socket);
+      },
+      abort() {
+        quietly(closeConn, socket);
+      },
+    });
+  });
+
+  if (typeof Symbol.dispose === "symbol") {
+    method(conn, Symbol.dispose, function () {
+      quietly(closeConn, this);
+    });
+    method(listener, Symbol.dispose, function () {
+      quietly(closeListener, this);
+    });
+  }
+
+  const iterator = {
+    async next() {
+      try {
+        return { value: await reflectApply(accept, this, []), done: false };
+      } catch (error) {
+        if (!closed(error)) {
+          throw error;
+        }
+        return { value: undefined, done: true };
+      }
+    },
+    async return(value) {
+      quietly(closeListener, this);
+      return { value, done: true };
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+  };
+  method(listener, "next", iterator.next);
+  method(listener, "return", iterator.return);
+  method(listener, Symbol.asyncIterator, iterator[Symbol.asyncIterator]);
+})"#;
+
+/// Runs [`SCRIPT`]. It reads `Yuzuko.errors`, so it follows their install.
+pub(crate) fn install_script(scope: &mut v8::PinScope) {
+  let yuzuko = crate::namespace(scope, "Yuzuko");
+  let global = scope.get_current_context().global(scope);
+  let constructors: Vec<v8::Local<v8::Value>> = ["TcpConn", "TcpListener"]
+    .iter()
+    .map(|name| {
+      let key = v8::String::new(scope, name).unwrap();
+      let value = global
+        .get(scope, key.into())
+        .filter(|value| value.is_function());
+      value.unwrap_or_else(|| {
+        yuzuko.get(scope, key.into()).expect("socket constructor")
+      })
+    })
+    .collect();
+  let source = v8::String::new(scope, SCRIPT).unwrap();
+  let install = v8::Script::compile(scope, source, None)
+    .and_then(|script| script.run(scope))
+    .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+    .expect("socket script");
+  let receiver = v8::undefined(scope);
+  install
+    .call(
+      scope,
+      receiver.into(),
+      &[yuzuko.into(), constructors[0], constructors[1]],
+    )
+    .expect("socket script");
+}
 use crate::js::error_exception as error_value;
 use crate::js::relocate_constructor as move_constructor;
 
@@ -1148,6 +1723,8 @@ mod tests {
       closed: std::sync::atomic::AtomicBool::new(false),
       reading: std::sync::atomic::AtomicBool::new(false),
       writing: std::sync::atomic::AtomicBool::new(false),
+      write_closed: std::sync::atomic::AtomicBool::new(false),
+      waits: std::sync::Arc::default(),
     });
     super::track_conn(&shared);
     let got = read_exact(&shared, payload.len());
@@ -1191,6 +1768,8 @@ mod tests {
       closed: std::sync::atomic::AtomicBool::new(false),
       reading: std::sync::atomic::AtomicBool::new(false),
       writing: std::sync::atomic::AtomicBool::new(false),
+      write_closed: std::sync::atomic::AtomicBool::new(false),
+      waits: std::sync::Arc::default(),
     });
     let reading = std::sync::Arc::clone(&shared);
     let (read_tx, read_rx) = std::sync::mpsc::channel();
@@ -1224,6 +1803,8 @@ mod tests {
       closed: std::sync::atomic::AtomicBool::new(false),
       reading: std::sync::atomic::AtomicBool::new(false),
       writing: std::sync::atomic::AtomicBool::new(false),
+      write_closed: std::sync::atomic::AtomicBool::new(false),
+      waits: std::sync::Arc::default(),
     });
     let (tx, rx) = std::sync::mpsc::channel();
     let reading = std::sync::Arc::clone(&shared);
@@ -1297,6 +1878,8 @@ mod tests {
       closed: std::sync::atomic::AtomicBool::new(false),
       reading: std::sync::atomic::AtomicBool::new(false),
       writing: std::sync::atomic::AtomicBool::new(false),
+      write_closed: std::sync::atomic::AtomicBool::new(false),
+      waits: std::sync::Arc::default(),
     });
     super::track_conn(&shared);
     let got = read_exact(&shared, 1);

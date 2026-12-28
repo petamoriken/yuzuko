@@ -6,7 +6,7 @@ const HEAD = "HTTP/1.1 200 OK\r\n"
   + "Transfer-Encoding: chunked\r\n"
   + "Connection: close\r\n\r\n";
 
-const listener = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+const listener = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
 const bytes = (text) => new TextEncoder().encode(text);
 
 async function serve(connection) {

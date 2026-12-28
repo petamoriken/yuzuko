@@ -4362,7 +4362,8 @@ declare namespace Yuzuko {
   /**
    * Bound or remote TCP address.
    *
-   * `hostname` is an IP address without brackets, or `localhost` on input.
+   * `hostname` is an IP address, or `localhost` on input. An IPv6 address may
+   * be written in brackets on input, and is returned without them.
    * A returned address uses the IP the socket is bound to or the peer
    * connected from.
    */
@@ -4373,20 +4374,35 @@ declare namespace Yuzuko {
     /**
      * TCP port.
      *
-     * `0` on {@link listenTcp} asks for an ephemeral port. A destination
+     * `0` on {@link listen} asks for an ephemeral port. A destination
      * port must be from 1 through 65535.
      */
     port?: number;
+
+    /** `"tcp"`. Present on an address the runtime returns. */
+    transport?: "tcp";
   }
 
-  /** Options for {@link listenTcp}. Omitted fields use the defaults. */
-  interface ListenTcpOptions {
+  /** Options for {@link connect}. */
+  interface ConnectOptions extends TcpAddr {
+    /**
+     * Aborts the attempt, which rejects with the reason. A connection that
+     * opens afterwards is closed.
+     */
+    signal?: AbortSignal;
+  }
+
+  /** Options for {@link listen}. Omitted fields use the defaults. */
+  interface TcpListenOptions {
     /**
      * Address to bind.
      *
-     * @defaultValue `"127.0.0.1"`
+     * @defaultValue `"0.0.0.0"`
      */
     hostname?: string;
+
+    /** @defaultValue `"tcp"` */
+    transport?: "tcp";
 
     /**
      * Port to bind. `0` asks the operating system for a free port.
@@ -4410,8 +4426,8 @@ declare namespace Yuzuko {
    * Installed on the main realm and on a dedicated worker when the runtime
    * is built with the `tcp` feature, which is enabled by default. Absent from
    * an `AudioWorklet` processor realm. A build that does not enable `tcp`
-   * leaves this class and {@link listenTcp} absent. `listenTcp` and
-   * {@link connectTcp} throw {@link errors.NotCapable} when
+   * leaves this class and {@link listen} absent. `listen` and
+   * {@link connect} throw {@link errors.NotCapable} when
    * {@link permissions} does not grant the address.
    */
   class TcpListener {
@@ -4446,6 +4462,25 @@ declare namespace Yuzuko {
     accept(): Promise<TcpConn>;
 
     /**
+     * Closes the listener when a `using` declaration ends.
+     */
+    [Symbol.dispose](): void;
+
+    /** Keeps the process alive while an accept waits. This is the default. */
+    ref(): void;
+
+    /** Lets the process end while an accept is waiting. */
+    unref(): void;
+
+    /** The next connection, or `done` once the listener is closed. */
+    next(): Promise<IteratorResult<TcpConn, undefined>>;
+
+    /** Closes the listener and ends the iteration. */
+    return(value?: undefined): Promise<IteratorResult<TcpConn, undefined>>;
+
+    [Symbol.asyncIterator](): AsyncIterableIterator<TcpConn>;
+
+    /**
      * Closes the listener.
      *
      * A waiting {@link TcpListener.accept} rejects. Dropping the last handle
@@ -4463,9 +4498,7 @@ declare namespace Yuzuko {
    * One TCP connection.
    *
    * `read` and `write` run the operating-system call on a background thread.
-   * A bad argument throws {@link TypeError} before a promise is returned.
    * Nagle's algorithm is disabled when the operating system allows it.
-   * There is no TLS and no half-close.
    */
   class TcpConn {
     private constructor();
@@ -4485,6 +4518,45 @@ declare namespace Yuzuko {
      * a `TcpConn`.
      */
     readonly remoteAddr: TcpAddr;
+
+    /**
+     * The bytes the peer sends. The end of them, and `cancel`, close the
+     * connection.
+     */
+    readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+
+    /** The bytes to send. `close` and `abort` close the connection. */
+    readonly writable: WritableStream<AllowSharedBufferSource>;
+
+    /**
+     * Shuts the write side down, so the peer reads the end of the stream.
+     *
+     * @throws {@link errors.BadResource} When the connection is closed.
+     */
+    closeWrite(): Promise<void>;
+
+    /**
+     * Sets `TCP_NODELAY`.
+     *
+     * @defaultValue true
+     */
+    setNoDelay(noDelay?: boolean): void;
+
+    /**
+     * Sets `SO_KEEPALIVE`.
+     *
+     * @defaultValue true
+     */
+    setKeepAlive(keepAlive?: boolean): void;
+
+    /** Keeps the process alive while a read or a write waits. The default. */
+    ref(): void;
+
+    /** Lets the process end while a read or a write is waiting. */
+    unref(): void;
+
+    /** Closes the connection, if it is open, when a `using` declaration ends. */
+    [Symbol.dispose](): void;
 
     /**
      * Reads bytes into `buffer`.
@@ -4534,7 +4606,8 @@ declare namespace Yuzuko {
     /**
      * Closes the connection.
      *
-     * A waiting {@link TcpConn.read} or {@link TcpConn.write} rejects.
+     * A waiting {@link TcpConn.read} or {@link TcpConn.write} rejects
+     * {@link errors.Interrupted}.
      * Dropping the last handle also closes it.
      *
      * @throws {@link errors.BadResource} `The socket is closed.` when the
@@ -4548,15 +4621,14 @@ declare namespace Yuzuko {
   /**
    * Binds a TCP socket.
    *
-   * An omitted argument, `null`, or `undefined` binds `127.0.0.1` and an
-   * ephemeral port. `hostname` defaults to `"127.0.0.1"`. `localhost` means
-   * that address. Any other hostname must be an IP address without brackets.
+   * `hostname` defaults to `"0.0.0.0"`. `localhost` means `127.0.0.1`. Any
+   * other hostname must be an IP address.
    * There is no DNS lookup. `port` defaults to `0`. The call blocks the
    * caller for the bind. An IPv6 bind is IPv6-only, so `::` does not
    * accept IPv4.
    *
    * @throws {@link TypeError} `Options must be an object.` when `options` is
-   * not an object, `null`, or `undefined`.
+   * not an object. `The transport must be "tcp".` for another transport.
    * `The options could not be read.` when the options cannot be read.
    * `The hostname must be an IP address or "localhost".` when the hostname
    * is not. `The port must be an integer from 0 through 65535.` when the
@@ -4572,10 +4644,9 @@ declare namespace Yuzuko {
    * @throws {@link errors.AddrNotAvailable} `The address is not available.`
    * Another kind with a socket class on {@link errors} throws that class.
    * @throws {@link errors.NotCapable} when {@link permissions}
-   * does not grant the address. Omitted options check `127.0.0.1` and port
-   * `0`.
+   * does not grant the address.
    */
-  function listenTcp(options?: ListenTcpOptions | null): TcpListener;
+  function listen(options: TcpListenOptions): TcpListener;
 
   /**
    * Connects a TCP socket.
@@ -4583,16 +4654,15 @@ declare namespace Yuzuko {
    * `addr.hostname` defaults to `"127.0.0.1"`. The exact name `localhost`
    * means that address and is not a DNS lookup. An IP address is that
    * address. Any other non-empty name is resolved. The lookup keeps the
-   * trimmed text, including its case and a trailing DNS root dot. An empty
-   * or bracketed hostname throws. The call returns a promise and does not
-   * block the caller for the connection.
+   * trimmed text, including its case and a trailing DNS root dot. The call returns a
+   * promise, which rejects with everything listed here.
    *
-   * @param addr - Destination. An omitted hostname is `127.0.0.1`.
+   * @param options - Destination. An omitted hostname is `127.0.0.1`.
    * @throws {@link TypeError} `Not enough arguments` when `addr` is missing.
    * `The address must be an object.` when it is not an object.
    * `The address could not be read.` when it cannot be read.
    * `The hostname must be an IP address or "localhost".` when the hostname
-   * is empty or bracketed. `The port must be an integer from 1 through 65535.`
+   * is empty. `The port must be an integer from 1 through 65535.`
    * when the port is not. `The socket operation failed.` when the promise
    * cannot be created.
    * @throws {@link errors.NotCapable} when {@link permissions}
@@ -4607,7 +4677,7 @@ declare namespace Yuzuko {
    * operating-system failure. When several addresses are tried, the
    * rejection is the last failure.
    */
-  function connectTcp(addr: TcpAddr): Promise<TcpConn>;
+  function connect(options: ConnectOptions): Promise<TcpConn>;
 
   /**
    * One MX record from {@link resolveDns}.
@@ -4719,7 +4789,7 @@ declare namespace Yuzuko {
     /**
      * Server name and connect host.
      *
-     * The same destination rules as {@link connectTcp}. The TLS server name
+     * The same destination rules as {@link connect}. The TLS server name
      * is this string after trimming, including when it is `localhost` and
      * the TCP connection uses `127.0.0.1`.
      *
@@ -4811,7 +4881,7 @@ declare namespace Yuzuko {
    * grant the destination.
    * @throws {@link Error} `The TLS handshake failed.` when the handshake
    * does not finish. Connect and resolve failures use the same classes as
-   * {@link connectTcp}.
+   * {@link connect}.
    */
   function connectTls(options: TlsOptions): Promise<TlsConn>;
 

@@ -1,4 +1,4 @@
-const listener = Yuzuko.listenTcp({ hostname: "127.0.0.1", port: 0 });
+const listener = Yuzuko.listen({ hostname: "127.0.0.1", port: 0 });
 let conn;
 try {
   postMessage({ port: listener.addr.port });

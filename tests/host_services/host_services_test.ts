@@ -195,7 +195,7 @@ Yuzuko.test("respond sends caller headers and rejects content-length", async () 
   try {
     assert(Yuzuko.HttpRequest.prototype.respond.length === 1, "respond length");
     const pending = server.accept();
-    client = await Yuzuko.connectTcp({
+    client = await Yuzuko.connect({
       hostname: "127.0.0.1",
       port: server.addr.port!,
     });

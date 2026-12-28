@@ -2326,6 +2326,8 @@ fn install_realm(scope: &mut v8::PinScope<'_, '_>, test_mode: bool) {
   // members are installed after that replacement. A worker keeps the
   // original object.
   install_process(scope);
+  #[cfg(feature = "tcp")]
+  crate::net::tcp::install_script(scope);
   bind_wasm_response(scope);
   if test_mode {
     install_test_api(scope);

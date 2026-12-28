@@ -1,4 +1,4 @@
-//! System DNS lookup shared by `connectTcp`, `Datagram.send`, `resolveDns`,
+//! System DNS lookup shared by `connect`, `Datagram.send`, `resolveDns`,
 //! and `connectTls`.
 //!
 //! A decimal, hexadecimal, or shortened IPv4 form is that address. Any other

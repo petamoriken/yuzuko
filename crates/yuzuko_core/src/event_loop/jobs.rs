@@ -191,22 +191,86 @@ pub(crate) fn drive<T: Send + 'static>(
   step: Step<T>,
   finish: impl FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
 ) {
-  drive_step(delay, step, finish);
+  drive_step(delay, step, None, finish);
+}
+
+/// The jobs and timers that the operations of one handle wait on, so that
+/// `ref` and `unref` reach them.
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[derive(Default)]
+pub(crate) struct Waits {
+  state: std::sync::Mutex<WaitState>,
+}
+
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[derive(Default)]
+struct WaitState {
+  unreferenced: bool,
+  jobs: std::collections::HashSet<u64>,
+  timers: std::collections::HashSet<i32>,
+}
+
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+impl Waits {
+  fn state(&self) -> std::sync::MutexGuard<'_, WaitState> {
+    self.state.lock().unwrap_or_else(|error| error.into_inner())
+  }
+
+  pub(crate) fn set_referenced(&self, referenced: bool) {
+    let mut state = self.state();
+    state.unreferenced = !referenced;
+    for id in &state.jobs {
+      host::queue().set_job_referenced(*id, referenced);
+    }
+    for id in &state.timers {
+      if referenced {
+        super::timers::ref_host_timer(*id);
+      } else {
+        super::timers::unref_host_timer(*id);
+      }
+    }
+  }
+
+  fn job(&self, id: u64) {
+    let mut state = self.state();
+    state.jobs.insert(id);
+    if state.unreferenced {
+      host::queue().set_job_referenced(id, false);
+    }
+  }
+
+  fn timer(&self, id: i32) {
+    let mut state = self.state();
+    state.timers.insert(id);
+    if state.unreferenced {
+      super::timers::unref_host_timer(id);
+    }
+  }
 }
 
 #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
 fn drive_step<T, Finish>(
   delay: std::time::Duration,
   step: Step<T>,
+  waits: Option<Arc<Waits>>,
   finish: Finish,
 ) where
   T: Send + 'static,
   Finish: FnOnce(&mut v8::PinScope, Result<T, ()>) + 'static,
 {
   let worker = Arc::clone(&step);
-  spawn(
+  let job = std::rc::Rc::new(std::cell::Cell::new(0));
+  let finished = std::rc::Rc::clone(&job);
+  let held = waits.clone();
+  let id = spawn_job(
     move || worker(),
     move |scope, result| match result {
+      _ if {
+        if let Some(waits) = &waits {
+          waits.state().jobs.remove(&finished.get());
+        }
+        false
+      } => {}
       Ok(Pace::Ready(value)) => {
         drop(step);
         finish(scope, Ok(value));
@@ -216,12 +280,26 @@ fn drive_step<T, Finish>(
         finish(scope, Err(()));
       }
       Ok(Pace::Later) => {
-        super::timers::schedule_host(delay, move |_scope| {
-          drive_step(delay, step, finish);
+        let timer = std::rc::Rc::new(std::cell::Cell::new(0));
+        let fired = std::rc::Rc::clone(&timer);
+        let held = waits.clone();
+        let id = super::timers::schedule_host(delay, move |_scope| {
+          if let Some(waits) = &waits {
+            waits.state().timers.remove(&fired.get());
+          }
+          drive_step(delay, step, waits, finish);
         });
+        timer.set(id);
+        if let Some(waits) = held {
+          waits.timer(id);
+        }
       }
     },
   );
+  job.set(id);
+  if let Some(waits) = held {
+    waits.job(id);
+  }
 }
 
 /// Like [`settle`], but [`Pace::Later`] from `step` polls again after `delay`
@@ -242,6 +320,34 @@ pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
   ) -> Result<v8::Local<'s, v8::Value>, F>,
   reject: for<'s> fn(&mut v8::PinScope<'s, '_>, &F) -> v8::Local<'s, v8::Value>,
 ) -> Result<crate::op::Js, crate::op::OpError> {
+  settle_paced_held(
+    scope, no_promise, panicked, delay, step, data, apply, reject, None,
+  )
+}
+
+/// [`settle_paced`], keeping the event loop alive only while `waits` is
+/// referenced.
+#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn settle_paced_held<
+  T: Send + 'static,
+  F: Send + 'static,
+  D: 'static,
+>(
+  scope: &mut v8::PinScope,
+  no_promise: &'static str,
+  panicked: F,
+  delay: std::time::Duration,
+  step: Step<Result<T, F>>,
+  data: D,
+  apply: for<'s> fn(
+    &mut v8::PinScope<'s, '_>,
+    D,
+    T,
+  ) -> Result<v8::Local<'s, v8::Value>, F>,
+  reject: for<'s> fn(&mut v8::PinScope<'s, '_>, &F) -> v8::Local<'s, v8::Value>,
+  waits: Option<Arc<Waits>>,
+) -> Result<crate::op::Js, crate::op::OpError> {
   let Ok(resolver) = crate::op::try_resolver(scope) else {
     return Err(crate::op::OpError::type_(no_promise));
   };
@@ -249,7 +355,7 @@ pub(crate) fn settle_paced<T: Send + 'static, F: Send + 'static, D: 'static>(
   let promise_value: v8::Local<v8::Value> = promise.into();
   let promise_global = v8::Global::new(scope, promise_value);
   let resolver_global = v8::Global::new(scope, resolver);
-  drive(delay, step, move |scope, result| {
+  drive_step(delay, step, waits, move |scope, result| {
     let resolver = v8::Local::new(scope, &resolver_global);
     let outcome = match result {
       Ok(value) => value,
