@@ -722,7 +722,15 @@ A deny of a parent covers a child. A session deny of the same path can be replac
 
 ### Net rules and host spelling
 
-A net rule is a host, or `host:port`, or `*:port`. An IPv6 host is written `[::1]` or `[::1]:443` and stored without brackets. A checked host drops one surrounding pair of brackets before the comparison, so `[::1]` and `::1` are the same host.
+A net rule is one of these, as in Deno except for `*` and `*:port`:
+
+- a host, or `host:port`.
+- `:port` or `*:port`, that port on every host.
+- `*`, every host.
+- `*.example.com`, which is `example.com` and every name under it.
+- an IPv4 block such as `127.0.0.0/8`, with an optional port.
+
+Any other text is an error at startup. An IPv6 host is written `[::1]` or `[::1]:443` and stored without brackets. A checked host drops one surrounding pair of brackets before the comparison, so `[::1]` and `::1` are the same host.
 
 A host with no port matches every port, including `0`. A host with a port matches that port. `*:443` matches every host on that port. Host comparison is case-insensitive.
 
@@ -736,7 +744,7 @@ The first check uses the host string the caller passed. A trailing DNS root dot 
 
 `fetch`, `XMLHttpRequest`, `EventSource`, `WebSocket`, `WebSocketStream`, `WebTransport`, `autoUpdate`, `connectTcp`, `connectTls`, and `Datagram.send` check a resolved address again before the connection when it is loopback, private, link-local, unique-local, site-local (`fec0::/10`), NAT64 (`64:ff9b::/96`), shared (`100.64.0.0/10`), multicast, broadcast, or unspecified. That includes `169.254.169.254` and an IPv4-mapped form of one of those addresses.
 
-A grant of the name does not cover that address. An address outside those ranges is not checked again. `2001:db8::/32` and a public address such as `8.8.8.8` are in that outside set. When the lookup returns more than one address, the connection uses only an address that this check allows.
+A grant of the name does not cover that address. An address outside those ranges needs no grant of its own, and is refused only when a deny names it. `2001:db8::/32` and a public address such as `8.8.8.8` are in that outside set. When the lookup returns more than one address, the connection uses only an address that this check allows.
 
 When every resolved address is denied, `fetch` and a synchronous `XMLHttpRequest` throw `NotCapable`, and an asynchronous `XMLHttpRequest` dispatches `error`. `EventSource` treats that failure as a reconnect. `EventSource` checks the host again before each connection, including a reconnect. A denial does not contact the host and schedules another reconnect.
 

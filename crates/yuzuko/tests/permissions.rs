@@ -606,6 +606,44 @@ for (const run of tries) {
   );
 }
 
+#[test]
+fn net_rules_take_deno_patterns() {
+  let dir = scratch("net-patterns");
+  write(
+    &dir.join("main.ts"),
+    r#"const hosts = [
+  "127.0.0.1", "127.0.0.1:80", "10.1.2.3:80", "example.com",
+  "a.example.com", "notexample.com",
+];
+const states = [];
+for (const host of hosts) {
+  states.push((await Yuzuko.permissions.query({ name: "net", host })).state[0]);
+}
+console.log(states.join(""));
+"#,
+  );
+  // Granted, denied, or prompt for each host above.
+  for (flags, expected) in [
+    (&["--allow-net=127.0.0.0/8"][..], "ggpppp"),
+    (&["--allow-net", "--deny-net=127.0.0.0/8"], "ddgggg"),
+    (&["--allow-net=:80"], "pggppp"),
+    (&["--allow-net", "--deny-net=*.example.com"], "gggddg"),
+    (&["--allow-net=127.0.0.0/8:80"], "pgpppp"),
+  ] {
+    let mut args = vec!["run", "--no-prompt"];
+    args.extend_from_slice(flags);
+    args.push("main.ts");
+    let output = run(&dir, &args);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout).trim(), expected, "{flags:?}");
+  }
+  for rule in ["http://x", "host:", "**.example.com", "example.com/24"] {
+    let flag = format!("--deny-net={rule}");
+    let output = run(&dir, &["run", "--no-prompt", &flag, "main.ts"]);
+    assert_ne!(output.status.code(), Some(0), "{rule} was accepted");
+  }
+}
+
 #[cfg(feature = "fetch")]
 #[test]
 fn an_ipv4_mapped_address_uses_the_ipv4_grant() {

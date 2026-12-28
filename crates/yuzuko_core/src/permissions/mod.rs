@@ -211,8 +211,45 @@ impl PermissionSpec {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NetRule {
-  host: String,
+  host: NetHost,
   port: Option<u16>,
+}
+
+/// The hosts a rule names. Only a flag or the config writes a pattern. An
+/// answer to a prompt is stored as the name that was asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NetHost {
+  Any,
+  Name(String),
+  /// `*.example.com`, which also names `example.com`.
+  Under(String),
+  /// An IPv4 block such as `127.0.0.0/8`.
+  Block(Ipv4Addr, u8),
+}
+
+impl NetHost {
+  fn literal(host: String) -> Self {
+    if host == "*" {
+      Self::Any
+    } else {
+      Self::Name(host)
+    }
+  }
+
+  /// `host` is normalized.
+  fn matches(&self, host: &str) -> bool {
+    match self {
+      Self::Any => true,
+      Self::Name(name) => host_eq(name, host),
+      Self::Under(apex) => host
+        .strip_suffix(apex.as_str())
+        .is_some_and(|under| under.is_empty() || under.ends_with('.')),
+      Self::Block(network, bits) => host.parse::<Ipv4Addr>().is_ok_and(|ip| {
+        let mask = u32::MAX.checked_shl(32 - u32::from(*bits)).unwrap_or(0);
+        ip.to_bits() & mask == network.to_bits() & mask
+      }),
+    }
+  }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -676,19 +713,14 @@ fn store(
         }
       }
       Kind::Net => {
-        let rule = parse_net(value)?;
         let list = if allow {
           &mut gate.allow_nets
         } else {
           &mut gate.deny_nets
         };
-        for host in host_forms(&rule.host) {
-          let stored = NetRule {
-            host,
-            port: rule.port,
-          };
-          if !list.contains(&stored) {
-            list.push(stored);
+        for rule in net_rules(value)? {
+          if !list.contains(&rule) {
+            list.push(rule);
           }
         }
       }
@@ -943,7 +975,7 @@ pub fn check_net_host(host: &str) -> Result<(), OpError> {
 
 /// Keeps addresses the net policy allows this connection to use.
 ///
-/// A globally routable address is kept. A loopback, private, link-local,
+/// A globally routable address is kept unless a deny names it. A loopback, private, link-local,
 /// unique-local, site-local, NAT64, shared, multicast, broadcast, or
 /// unspecified address is checked again with [`check_net`]. An IPv4-mapped
 /// IPv6 address is that IPv4 address. When every address is rejected, the
@@ -954,11 +986,12 @@ pub fn retain_resolved_addresses(
   let mut kept = Vec::new();
   let mut denial = None;
   for addr in addrs {
-    let Some(host) = restricted_host(addr.ip()) else {
-      kept.push(addr);
-      continue;
+    let checked = match restricted_host(addr.ip()) {
+      Some(host) => check_net(&host, addr.port()),
+      // A public address needs no grant of its own, but a deny names it.
+      None => check_net_not_denied(addr),
     };
-    match check_net(&host, addr.port()) {
+    match checked {
       Ok(()) => kept.push(addr),
       Err(error) => {
         if denial.is_none() {
@@ -2231,7 +2264,61 @@ fn resolve_path(
   Ok(normalize(&joined))
 }
 
-fn parse_net(text: &str) -> Result<NetRule, String> {
+/// The rules a flag or a config entry writes. An entry that could not match
+/// any host is an error, because a deny that never matches allows everything.
+fn net_rules(value: &str) -> Result<Vec<NetRule>, String> {
+  let text = value.trim();
+  let invalid = || format!("The net permission \"{text}\" is invalid.");
+  // `:80` is that port on every host.
+  if let Some(port) = text.strip_prefix(':')
+    && !port.is_empty()
+    && port.chars().all(|char| char.is_ascii_digit())
+  {
+    return Ok(vec![NetRule {
+      host: NetHost::Any,
+      port: Some(parse_port(port)?),
+    }]);
+  }
+  let (host, port) = split_net(text)?;
+  let rule = |host| NetRule { host, port };
+  if host == "*" {
+    return Ok(vec![rule(NetHost::Any)]);
+  }
+  if let Some(apex) = host.strip_prefix("*.") {
+    let apex = domain_host(apex)
+      .filter(|apex| !apex.contains('*'))
+      .ok_or_else(invalid)?;
+    return Ok(vec![rule(NetHost::Under(apex))]);
+  }
+  if let Some((network, bits)) = host.split_once('/') {
+    let network = network.parse::<Ipv4Addr>().map_err(|_| invalid())?;
+    let bits = bits
+      .parse::<u8>()
+      .ok()
+      .filter(|bits| *bits <= 32)
+      .ok_or_else(invalid)?;
+    return Ok(vec![rule(NetHost::Block(network, bits))]);
+  }
+  let forms = host_forms(&host);
+  let names_a_host = forms.iter().all(|form| {
+    form.parse::<IpAddr>().is_ok()
+      // An IPv6 address with a zone.
+      || (form.contains(':') && form.contains('%'))
+      || domain_host(form).is_some_and(|domain| !domain.contains('*'))
+  });
+  if !names_a_host {
+    return Err(invalid());
+  }
+  Ok(
+    forms
+      .into_iter()
+      .map(|form| rule(NetHost::Name(form)))
+      .collect(),
+  )
+}
+
+/// Splits `host`, `host:port`, or `[v6]:port`. The host is normalized.
+fn split_net(text: &str) -> Result<(String, Option<u16>), String> {
   let text = text.trim();
   if text.is_empty() {
     return Err("A net permission must not be empty.".to_string());
@@ -2250,10 +2337,7 @@ fn parse_net(text: &str) -> Result<NetRule, String> {
     } else {
       return Err(format!("The net permission \"{text}\" is invalid."));
     };
-    return Ok(NetRule {
-      host: normalize_host(host),
-      port,
-    });
+    return Ok((normalize_host(host), port));
   }
   if let Some((host, port)) = text.rsplit_once(':')
     && !host.is_empty()
@@ -2261,15 +2345,9 @@ fn parse_net(text: &str) -> Result<NetRule, String> {
     && !port.is_empty()
     && port.chars().all(|char| char.is_ascii_digit())
   {
-    return Ok(NetRule {
-      host: normalize_host(host),
-      port: Some(parse_port(port)?),
-    });
+    return Ok((normalize_host(host), Some(parse_port(port)?)));
   }
-  Ok(NetRule {
-    host: normalize_host(text),
-    port: None,
-  })
+  Ok((normalize_host(text), None))
 }
 
 fn parse_port(text: &str) -> Result<u16, String> {
@@ -2463,7 +2541,10 @@ fn record_session_net(
   allow: bool,
 ) {
   for host in host_forms(host) {
-    let rule = NetRule { host, port };
+    let rule = NetRule {
+      host: NetHost::literal(host),
+      port,
+    };
     if allow {
       gate.session_deny_nets.retain(|item| item != &rule);
       if !gate.session_allow_nets.contains(&rule) {
@@ -2580,7 +2661,7 @@ fn host_eq(left: &str, right: &str) -> bool {
 
 fn net_covers(rule: &NetRule, host: &str, port: u16) -> bool {
   let host = normalize_host(host);
-  if rule.host != "*" && !host_eq(&rule.host, &host) {
+  if !rule.host.matches(&host) {
     return false;
   }
   rule.port.is_none_or(|value| value == port)
@@ -2588,9 +2669,9 @@ fn net_covers(rule: &NetRule, host: &str, port: u16) -> bool {
 
 fn net_host_hit(rules: &[NetRule], host: &str) -> bool {
   let host = normalize_host(host);
-  rules.iter().any(|rule| {
-    rule.port.is_none() && (rule.host == "*" || host_eq(&rule.host, &host))
-  })
+  rules
+    .iter()
+    .any(|rule| rule.port.is_none() && rule.host.matches(&host))
 }
 
 fn parse_env(text: &str) -> Result<String, String> {
@@ -3004,11 +3085,8 @@ fn parse_detail(kind: Kind, text: &str) -> Result<Detail, OpError> {
       Ok(Detail::Path(PathBuf::from(text)))
     }
     Kind::Net => {
-      let rule = parse_net(text).map_err(OpError::type_)?;
-      Ok(Detail::Net {
-        host: rule.host,
-        port: rule.port,
-      })
+      let (host, port) = split_net(text).map_err(OpError::type_)?;
+      Ok(Detail::Net { host, port })
     }
     Kind::Env | Kind::Run => {
       if text.contains('\0') {
