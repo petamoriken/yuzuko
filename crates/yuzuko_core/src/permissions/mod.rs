@@ -1571,7 +1571,17 @@ fn revoke_detail(kind: Kind, detail: &Detail) -> Result<State, OpError> {
     return Ok(State::Granted);
   };
   sandbox.revoke(kind, detail)?;
+  GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
   sandbox.classify(kind, detail)
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 =
+  std::sync::atomic::AtomicU64::new(0);
+
+/// A number that changes when a grant is revoked. A host that keeps what a
+/// permission check allowed, such as an open connection, drops it then.
+pub fn permission_generation() -> u64 {
+  GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn denied(kind: Kind, detail: &Detail) -> Result<OpError, OpError> {

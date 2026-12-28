@@ -47,3 +47,55 @@ Yuzuko.test("aborting a fetch closes the connection", async () => {
     await pending.catch(() => {});
   });
 });
+
+Yuzuko.test("fetch uses an idle HTTP/1.1 connection again", async () => {
+  const server = Yuzuko.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    (request, info) => {
+      const port = String(info.remoteAddr.port);
+      const path = new URL(request.url).pathname;
+      if (path === "/chunked") {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(port));
+              controller.close();
+            },
+          }),
+        );
+      }
+      if (path === "/close") {
+        return new Response(port, { headers: { connection: "close" } });
+      }
+      return new Response(port);
+    },
+  );
+  const origin = `http://127.0.0.1:${server.addr.port}`;
+  const from = async (path: string, init?: RequestInit) => {
+    return await (await fetch(origin + path, init)).text();
+  };
+  const same = (a: string, b: string, message: string) => {
+    if (a !== b) throw new Error(`${message}: ${a} ${b}`);
+  };
+  const differ = (a: string, b: string, message: string) => {
+    if (a === b) throw new Error(`${message}: ${a}`);
+  };
+  try {
+    const first = await from("/");
+    same(first, await from("/"), "a sized body");
+    same(first, await from("/chunked"), "before a chunked body");
+    same(first, await from("/"), "after a chunked body");
+    // A request that must not be repeated dials for itself.
+    differ(first, await from("/", { method: "POST", body: "x" }), "POST");
+
+    const closing = await from("/close");
+    differ(closing, await from("/"), "after Connection: close");
+
+    // A connection is checked when it is dialed, so revoking drops it.
+    const before = await from("/");
+    await Yuzuko.permissions.revoke({ name: "net", host: "example.com" });
+    differ(before, await from("/"), "after a revoke");
+  } finally {
+    await server.shutdown();
+  }
+});

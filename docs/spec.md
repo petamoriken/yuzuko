@@ -4141,6 +4141,8 @@ The realm includes:
 
 `fetch` for `http:` and `https:` follows redirects, retries a `421` once on a new connection, cancels with `AbortSignal`, and answers a blob URL `Range` with `206` or a network error.
 
+A connection is used again by a later request to the same origin, and an idle one is closed after 30 seconds. An `http:` request whose method is not idempotent dials its own. Revoking a permission drops every idle connection.
+
 `https:` queries a DNS HTTPS record on port 443, or a DNS SVCB record named `_port._https.host` on another port. An alias is followed for at most five lookups. A service record that offers ALPN `h3` is used when its target host and port are granted. Address hints on the record are additional dial targets.
 
 The client uses the lowest-priority service record whose mandatory keys it implements. `alpn`, `no-default-alpn`, `port`, `ipv4hint`, `ipv6hint`, and `ech` are implemented. `ech` is offered when rustls accepts that ECHConfigList, on the HTTP/3 handshake and on the TCP handshake that uses the record. An `ech` value rustls rejects is ignored.

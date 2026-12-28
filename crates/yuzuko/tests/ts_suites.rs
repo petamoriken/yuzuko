@@ -195,7 +195,7 @@ fn serve() {
 #[test]
 #[cfg(all(feature = "http", feature = "tcp"))]
 fn http() {
-  simple("net/http_test.ts", 2);
+  simple("net/http_test.ts", 3);
 }
 
 #[test]

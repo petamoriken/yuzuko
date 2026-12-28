@@ -1262,7 +1262,10 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - `file:` fetch throws `NotCapable` when the read permission is not granted, and it still stays under the entry directory.
 - The runtime uses the unrestricted fetch posture from the WinterTC fetch workstream.
 - Forbidden request headers, forbidden response headers, CORS, `no-cors`, and request `mode` / `credentials` / `referrer` / `referrerPolicy` / `destination` / `keepalive` / navigation flags are not enforced.
-- The exception is HTTP/1.1 framing: a caller's `Content-Length`, `Transfer-Encoding`, `Connection`, and `Keep-Alive` are dropped there, and the client writes `Content-Length` for the body it sends and `Connection: close`.
+- The exception is HTTP/1.1 framing: a caller's `Content-Length`, `Transfer-Encoding`, `Connection`, and `Keep-Alive` are dropped there, and the client writes `Content-Length` for the body it sends and `Connection: keep-alive`.
+- An idle connection is used again for 30 seconds. An `http:` request whose method is not idempotent dials its own.
+- Revoking any permission drops every idle connection.
+- Connections are not partitioned by top-level site.
 - Because a caller can set `Cookie`, `Proxy-Authorization`, and `Host`, a redirect to another origin removes them along with `Authorization`.
 - The next request sends `Host` for the redirect URL.
 - Fetch itself removes only `Authorization`.

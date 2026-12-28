@@ -9,6 +9,10 @@
 mod h3;
 #[path = "net_guard.rs"]
 mod net_guard;
+#[path = "pool.rs"]
+mod pool;
+
+use pool::Connection;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -21,8 +25,7 @@ use std::time::Duration;
 
 use http_body_util::BodyExt;
 use hyper::Uri;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tower_service::Service;
 
@@ -285,13 +288,10 @@ fn drive(
   let gave_up = Arc::clone(&abandoned);
   let caller_cancel = Arc::clone(&cancel);
   std::thread::spawn(move || {
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-    {
+    let runtime = match pool::runtime() {
       Ok(runtime) => runtime,
       Err(error) => {
-        let _ = sender.send(Err(HttpFailure::Network(error.to_string())));
+        let _ = sender.send(Err(HttpFailure::Network(error)));
         return;
       }
     };
@@ -368,8 +368,7 @@ async fn exchange(
     return Ok(());
   }
   super::install_tls();
-  let connector = https_connector(roots.clone());
-  let client = Client::builder(TokioExecutor::new()).build(connector);
+  let client = pool::client(roots.clone());
   loop {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
@@ -1125,13 +1124,14 @@ async fn exchange_http1(
   sender: &std::sync::mpsc::Sender<Result<HttpResponse, HttpFailure>>,
 ) -> Result<bool, HttpFailure> {
   use tokio::io::AsyncWriteExt;
-  use tokio::net::TcpStream;
 
   // Retry 421 once. The first socket stays open until this function
   // returns so its local port is not reused: the partition test counts a
   // connection by client address and port.
   let mut retried_421 = false;
-  let mut held_421: Option<TcpStream> = None;
+  let mut held_421: Option<Connection> = None;
+  // Set to dial anew for the next request.
+  let mut fresh = false;
   while url.starts_with("http://") {
     if cancel.load(Ordering::Relaxed) {
       return Err(HttpFailure::Abort);
@@ -1142,14 +1142,35 @@ async fn exchange_http1(
       .host_str()
       .ok_or_else(|| HttpFailure::Type("The URL has no host".to_string()))?;
     let port = parsed.port_or_known_default().unwrap_or(80);
-    let mut stream = net_guard::connect_tcp(host, port).await?;
+    // A request that must not be sent twice does not risk an idle
+    // connection that the server is about to close.
+    let idle = if fresh || !is_idempotent(method) {
+      None
+    } else {
+      Connection::take(host, port)
+    };
+    fresh = false;
+    let reused = idle.is_some();
+    let mut connection = match idle {
+      Some(connection) => connection,
+      None => {
+        Connection::new(net_guard::connect_tcp(host, port).await?, host, port)
+      }
+    };
     let message = raw_request(method, &parsed, headers, body);
-    stream
-      .write_all(&message)
-      .await
-      .map_err(|error| HttpFailure::Network(error.to_string()))?;
-    let (mut parsed_head, mut rest) =
-      read_raw_head(&mut stream, cancel).await?;
+    let sent = match connection.stream.write_all(&message).await {
+      Ok(()) => read_raw_head(&mut connection.stream, cancel).await,
+      Err(error) => Err(HttpFailure::Network(error.to_string())),
+    };
+    let (mut parsed_head, mut rest) = match sent {
+      Ok(head) => head,
+      // The server closed it while it was idle.
+      Err(HttpFailure::Network(_)) if reused => {
+        fresh = true;
+        continue;
+      }
+      Err(error) => return Err(error),
+    };
     let mut interim = 0u32;
     while (100..200).contains(&parsed_head.status) && parsed_head.status != 101
     {
@@ -1159,7 +1180,7 @@ async fn exchange_http1(
       if interim > INTERIM_LIMIT {
         return Err(HttpFailure::Type("Failed to fetch".to_string()));
       }
-      match next_http1_head(&mut stream, rest, cancel).await {
+      match next_http1_head(&mut connection.stream, rest, cancel).await {
         Ok((next, next_rest)) => {
           parsed_head = next;
           rest = next_rest;
@@ -1171,14 +1192,15 @@ async fn exchange_http1(
     }
     if parsed_head.status == 421 && !retried_421 {
       retried_421 = true;
-      held_421 = Some(stream);
+      held_421 = Some(connection);
+      fresh = true;
       continue;
     }
     // The second response is in hand, so the first port can close.
     drop(held_421.take());
     if !is_redirect(parsed_head.status) {
       deliver_raw(
-        &mut stream,
+        connection,
         parsed_head,
         rest,
         method,
@@ -1196,7 +1218,7 @@ async fn exchange_http1(
       }
       "manual" => {
         deliver_raw(
-          &mut stream,
+          connection,
           parsed_head,
           rest,
           method,
@@ -1217,7 +1239,7 @@ async fn exchange_http1(
       .map(|(_, value)| value.clone());
     let Some(location) = location else {
       deliver_raw(
-        &mut stream,
+        connection,
         parsed_head,
         rest,
         method,
@@ -1244,9 +1266,13 @@ async fn exchange_http1(
     redirect_method(parsed_head.status, method, body, headers);
     *url = next.to_string();
     *redirected = true;
-    drop(stream);
-    drop(parsed_head);
-    drop(rest);
+    // A redirect with no body leaves the connection ready.
+    if rest.is_empty()
+      && keeps_alive(&parsed_head)
+      && agreed_content_length(&parsed_head.headers) == Some(0)
+    {
+      connection.keep();
+    }
   }
   Ok(false)
 }
@@ -1294,13 +1320,44 @@ fn raw_request(
     message.extend(format!("Host: {host_value}\r\n").into_bytes());
   }
   message.extend(format!("Content-Length: {}\r\n", body.len()).into_bytes());
-  message.extend(b"Connection: close\r\n\r\n");
+  message.extend(b"Connection: keep-alive\r\n\r\n");
   message.extend(body);
   message
 }
 
+fn is_idempotent(method: &str) -> bool {
+  ["GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE"]
+    .iter()
+    .any(|known| method.eq_ignore_ascii_case(known))
+}
+
+/// Whether the connection of this response can carry another request once the
+/// body has been read.
+fn keeps_alive(head: &RawHttp) -> bool {
+  let token = |name: &str, wanted: &str| {
+    head.headers.iter().any(|(found, value)| {
+      found == name
+        && value
+          .split(',')
+          .any(|item| item.trim().eq_ignore_ascii_case(wanted))
+    })
+  };
+  let framed_twice = head
+    .headers
+    .iter()
+    .any(|(name, _)| name == "transfer-encoding")
+    && head
+      .headers
+      .iter()
+      .any(|(name, _)| name == "content-length");
+  head.protocol == "http/1.1"
+    && head.status != 101
+    && !token("connection", "close")
+    && !framed_twice
+}
+
 /// Headers that frame the message on the connection. The client writes its
-/// own `Content-Length` and `Connection: close` for the body it sends, so a
+/// own `Content-Length` and `Connection` for the body it sends, so a
 /// caller's value cannot describe a different message and let the rest of
 /// the body be read as a second request.
 fn is_framing_header(name: &str) -> bool {
@@ -1400,7 +1457,7 @@ async fn read_raw_head(
 
 #[allow(clippy::too_many_arguments)]
 async fn deliver_raw(
-  stream: &mut tokio::net::TcpStream,
+  connection: Connection,
   raw: RawHttp,
   rest: Vec<u8>,
   method: &str,
@@ -1411,6 +1468,10 @@ async fn deliver_raw(
 ) -> Result<(), HttpFailure> {
   let encoded_body_size = list_content_length(&raw.headers);
   let null_body = is_null_body(method, raw.status);
+  let mut link = Link {
+    keep: keeps_alive(&raw) && (!null_body || rest.is_empty()),
+    connection: Some(connection),
+  };
   let transport = raw.headers.clone();
   let headers = raw.headers;
   let decoder = if null_body {
@@ -1420,6 +1481,8 @@ async fn deliver_raw(
   };
   let body = HttpBody::new(Arc::clone(&cancel));
   if null_body {
+    // Kept first, so the next request can use it.
+    link.finish();
     body.emit(BodyNote::End);
   }
   sender
@@ -1441,9 +1504,10 @@ async fn deliver_raw(
   }
   // A read of a silent server does not watch `cancel`.
   let forwarded = tokio::select! {
-    forwarded = forward_raw_body(stream, &transport, rest, body.clone(), decoder, &cancel) => forwarded,
-    () = wait_cancel(Arc::clone(&cancel)) => Ok(()),
-  };
+     forwarded = forward_raw_body(
+  &mut link, &transport, rest, body.clone(), decoder, &cancel) => forwarded,
+     () = wait_cancel(Arc::clone(&cancel)) => Ok(()),
+   };
   if let Err(error) = forwarded {
     let HttpFailure::Abort = error else {
       body.emit(BodyNote::Failed(failure_message(&error)));
@@ -1462,8 +1526,36 @@ fn failure_message(error: &HttpFailure) -> String {
   }
 }
 
+/// The connection a response body is read from.
+struct Link {
+  /// Cleared when the bytes on the connection are not only this response.
+  keep: bool,
+  connection: Option<Connection>,
+}
+
+impl Link {
+  /// The response has been read to its end.
+  fn finish(&mut self) {
+    if self.keep
+      && let Some(connection) = self.connection.take()
+    {
+      connection.keep();
+    }
+  }
+
+  fn stream(&mut self) -> Result<&mut tokio::net::TcpStream, HttpFailure> {
+    self
+      .connection
+      .as_mut()
+      .map(|connection| &mut connection.stream)
+      .ok_or_else(|| {
+        HttpFailure::Network("The connection is closed".to_string())
+      })
+  }
+}
+
 async fn forward_raw_body(
-  stream: &mut tokio::net::TcpStream,
+  link: &mut Link,
   headers: &[(String, String)],
   mut pending: Vec<u8>,
   body: HttpBody,
@@ -1479,19 +1571,24 @@ async fn forward_raw_body(
         .any(|item| item.trim() == "chunked")
   });
   if chunked {
-    return forward_chunked(stream, pending, body, decoder, cancel).await;
+    return forward_chunked(link, pending, body, decoder, cancel).await;
   }
   if let Some(length) = agreed_content_length(headers) {
     let mut received = 0usize;
     if pending.len() > length {
       pending.truncate(length);
+      link.keep = false;
     }
     if length == 0 {
+      link.finish();
       let _ = emit_decoded(&body, decoder.as_mut(), &[], true);
       return Ok(());
     }
     if !pending.is_empty() {
       received += pending.len();
+      if received == length {
+        link.finish();
+      }
       if !emit_decoded(&body, decoder.as_mut(), &pending, received == length) {
         return Ok(());
       }
@@ -1507,7 +1604,8 @@ async fn forward_raw_body(
       if !body.wait_room().await {
         return Err(HttpFailure::Abort);
       }
-      let read = stream
+      let read = link
+        .stream()?
         .read(&mut read_buf)
         .await
         .map_err(|error| HttpFailure::Network(error.to_string()))?;
@@ -1518,6 +1616,10 @@ async fn forward_raw_body(
       }
       let take = read.min(length - received);
       received += take;
+      link.keep &= take == read;
+      if received == length {
+        link.finish();
+      }
       if !emit_decoded(
         &body,
         decoder.as_mut(),
@@ -1542,7 +1644,8 @@ async fn forward_raw_body(
     if !body.wait_room().await {
       return Err(HttpFailure::Abort);
     }
-    let read = stream
+    let read = link
+      .stream()?
       .read(&mut read_buf)
       .await
       .map_err(|error| HttpFailure::Network(error.to_string()))?;
@@ -1557,7 +1660,7 @@ async fn forward_raw_body(
 }
 
 async fn forward_chunked(
-  stream: &mut tokio::net::TcpStream,
+  link: &mut Link,
   mut pending: Vec<u8>,
   body: HttpBody,
   mut decoder: Option<crate::http::content_coding::ContentDecoder>,
@@ -1567,7 +1670,7 @@ async fn forward_chunked(
     if !body.wait_room().await {
       return Err(HttpFailure::Abort);
     }
-    let line = match read_line(stream, &mut pending, cancel).await {
+    let line = match read_line(link.stream()?, &mut pending, cancel).await {
       Ok(line) => line,
       Err(error) => {
         body.emit(BodyNote::Failed(failure_message(&error)));
@@ -1583,8 +1686,12 @@ async fn forward_chunked(
     if size == 0 {
       let mut trailers = 0usize;
       loop {
-        match read_line(stream, &mut pending, cancel).await {
-          Ok(trailer) if trailer.is_empty() => break,
+        match read_line(link.stream()?, &mut pending, cancel).await {
+          Ok(trailer) if trailer.is_empty() => {
+            link.keep &= pending.is_empty();
+            link.finish();
+            break;
+          }
           Ok(trailer) => {
             trailers += trailer.len() + 2;
             if trailers > HEAD_LIMIT {
@@ -1605,7 +1712,9 @@ async fn forward_chunked(
         return Err(HttpFailure::Abort);
       }
       let piece =
-        match take_bytes(stream, &mut pending, CHUNK_PIECE, cancel).await {
+        match take_bytes(link.stream()?, &mut pending, CHUNK_PIECE, cancel)
+          .await
+        {
           Ok(piece) => piece,
           Err(error) => {
             body.emit(BodyNote::Failed(failure_message(&error)));
@@ -1617,14 +1726,16 @@ async fn forward_chunked(
       }
       remaining -= CHUNK_PIECE;
     }
-    let data = match take_bytes(stream, &mut pending, remaining, cancel).await {
-      Ok(data) => data,
-      Err(error) => {
-        body.emit(BodyNote::Failed(failure_message(&error)));
-        return Ok(());
-      }
-    };
-    let ending = match take_bytes(stream, &mut pending, 2, cancel).await {
+    let data =
+      match take_bytes(link.stream()?, &mut pending, remaining, cancel).await {
+        Ok(data) => data,
+        Err(error) => {
+          body.emit(BodyNote::Failed(failure_message(&error)));
+          return Ok(());
+        }
+      };
+    let ending = match take_bytes(link.stream()?, &mut pending, 2, cancel).await
+    {
       Ok(ending) => ending,
       Err(error) => {
         body.emit(BodyNote::Failed(failure_message(&error)));
