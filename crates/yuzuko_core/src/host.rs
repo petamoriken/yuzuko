@@ -47,6 +47,9 @@ pub struct RegisteredTest {
   pub function: v8::Global<v8::Function>,
   pub ignore: bool,
   pub only: bool,
+  pub timeout: Option<std::time::Duration>,
+  /// `None` inherits what the process has.
+  pub permissions: Option<[crate::permissions::Wanted; 6]>,
 }
 
 pub enum TimerCallback {

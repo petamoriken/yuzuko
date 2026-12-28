@@ -23,6 +23,83 @@ use crate::op::{OpError, OpException};
 
 static MODE: Mutex<Mode> = Mutex::new(Mode::Open);
 
+/// What a test asks for of one permission kind.
+#[derive(Clone, Debug)]
+pub(crate) enum Wanted {
+  /// What the process has.
+  Inherit,
+  /// The whole kind, which the process must have.
+  All,
+  Nothing,
+  /// These values, each of which the process must have.
+  Only(Vec<String>),
+}
+
+/// The names a test's `permissions` object may hold, in `Kind` order.
+pub(crate) const KIND_NAMES: [&str; 6] =
+  ["read", "write", "net", "env", "run", "ffi"];
+
+/// Puts the process policy back when dropped.
+pub(crate) struct Narrowed(Option<Mode>);
+
+impl Drop for Narrowed {
+  fn drop(&mut self) {
+    if let Some(mode) = self.0.take() {
+      *lock() = mode;
+    }
+  }
+}
+
+/// Narrows the process policy to `wanted` until the result is dropped, as
+/// `Deno.test` does for one test. Every deny stays.
+pub(crate) fn narrow(wanted: &[Wanted; 6]) -> Result<Narrowed, OpError> {
+  const KINDS: [Kind; 6] = [
+    Kind::Read,
+    Kind::Write,
+    Kind::Net,
+    Kind::Env,
+    Kind::Run,
+    Kind::Ffi,
+  ];
+  let escalate =
+    || OpError::dom("NotCapable", "Can't escalate parent thread permissions");
+  let root = current_dir()?;
+  let parent = match &*lock() {
+    Mode::Open => Sandbox::allow_all(false),
+    Mode::Sandbox(sandbox) => (**sandbox).clone(),
+  };
+  let mut child = parent.clone();
+  child.prompt = false;
+  for (kind, wanted) in KINDS.into_iter().zip(wanted) {
+    let values = match wanted {
+      Wanted::Inherit => continue,
+      Wanted::All if parent.unscoped(kind) == State::Granted => continue,
+      Wanted::All => return Err(escalate()),
+      Wanted::Nothing => &[][..],
+      Wanted::Only(values) => values,
+    };
+    for value in values {
+      let detail = parse_detail(kind, value)?;
+      if parent.classify(kind, &detail)? != State::Granted {
+        return Err(escalate());
+      }
+    }
+    let gate = &mut child.gates[kind as usize];
+    gate.allow_all = false;
+    gate.session_allow_all = false;
+    gate.allow_paths.clear();
+    gate.allow_nets.clear();
+    gate.allow_names.clear();
+    gate.session_allow_paths.clear();
+    gate.session_allow_nets.clear();
+    gate.session_allow_names.clear();
+    store(gate, kind, true, values, &root).map_err(OpError::type_)?;
+  }
+  let previous =
+    std::mem::replace(&mut *lock(), Mode::Sandbox(Box::new(child)));
+  Ok(Narrowed(Some(previous)))
+}
+
 enum Mode {
   Open,
   Sandbox(Box<Sandbox>),
@@ -273,7 +350,7 @@ struct Gate {
   session_deny_names: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Sandbox {
   gates: [Gate; 6],
   prompt: bool,

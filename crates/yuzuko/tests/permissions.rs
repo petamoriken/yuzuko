@@ -3886,3 +3886,46 @@ console.log(checks.join("\n"));
     );
   }
 }
+
+#[test]
+fn a_test_takes_its_own_permissions_and_timeout() {
+  let dir = scratch("test-options");
+  write(
+    &dir.join("main_test.js"),
+    r#"const state = async (name) =>
+  (await Yuzuko.permissions.query({ name })).state;
+const test = (name, permissions, expected) =>
+  Yuzuko.test({ name, permissions, fn: async () => {
+    const found = [await state("read"), await state("env")].join();
+    if (found !== expected) throw new Error(found);
+  } });
+test("none", "none", "prompt,prompt");
+test("partial", { read: true }, "granted,prompt");
+test("after", "inherit", "granted,granted");
+test("escalate", { net: true }, "");
+Yuzuko.test({
+  name: "slow",
+  timeout: 10,
+  fn: () => new Promise((resolve) => setTimeout(resolve, 60)),
+});
+"#,
+  );
+  let output = run(
+    &dir,
+    &["test", "--allow-read", "--allow-env", "main_test.js"],
+  );
+  let stdout = text(&output.stdout);
+  for line in [
+    "ok | none",
+    "ok | partial",
+    "ok | after",
+    "failed | escalate",
+    "failed | slow",
+    "ok | 3 passed | 2 failed | 0 ignored",
+  ] {
+    assert!(stdout.contains(line), "{line}\n{stdout}");
+  }
+  let stderr = text(&output.stderr);
+  assert!(stderr.contains("Can't escalate"), "{stderr}");
+  assert!(stderr.contains("Test timed out after 10ms."), "{stderr}");
+}

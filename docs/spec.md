@@ -6289,7 +6289,12 @@ Yuzuko.test.ignore("later", () => {});
 Yuzuko.test.only("focus this", () => {});
 ```
 
-The call forms are `(fn)` when the function has a name, `(name, fn)`, `(name, options, fn)`, and `(options)`. `options` is `{ name, fn, ignore, only }`. `fn` may be async and receives a `TestContext`. `t.step(name, fn)` registers a nested step. A nested `Yuzuko.test` call throws. Registration happens while the module evaluates, before any test runs.
+The call forms are `(fn)` when the function has a name, `(name, fn)`, `(name, options, fn)`, and `(options)`. `options` is `{ name, fn, ignore, only, timeout, permissions }`. `fn` may be async and receives a `TestContext`. `t.step(name, fn)` registers a nested step. A nested `Yuzuko.test` call throws. Registration happens while the module evaluates, before any test runs.
+
+`timeout` and `permissions` follow `Deno.test`:
+
+- `timeout` is an integer number of milliseconds. A test that has not settled by then fails with `Test timed out after <timeout>ms.` A body that never yields is not interrupted.
+- `permissions` is `"inherit"`, `"none"`, or an object with `read`, `write`, `net`, `env`, `run`, and `ffi`, each `true`, `false`, `"inherit"`, or an array of values. A kind the object leaves out is not granted. Asking for what the process lacks fails the test with `NotCapable`. A deny of the process stays.
 
 Discovery follows `*_test.js`, `*.test.js`, `*_test.ts`, and `*.test.ts`. Each directory is visited once, including through a symlink to a directory, so a symlink cycle is not walked again. A directory that cannot be resolved is scanned without following its symlinks.
 

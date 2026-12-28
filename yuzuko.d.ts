@@ -6115,7 +6115,31 @@ declare namespace Yuzuko {
      * When true, the run executes only tests marked `only`, then exits 1.
      */
     only?: boolean;
+
+    /**
+     * Milliseconds after which a test that has not settled fails. A body that
+     * never yields is not interrupted.
+     */
+    timeout?: number;
+
+    /**
+     * The permissions of this test. A kind an object leaves out is not
+     * granted. Asking for what the process lacks fails the test.
+     *
+     * @defaultValue "inherit"
+     */
+    permissions?: TestPermissions;
   }
+
+  /** The `permissions` of a {@link TestOptions}. */
+  type TestPermissions = "inherit" | "none" | {
+    read?: boolean | "inherit" | string[];
+    write?: boolean | "inherit" | string[];
+    net?: boolean | "inherit" | string[];
+    env?: boolean | "inherit" | string[];
+    run?: boolean | "inherit" | string[];
+    ffi?: boolean | "inherit" | string[];
+  };
 
   /**
    * Object form of {@link test}.

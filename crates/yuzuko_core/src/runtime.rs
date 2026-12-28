@@ -11,7 +11,11 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
 use crate::event_loop::platform::{HostPlatform, TaskQueue};
 use crate::host::{self, RealmKind, RegisteredTest};
 use crate::loader::modules::{self, dynamic_import, instantiate_and_evaluate};
+use crate::op::OpError;
+use crate::permissions::{KIND_NAMES, Wanted};
 use crate::telemetry::LogSeverity;
+use std::rc::Rc;
+use std::time::Duration;
 
 static V8_INIT: Once = Once::new();
 static QUEUE: OnceLock<Arc<TaskQueue>> = OnceLock::new();
@@ -1366,6 +1370,23 @@ fn execute_test(
   });
   let delayed_before = host::queue().pending_delayed();
   let timers_before = crate::event_loop::timers::count();
+  // Held until the test and what it left in the loop have run.
+  let _narrowed = match &test.permissions {
+    Some(wanted) => match crate::permissions::narrow(wanted) {
+      Ok(narrowed) => Some(narrowed),
+      Err(error) => {
+        host::with_mut(|state| state.in_test = false);
+        let text = match error {
+          OpError::Dom { name, message } => format!("{name}: {message}"),
+          OpError::Type(message) => format!("TypeError: {message}"),
+          OpError::Range(message) => format!("RangeError: {message}"),
+          OpError::Thrown(_) => "the permissions could not be read".to_string(),
+        };
+        return Err(RuntimeError::message(text));
+      }
+    },
+    None => None,
+  };
   let function = v8::Local::new(scope, &test.function);
   let receiver = scope.get_current_context().global(scope);
   let test_context = v8::Object::new(scope);
@@ -1388,7 +1409,10 @@ fn execute_test(
   };
   let outcome = (|| {
     let result = v8::Local::new(scope, result?);
-    settle(scope, result)?;
+    match test.timeout {
+      Some(timeout) => settle_within(scope, result, timeout)?,
+      None => settle(scope, result)?,
+    }
     drain(scope)?;
     if host::queue().pending_delayed() > delayed_before
       || crate::event_loop::timers::count() > timers_before
@@ -1413,6 +1437,42 @@ fn execute_test(
 fn drain(scope: &mut v8::PinScope<'_, '_>) -> Result<(), RuntimeError> {
   crate::extensions::quiesce(scope, true);
   pump(scope)
+}
+
+/// [`settle`], failing when `timeout` passes first. A test that never yields
+/// is not interrupted.
+fn settle_within(
+  scope: &mut v8::PinScope<'_, '_>,
+  value: v8::Local<v8::Value>,
+  timeout: Duration,
+) -> Result<(), RuntimeError> {
+  let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) else {
+    return Ok(());
+  };
+  let expired = Rc::new(Cell::new(false));
+  let flag = Rc::clone(&expired);
+  // Also what wakes a loop that waits for something later.
+  let timer = crate::event_loop::timers::schedule_host(timeout, move |_| {
+    flag.set(true);
+  });
+  let outcome = loop {
+    bail_if_exit()?;
+    match promise.state() {
+      v8::PromiseState::Fulfilled => break Ok(()),
+      v8::PromiseState::Rejected => break rejected(scope, promise),
+      v8::PromiseState::Pending if expired.get() => {
+        break Err(RuntimeError::message(format!(
+          "Test timed out after {}ms.",
+          timeout.as_millis()
+        )));
+      }
+      v8::PromiseState::Pending => {
+        pump_once(scope);
+      }
+    }
+  };
+  crate::event_loop::timers::cancel_host(timer);
+  outcome
 }
 
 fn settle(
@@ -3130,8 +3190,9 @@ fn parse_registration(
       .map_err(|_| "Yuzuko.test expected options".to_string())?;
     let function = v8::Local::<v8::Function>::try_from(args.get(2))
       .map_err(|_| "Yuzuko.test expected a function".to_string())?;
-    let (ignore, only) = flags_from_object(scope, options, ignore, only);
-    return Ok(registered_test(scope, name, function, ignore, only));
+    let mut test = registered_test(scope, name, function, ignore, only);
+    read_options(scope, options, &mut test)?;
+    return Ok(test);
   }
   Err(
     "Yuzuko.test expected a name and function, or an options object"
@@ -3156,27 +3217,93 @@ fn registration_from_object(
     .ok_or("Yuzuko.test options need a fn")?;
   let function = v8::Local::<v8::Function>::try_from(function)
     .map_err(|_| "Yuzuko.test fn must be a function".to_string())?;
-  let (ignore, only) = flags_from_object(scope, object, ignore, only);
-  Ok(registered_test(scope, name, function, ignore, only))
+  let mut test = registered_test(scope, name, function, ignore, only);
+  read_options(scope, object, &mut test)?;
+  Ok(test)
 }
 
-fn flags_from_object(
+fn option<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  object: v8::Local<v8::Object>,
+  name: &str,
+) -> Option<v8::Local<'s, v8::Value>> {
+  let key = v8::String::new(scope, name)?;
+  object
+    .get(scope, key.into())
+    .filter(|value| !value.is_undefined())
+}
+
+fn read_options(
   scope: &mut v8::PinScope,
   object: v8::Local<v8::Object>,
-  ignore: bool,
-  only: bool,
-) -> (bool, bool) {
-  let ignore_key = v8::String::new(scope, "ignore").unwrap();
-  let only_key = v8::String::new(scope, "only").unwrap();
-  let ignore = object
-    .get(scope, ignore_key.into())
-    .is_some_and(|value| value.is_true())
-    || ignore;
-  let only = object
-    .get(scope, only_key.into())
-    .is_some_and(|value| value.is_true())
-    || only;
-  (ignore, only)
+  test: &mut RegisteredTest,
+) -> Result<(), String> {
+  test.ignore |=
+    option(scope, object, "ignore").is_some_and(|value| value.is_true());
+  test.only |=
+    option(scope, object, "only").is_some_and(|value| value.is_true());
+  if let Some(value) = option(scope, object, "timeout") {
+    let number = v8::Local::<v8::Number>::try_from(value)
+      .map_err(|_| TIMEOUT_TYPE.to_string())?
+      .value();
+    if number.fract() != 0.0 || !(1.0..=2_147_483_647.0).contains(&number) {
+      return Err(TIMEOUT_TYPE.to_string());
+    }
+    test.timeout = Some(Duration::from_millis(number as u64));
+  }
+  if let Some(value) = option(scope, object, "permissions") {
+    test.permissions = read_permissions(scope, value)?;
+  }
+  Ok(())
+}
+
+const TIMEOUT_TYPE: &str =
+  "Yuzuko.test timeout must be an integer from 1 through 2147483647";
+
+/// `"inherit"`, `"none"`, or an object. A kind the object leaves out is not
+/// granted.
+fn read_permissions(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<Option<[Wanted; 6]>, String> {
+  const MESSAGE: &str = "Yuzuko.test permissions must be \"inherit\", \"none\", or an object of booleans and string arrays";
+  if value.is_string() {
+    return match value.to_rust_string_lossy(scope).as_str() {
+      "inherit" => Ok(None),
+      "none" => Ok(Some(std::array::from_fn(|_| Wanted::Nothing))),
+      _ => Err(MESSAGE.to_string()),
+    };
+  }
+  let object = v8::Local::<v8::Object>::try_from(value)
+    .map_err(|_| MESSAGE.to_string())?;
+  let mut wanted = std::array::from_fn(|_| Wanted::Nothing);
+  for (slot, name) in wanted.iter_mut().zip(KIND_NAMES) {
+    let Some(value) = option(scope, object, name) else {
+      continue;
+    };
+    *slot = if value.is_true() {
+      Wanted::All
+    } else if value.is_false() {
+      Wanted::Nothing
+    } else if value.is_string()
+      && value.to_rust_string_lossy(scope) == "inherit"
+    {
+      Wanted::Inherit
+    } else if let Ok(list) = v8::Local::<v8::Array>::try_from(value) {
+      let mut values = Vec::new();
+      for index in 0..list.length() {
+        let item = list
+          .get_index(scope, index)
+          .filter(|item| item.is_string())
+          .ok_or_else(|| MESSAGE.to_string())?;
+        values.push(item.to_rust_string_lossy(scope));
+      }
+      Wanted::Only(values)
+    } else {
+      return Err(MESSAGE.to_string());
+    };
+  }
+  Ok(Some(wanted))
 }
 
 fn function_name(
@@ -3206,6 +3333,8 @@ fn registered_test(
     function: v8::Global::new(scope, function),
     ignore,
     only,
+    timeout: None,
+    permissions: None,
   }
 }
 
