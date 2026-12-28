@@ -63,6 +63,20 @@ Yuzuko.test("long GLSL chains are refused", () => {
   }
 });
 
+Yuzuko.test("deep input in a worker does not overflow its stack", async () => {
+  const url = new URL("workers/deep_input.js", import.meta.url);
+  const worker = new Worker(url, { type: "module" });
+  const done = await new Promise<string>((resolve, reject) => {
+    worker.onmessage = (event) => resolve(event.data);
+    worker.onerror = (event) => {
+      event.preventDefault();
+      reject(new Error(event.message));
+    };
+  });
+  worker.terminate();
+  assert(done === "done", done);
+});
+
 Yuzuko.test("a long audio graph renders", async () => {
   const context = new OfflineAudioContext(1, 128, 48000);
   const source = context.createConstantSource();

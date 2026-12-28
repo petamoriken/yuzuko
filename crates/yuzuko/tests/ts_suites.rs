@@ -407,7 +407,7 @@ fn dom_exception() {
   feature = "webgpu"
 ))]
 fn deep_input() {
-  simple("deep_input_test.ts", 7);
+  simple("deep_input_test.ts", 8);
 }
 
 #[test]

@@ -2,4 +2,12 @@
 # Linking it into a binary that uses the DLL CRT mixes two C runtimes. A
 # static CRT also lets a packaged `.exe` start without the VC++ runtime.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+#
+# The main thread has 1 MiB by default. It gets the 8 MiB that macOS and Linux
+# give it, so that input that nests deeply does not overflow only on Windows.
+rustflags = [
+  "-C",
+  "target-feature=+crt-static",
+  "-C",
+  "link-arg=/STACK:8388608",
+]

@@ -75,6 +75,10 @@ struct Agent {
   isolate: Mutex<Option<v8::IsolateHandle>>,
 }
 
+/// The stack of a thread that runs a script. It matches the main thread, so
+/// input that nests deeply behaves the same in a worker.
+const SCRIPT_STACK: usize = 8 * 1024 * 1024;
+
 static AGENTS: Mutex<Option<HashMap<u64, Arc<Agent>>>> = Mutex::new(None);
 static NEXT_AGENT: AtomicU64 = AtomicU64::new(1);
 static WORKER_OWNERS: LazyLock<Mutex<HashMap<u64, String>>> =
@@ -256,6 +260,7 @@ pub fn spawn_worker(parent: u64, script: WorkerScript) -> Result<u64, String> {
   }
   let thread = std::thread::Builder::new()
     .name(format!("yuzuko-worker-{id}"))
+    .stack_size(SCRIPT_STACK)
     .spawn(move || {
       crate::runtime::run_worker_isolate(id, queue, script);
     });

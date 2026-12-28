@@ -1389,8 +1389,11 @@ Yuzuko.test("reads honor offsets, detachment, and the end of the pipe", async ()
 
 Yuzuko.test({
   name: "aborting and canceling child streams close the pipes",
-  ignore: Yuzuko.build.os === "windows",
   async fn() {
+    // Windows has no `cat` to spawn.
+    if (Yuzuko.build.os === "windows") {
+      return;
+    }
     const reader = Yuzuko.spawn("cat", { stdin: "piped", stdout: "null" });
     await reader.stdin!.abort();
     assert((await reader.status()).code === 0, "abort did not close stdin");
