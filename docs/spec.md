@@ -5426,6 +5426,8 @@ Every static import, dynamic `import()`, `import defer`, `import.defer()`, `impo
 
 `import.meta.url` is the absolute `file:` URL of the source file that was resolved, including a `.ts` or `.mts` URL. A fragment on the specifier stays on that URL. `import.meta.filename` and `import.meta.dirname` omit the fragment.
 
+`import.meta.main` is `true` in the entry module of the program and in the entry module of a dedicated worker, and `false` in every other module.
+
 `import.meta.filename` is the file-system path of that URL, and `import.meta.dirname` is the directory of that path. `dirname` has no trailing separator except when the file is at a root. A module URL that is not `file:` omits both properties.
 
 `import.meta.resolve(specifier)` resolves `specifier` with that same loader, relative to this module, and returns the absolute `file:` URL. A fragment on `specifier` stays on the returned URL. The function's name is `resolve`, its length is 1, and it is not a constructor. It converts each argument with `ToString`.

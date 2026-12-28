@@ -2818,7 +2818,8 @@ mod graph {
   }
 }
 
-/// `import.meta.url`, `filename`, `dirname`, and `resolve` for one module.
+/// `import.meta.url`, `main`, `filename`, `dirname`, and `resolve` for one
+/// module.
 ///
 /// `filename` and `dirname` are set only when `url` is a `file:` URL.
 /// `resolve` closes over `url`, so the receiver is not the base URL.
@@ -2830,6 +2831,8 @@ pub(crate) fn install_import_meta(
   if let Some(value) = v8::String::new(scope, url) {
     define_data(scope, meta, "url", value.into());
   }
+  let main = v8::Boolean::new(scope, crate::host::is_entry_module(url));
+  define_data(scope, meta, "main", main.into());
   if let Ok(path) = url_to_path(url) {
     let filename = path.to_string_lossy();
     if let Some(value) = v8::String::new(scope, &filename) {

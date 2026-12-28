@@ -487,6 +487,14 @@ pub fn entry_url() -> Option<String> {
   with(|state| state.entry_url.clone())
 }
 
+/// Whether `url` is the module this realm started with.
+pub(crate) fn is_entry_module(url: &str) -> bool {
+  with(|state| match state.kind {
+    RealmKind::Window => crate::sys::process::is_main_module(url),
+    RealmKind::DedicatedWorker => state.entry_url.as_deref() == Some(url),
+  })
+}
+
 /// The serialized origin of the entry module. An opaque origin is `"null"`.
 pub fn entry_origin() -> String {
   entry_url()

@@ -56,6 +56,10 @@ pub(crate) fn set_main_module(url: String) {
   *lock(&MAIN_MODULE) = Some(url);
 }
 
+pub(crate) fn is_main_module(url: &str) -> bool {
+  lock(&MAIN_MODULE).as_deref() == Some(url)
+}
+
 pub(crate) fn clear_exit() {
   STATUS.store(0, Ordering::SeqCst);
   EXIT.store(-1, Ordering::SeqCst);

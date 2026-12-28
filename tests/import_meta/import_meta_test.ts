@@ -241,3 +241,18 @@ Yuzuko.test("import.meta.url keeps a specifier fragment", async () => {
   const resolved = import.meta.resolve("./import_meta_fragment.ts#1");
   assert(resolved === hashed.meta, resolved);
 });
+
+Yuzuko.test("import.meta.main names the entry of the realm", async () => {
+  assert(import.meta.main === true, "the entry");
+  const imported = await import("./import_meta_main.ts");
+  assert(imported.main === false, "an imported module");
+  const worker = new Worker(
+    new URL("./import_meta_worker.ts", import.meta.url),
+    { type: "module" },
+  );
+  const seen = await new Promise<boolean[]>((resolve) => {
+    worker.onmessage = (event) => resolve(event.data);
+  });
+  worker.terminate();
+  assert(seen.join() === "true,false", `worker ${seen}`);
+});

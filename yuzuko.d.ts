@@ -28567,6 +28567,9 @@ interface ImportMeta {
    */
   url: string;
 
+  /** `true` in the entry module of the program and of a dedicated worker. */
+  main: boolean;
+
   /**
    * File-system path of `url`. A fragment is omitted.
    */
