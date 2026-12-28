@@ -448,7 +448,7 @@ fn exit(
     return;
   };
   // A test that exits fails, and the tests after it still run, as in Deno.
-  if crate::host::with(|state| state.in_test) {
+  if crate::host::with(|state| state.in_test && !state.test_may_exit) {
     let message = format!("Test case attempted to exit with exit code: {code}");
     if let Some(text) = v8::String::new(scope, &message) {
       let error = v8::Exception::error(scope, text);

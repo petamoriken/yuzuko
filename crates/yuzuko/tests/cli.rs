@@ -1668,3 +1668,21 @@ fn a_large_array_buffer_does_not_abort() {
   assert_eq!(text(&output.stdout), "alive\n", "{}", text(&output.stderr));
   let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn yuzuko_test_retries_repeats_and_relaxes_its_checks() {
+  let output = yuzuko(&["test", "-A", "tests/harness/options_test.ts"]);
+  let stdout = String::from_utf8_lossy(&output.stdout);
+  for line in [
+    "retrying | retried (attempt 1 failed)",
+    "ok | retried",
+    "ok | repeated",
+    "ok | counted",
+    "retrying | out of attempts (attempt 1 failed)",
+    "failed | out of attempts",
+    "ok | a timer is left",
+  ] {
+    assert!(stdout.contains(line), "{line}: {stdout}");
+  }
+  assert_eq!(output.status.code(), Some(7), "{stdout}");
+}

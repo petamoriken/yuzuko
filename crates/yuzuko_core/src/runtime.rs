@@ -1347,7 +1347,7 @@ fn run_test_file(
           print_line(false, &format!("ignored | {}", test.name));
           continue;
         }
-        match execute_test(scope, &test, &contexts, &origin) {
+        match execute_repeatedly(scope, &test, &contexts, &origin) {
           Ok(()) => {
             passed += 1;
             print_line(false, &format!("ok | {}", test.name));
@@ -1370,6 +1370,34 @@ fn run_test_file(
   )
 }
 
+/// Runs `test` once and `repeats` more times, giving each run `retry` more
+/// attempts.
+fn execute_repeatedly(
+  scope: &mut v8::PinScope<'_, '_>,
+  test: &RegisteredTest,
+  contexts: &v8::Global<v8::Function>,
+  origin: &str,
+) -> Result<(), RuntimeError> {
+  for _ in 0..=test.repeats {
+    let mut attempt = 0;
+    loop {
+      match execute_test(scope, test, contexts, origin) {
+        Ok(()) => break,
+        Err(error) if error.exit_code.is_none() && attempt < test.retry => {
+          attempt += 1;
+          print_line(
+            false,
+            &format!("retrying | {} (attempt {attempt} failed)", test.name),
+          );
+          print_line(true, &error.message);
+        }
+        Err(error) => return Err(error),
+      }
+    }
+  }
+  Ok(())
+}
+
 fn execute_test(
   scope: &mut v8::PinScope<'_, '_>,
   test: &RegisteredTest,
@@ -1378,6 +1406,7 @@ fn execute_test(
 ) -> Result<(), RuntimeError> {
   host::with_mut(|state| {
     state.in_test = true;
+    state.test_may_exit = !test.sanitize_exit;
     state.test_error = None;
     state.test_timers.clear();
     state.unhandled.clear();
@@ -1455,7 +1484,9 @@ fn execute_test(
     if let Some(error) = host::with_mut(|state| state.test_error.take()) {
       return Err(RuntimeError::message(error));
     }
-    if !left.is_empty() || host::queue().pending_delayed() > delayed_before {
+    if test.sanitize_ops
+      && (!left.is_empty() || host::queue().pending_delayed() > delayed_before)
+    {
       return Err(RuntimeError::message(format!(
         "{} left a timer running",
         test.name
@@ -3212,6 +3243,19 @@ fn parse_registration(
       return registration_from_object(scope, object, ignore, only);
     }
   }
+  if args.length() == 2
+    && let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(0))
+  {
+    let function = v8::Local::<v8::Function>::try_from(args.get(1))
+      .map_err(|_| "Yuzuko.test expected a function".to_string())?;
+    let name = match option(scope, options, "name") {
+      Some(name) => name.to_rust_string_lossy(scope),
+      None => function_name(scope, function)?,
+    };
+    let mut test = registered_test(scope, name, function, ignore, only);
+    read_options(scope, options, &mut test)?;
+    return Ok(test);
+  }
   if args.length() == 2 {
     let name = args.get(0).to_rust_string_lossy(scope);
     let function = v8::Local::<v8::Function>::try_from(args.get(1))
@@ -3284,6 +3328,33 @@ fn read_options(
       return Err(TIMEOUT_TYPE.to_string());
     }
     test.timeout = Some(Duration::from_millis(number as u64));
+  }
+  for (name, slot) in
+    [("retry", &mut test.retry), ("repeats", &mut test.repeats)]
+  {
+    if let Some(value) = option(scope, object, name) {
+      let number = v8::Local::<v8::Number>::try_from(value)
+        .map(|number| number.value())
+        .ok()
+        .filter(|number| {
+          number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(number)
+        })
+        .ok_or_else(|| {
+          format!("Yuzuko.test {name} must be a non-negative integer")
+        })?;
+      *slot = number as u32;
+    }
+  }
+  if let Some(value) = option(scope, object, "sanitizeOps") {
+    test.sanitize_ops = value.boolean_value(scope);
+  }
+  if let Some(value) = option(scope, object, "sanitizeExit") {
+    test.sanitize_exit = value.boolean_value(scope);
+  }
+  if option(scope, object, "sanitizeResources")
+    .is_some_and(|value| value.boolean_value(scope))
+  {
+    return Err("Yuzuko.test does not support sanitizeResources".to_string());
   }
   if let Some(value) = option(scope, object, "permissions") {
     test.permissions = read_permissions(scope, value)?;
@@ -3369,6 +3440,10 @@ fn registered_test(
     only,
     timeout: None,
     permissions: None,
+    retry: 0,
+    repeats: 0,
+    sanitize_ops: true,
+    sanitize_exit: true,
   }
 }
 

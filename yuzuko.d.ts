@@ -6008,6 +6008,41 @@ declare namespace Yuzuko {
      * @defaultValue "inherit"
      */
     permissions?: TestPermissions;
+
+    /**
+     * Attempts after a failed one. The test passes when an attempt does.
+     *
+     * @defaultValue `0`
+     */
+    retry?: number;
+
+    /**
+     * Runs after the first. Each must pass, with its own {@link retry}.
+     *
+     * @defaultValue `0`
+     */
+    repeats?: number;
+
+    /**
+     * Fails the test when it leaves a timer running.
+     *
+     * @defaultValue `true`
+     */
+    sanitizeOps?: boolean;
+
+    /**
+     * There is no resource sanitizer.
+     *
+     * @throws {@link TypeError} When `true`.
+     */
+    sanitizeResources?: boolean;
+
+    /**
+     * Makes {@link exit} throw in the test.
+     *
+     * @defaultValue `true`
+     */
+    sanitizeExit?: boolean;
   }
 
   /** The `permissions` of a {@link TestOptions}. */
@@ -6095,6 +6130,10 @@ declare namespace Yuzuko {
     fn: (t: TestContext) => void | Promise<void>,
   ): void;
   function test(definition: TestDefinition): void;
+  function test(
+    options: TestOptions & { name?: string },
+    fn: (t: TestContext) => void | Promise<void>,
+  ): void;
 
   namespace test {
     /**

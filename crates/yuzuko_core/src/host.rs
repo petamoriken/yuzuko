@@ -50,6 +50,14 @@ pub struct RegisteredTest {
   pub timeout: Option<std::time::Duration>,
   /// `None` inherits what the process has.
   pub permissions: Option<[crate::permissions::Wanted; 6]>,
+  /// Attempts after a failed one.
+  pub retry: u32,
+  /// Runs after the first, each of which must pass.
+  pub repeats: u32,
+  /// Fail for a timer left running.
+  pub sanitize_ops: bool,
+  /// Fail for `Yuzuko.exit`.
+  pub sanitize_exit: bool,
 }
 
 pub enum TimerCallback {
@@ -145,6 +153,8 @@ pub struct HostState {
   pub logs: Vec<String>,
   pub tests: Vec<RegisteredTest>,
   pub in_test: bool,
+  /// The running test has `sanitizeExit: false`.
+  pub test_may_exit: bool,
   pub test_error: Option<String>,
   pub timers: Vec<Timer>,
   /// Ids cleared while their own callback was on the stack, so that an
@@ -238,6 +248,7 @@ impl HostState {
       logs: Vec::new(),
       tests: Vec::new(),
       in_test: false,
+      test_may_exit: false,
       test_error: None,
       timers: Vec::new(),
       cleared_timers: HashSet::new(),
