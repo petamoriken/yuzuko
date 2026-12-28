@@ -264,6 +264,45 @@ pub fn connect(
   Connection { notes, commands }
 }
 
+/// The `Sec-WebSocket-Accept` of a client's key.
+#[cfg(feature = "serve")]
+pub(crate) fn accept_key(key: &str) -> String {
+  let mut data = key.as_bytes().to_vec();
+  data.extend(GUID.as_bytes());
+  crate::text::base64::encode(&Sha1::digest(&data))
+}
+
+/// Speaks WebSocket as the server on the connection `upgrade` yields. `ended`
+/// runs when the connection is over.
+#[cfg(feature = "serve")]
+pub(crate) fn accept(
+  upgrade: hyper::upgrade::OnUpgrade,
+  runtime: &tokio::runtime::Handle,
+  protocol: String,
+  ended: impl FnOnce() + Send + 'static,
+) -> Connection {
+  let notes = NoteQueue::new();
+  let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+  COMMANDS.with(|slot| slot.borrow_mut().push(commands.clone()));
+  let queued = notes.clone();
+  runtime.spawn(async move {
+    match upgrade.await {
+      Ok(upgraded) => {
+        queued.push(Note::Open { protocol });
+        let stream = hyper_util::rt::TokioIo::new(upgraded);
+        let driven =
+          drive(Role::Server, stream, Vec::new(), &mut inbox, &queued).await;
+        if driven.is_err() {
+          fail(&queued);
+        }
+      }
+      Err(_) => fail(&queued),
+    }
+    ended();
+  });
+  Connection { notes, commands }
+}
+
 pub fn is_bad_port(port: u16) -> bool {
   const BAD: &[u16] = &[
     0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77,
@@ -366,7 +405,9 @@ async fn session(
       .await
       .is_err()
   } else {
-    drive(stream, rest, &mut inbox, &notes).await.is_err()
+    drive(Role::Client, stream, rest, &mut inbox, &notes)
+      .await
+      .is_err()
   };
   if failed {
     fail(&notes);
@@ -630,7 +671,28 @@ fn find_header_end(bytes: &[u8]) -> Option<usize> {
     .map(|index| index + 4)
 }
 
+/// Which end of a connection frames are written by. A client masks what it
+/// sends, and a server does not (RFC 6455 5.1).
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+  Client,
+  #[cfg(feature = "serve")]
+  Server,
+}
+
+impl Role {
+  fn mask(self) -> Option<[u8; 4]> {
+    (self == Self::Client).then(random_mask)
+  }
+
+  /// Whether a frame from the peer of this role must be masked.
+  fn expects_mask(self) -> bool {
+    self != Self::Client
+  }
+}
+
 async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
+  role: Role,
   mut stream: S,
   rest: Vec<u8>,
   inbox: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
@@ -647,22 +709,22 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
         match command {
           Some(Command::Abort) | None => return Err(()),
           Some(Command::Text(text)) => {
-            write_data(&mut stream, 0x1, text.as_bytes()).await?;
+            write_data(role, &mut stream, 0x1, text.as_bytes()).await?;
             notes.push(Note::Flushed(text.len() as u64));
           }
           Some(Command::Binary(bytes)) => {
             let len = bytes.len() as u64;
-            write_data(&mut stream, 0x2, &bytes).await?;
+            write_data(role, &mut stream, 0x2, &bytes).await?;
             notes.push(Note::Flushed(len));
           }
           Some(Command::Blob(source)) => {
             let bytes = source.read_all().map_err(|_| ())?;
             let len = bytes.len() as u64;
-            write_data(&mut stream, 0x2, &bytes).await?;
+            write_data(role, &mut stream, 0x2, &bytes).await?;
             notes.push(Note::Flushed(len));
           }
           Some(Command::Close { code, reason }) => {
-            write_close(&mut stream, code, &reason).await?;
+            write_close(role, &mut stream, code, &reason).await?;
             sent_close = true;
           }
         }
@@ -673,10 +735,10 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
           return Err(());
         }
         incoming.extend(&buf[..read]);
-        while let Some((frame, size)) = take_frame(&incoming)? {
+        while let Some((frame, size)) = take_frame(&incoming, role)? {
           incoming.drain(..size);
           if frame.opcode >= 0x8 {
-            if control(frame, &mut stream, notes, &mut sent_close).await? {
+            if control(role, frame, &mut stream, notes, &mut sent_close).await? {
               return Ok(());
             }
             continue;
@@ -708,6 +770,7 @@ fn done_bytes(message: &Partial) -> Vec<u8> {
 }
 
 async fn control<S: AsyncWrite + Unpin>(
+  role: Role,
   frame: Frame,
   stream: &mut S,
   notes: &NoteQueue,
@@ -718,7 +781,7 @@ async fn control<S: AsyncWrite + Unpin>(
       let (code, reason) = parse_close(&frame.payload)?;
       if !*sent_close {
         let echo = (code != 1005).then_some(code);
-        write_close(stream, echo, &reason).await?;
+        write_close(role, stream, echo, &reason).await?;
       }
       notes.push(Note::Closed {
         code,
@@ -728,7 +791,7 @@ async fn control<S: AsyncWrite + Unpin>(
       Ok(true)
     }
     0x9 => {
-      write_frame(stream, 0xA, &frame.payload, true).await?;
+      write_frame(role, stream, 0xA, &frame.payload, true).await?;
       Ok(false)
     }
     0xA => Ok(false),
@@ -759,14 +822,16 @@ fn close_code_ok(code: u16) -> bool {
 }
 
 async fn write_data<S: AsyncWrite + Unpin>(
+  role: Role,
   stream: &mut S,
   opcode: u8,
   payload: &[u8],
 ) -> Result<(), ()> {
-  write_frame(stream, opcode, payload, true).await
+  write_frame(role, stream, opcode, payload, true).await
 }
 
 async fn write_close<S: AsyncWrite + Unpin>(
+  role: Role,
   stream: &mut S,
   code: Option<u16>,
   reason: &str,
@@ -776,16 +841,17 @@ async fn write_close<S: AsyncWrite + Unpin>(
     payload.extend(code.to_be_bytes());
     payload.extend(reason.as_bytes());
   }
-  write_frame(stream, 0x8, &payload, true).await
+  write_frame(role, stream, 0x8, &payload, true).await
 }
 
 async fn write_frame<S: AsyncWrite + Unpin>(
+  role: Role,
   stream: &mut S,
   opcode: u8,
   payload: &[u8],
   fin: bool,
 ) -> Result<(), ()> {
-  let frame = encode_client_frame(opcode, payload, fin, random_mask());
+  let frame = encode_frame(opcode, payload, fin, role.mask());
   stream.write_all(&frame).await.map_err(|_| ())?;
   stream.flush().await.map_err(|_| ())
 }
@@ -796,25 +862,30 @@ fn random_mask() -> [u8; 4] {
   mask
 }
 
-fn encode_client_frame(
+fn encode_frame(
   opcode: u8,
   payload: &[u8],
   fin: bool,
-  mask: [u8; 4],
+  mask: Option<[u8; 4]>,
 ) -> Vec<u8> {
   let mut frame = Vec::new();
   let head = if fin { 0x80 } else { 0 } | opcode;
   frame.push(head);
   let len = payload.len();
+  let masked = if mask.is_some() { 0x80 } else { 0 };
   if len < 126 {
-    frame.push(0x80 | len as u8);
+    frame.push(masked | len as u8);
   } else if len <= u16::MAX as usize {
-    frame.push(0x80 | 126);
+    frame.push(masked | 126);
     frame.extend((len as u16).to_be_bytes());
   } else {
-    frame.push(0x80 | 127);
+    frame.push(masked | 127);
     frame.extend((len as u64).to_be_bytes());
   }
+  let Some(mask) = mask else {
+    frame.extend_from_slice(payload);
+    return frame;
+  };
   frame.extend(mask);
   for (index, byte) in payload.iter().enumerate() {
     frame.push(byte ^ mask[index % 4]);
@@ -828,7 +899,7 @@ struct Frame {
   payload: Vec<u8>,
 }
 
-fn take_frame(bytes: &[u8]) -> Result<Option<(Frame, usize)>, ()> {
+fn take_frame(bytes: &[u8], role: Role) -> Result<Option<(Frame, usize)>, ()> {
   if bytes.len() < 2 {
     return Ok(None);
   }
@@ -842,7 +913,7 @@ fn take_frame(bytes: &[u8]) -> Result<Option<(Frame, usize)>, ()> {
     return Err(());
   }
   let masked = bytes[1] & 0x80 != 0;
-  if masked {
+  if masked != role.expects_mask() {
     return Err(());
   }
   let (len, mut offset) = match bytes[1] & 0x7F {
@@ -872,12 +943,25 @@ fn take_frame(bytes: &[u8]) -> Result<Option<(Frame, usize)>, ()> {
   if opcode >= 0x8 && (!fin || len > 125) {
     return Err(());
   }
+  let mask = if masked {
+    let Some(mask) = bytes.get(offset..offset + 4) else {
+      return Ok(None);
+    };
+    offset += 4;
+    Some(<[u8; 4]>::try_from(mask).map_err(|_| ())?)
+  } else {
+    None
+  };
   if bytes.len() < offset + len {
     return Ok(None);
   }
-  let payload = bytes[offset..offset + len].to_vec();
+  let mut payload = bytes[offset..offset + len].to_vec();
+  if let Some(mask) = mask {
+    for (index, byte) in payload.iter_mut().enumerate() {
+      *byte ^= mask[index % 4];
+    }
+  }
   offset += len;
-  let _ = masked;
   Ok(Some((
     Frame {
       fin,
@@ -1078,14 +1162,14 @@ fn outgoing_from(command: Command) -> Result<Outgoing, ()> {
   };
   Ok(match command {
     Command::Text(text) => Outgoing {
-      frame: encode_client_frame(0x1, text.as_bytes(), true, random_mask()),
+      frame: encode_frame(0x1, text.as_bytes(), true, Role::Client.mask()),
       sent: 0,
       kind: OutKind::Data(text.len() as u64),
     },
     Command::Binary(bytes) => {
       let len = bytes.len() as u64;
       Outgoing {
-        frame: encode_client_frame(0x2, &bytes, true, random_mask()),
+        frame: encode_frame(0x2, &bytes, true, Role::Client.mask()),
         sent: 0,
         kind: OutKind::Data(len),
       }
@@ -1106,7 +1190,7 @@ fn close_frame(code: Option<u16>, reason: &str) -> Vec<u8> {
     payload.extend(code.to_be_bytes());
     payload.extend(reason.as_bytes());
   }
-  encode_client_frame(0x8, &payload, true, random_mask())
+  encode_frame(0x8, &payload, true, Role::Client.mask())
 }
 
 async fn write_out<W>(
@@ -1151,7 +1235,7 @@ where
   W: AsyncWrite + Unpin,
 {
   loop {
-    let Some((frame, size)) = take_frame(flow.incoming)? else {
+    let Some((frame, size)) = take_frame(flow.incoming, Role::Client)? else {
       return Ok(false);
     };
     if frame.opcode >= 0x8 {
@@ -1227,7 +1311,7 @@ where
       Ok(true)
     }
     0x9 => {
-      let frame = encode_client_frame(0xA, &frame.payload, true, random_mask());
+      let frame = encode_frame(0xA, &frame.payload, true, Role::Client.mask());
       pongs.push_back(frame);
       Ok(false)
     }
@@ -1249,19 +1333,31 @@ fn fail(notes: &NoteQueue) {
 mod tests {
   use super::*;
 
+  #[cfg(feature = "serve")]
+  #[test]
+  fn a_server_reads_only_masked_frames() {
+    let masked = encode_frame(0x1, b"hi", true, Some([1, 2, 3, 4]));
+    let (frame, size) = take_frame(&masked, Role::Server).unwrap().unwrap();
+    assert_eq!((frame.payload.as_slice(), size), (&b"hi"[..], masked.len()));
+    assert!(take_frame(&masked[..5], Role::Server).unwrap().is_none());
+    let plain = encode_frame(0x1, b"hi", true, None);
+    assert!(take_frame(&plain, Role::Server).is_err());
+    assert!(take_frame(&plain, Role::Client).unwrap().is_some());
+  }
+
   #[test]
   fn rfc6455_frame_and_close_rules_are_enforced() {
     // A fragmented ping and a 126-byte ping are protocol errors.
-    assert!(take_frame(&[0x09, 0x00]).is_err());
+    assert!(take_frame(&[0x09, 0x00], Role::Client).is_err());
     let mut long_ping = vec![0x89, 126, 0, 126];
     long_ping.extend(vec![0u8; 126]);
-    assert!(take_frame(&long_ping).is_err());
+    assert!(take_frame(&long_ping, Role::Client).is_err());
     let mut ping = vec![0x89, 125];
     ping.extend(vec![0u8; 125]);
-    assert!(take_frame(&ping).unwrap().is_some());
+    assert!(take_frame(&ping, Role::Client).unwrap().is_some());
     // Reserved opcodes.
-    assert!(take_frame(&[0x83, 0x00]).is_err());
-    assert!(take_frame(&[0x8B, 0x00]).is_err());
+    assert!(take_frame(&[0x83, 0x00], Role::Client).is_err());
+    assert!(take_frame(&[0x8B, 0x00], Role::Client).is_err());
 
     for code in [0u16, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000] {
       let payload = code.to_be_bytes();
@@ -1399,7 +1495,9 @@ mod tests {
     let payload = b"hello";
     let mut frame = vec![0x81, payload.len() as u8];
     frame.extend(payload);
-    let (decoded, size) = take_frame(&frame).expect("frame").expect("complete");
+    let (decoded, size) = take_frame(&frame, Role::Client)
+      .expect("frame")
+      .expect("complete");
     assert_eq!(size, frame.len());
     assert!(decoded.fin);
     assert_eq!(decoded.opcode, 0x1);

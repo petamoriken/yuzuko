@@ -1919,6 +1919,25 @@ pub(crate) fn cancel_unread(
   }
 }
 
+/// The `101` response of a WebSocket handshake, which the `Response`
+/// constructor refuses to make.
+#[cfg(all(feature = "serve", feature = "socket"))]
+pub(crate) fn switching_protocols<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  headers: Vec<(String, String)>,
+) -> Result<v8::Local<'s, v8::Object>, OpError> {
+  let response = response_from_parts(
+    scope,
+    101,
+    String::new(),
+    headers,
+    None,
+    "default",
+    HeaderGuard::Response,
+  )?;
+  Ok(unsafe { yuzuko_core::op::wrap_instance(scope, response) })
+}
+
 /// What `Yuzuko.serve` sends for a `Response`.
 #[cfg(feature = "serve")]
 pub(crate) struct ServerResponse {

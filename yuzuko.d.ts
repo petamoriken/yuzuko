@@ -5132,6 +5132,26 @@ declare namespace Yuzuko {
     options: ServeOptions & { handler: ServeHandler },
   ): HttpServeServer;
 
+  /** Options for {@link upgradeWebSocket}. */
+  interface UpgradeWebSocketOptions {
+    /** The subprotocol the response names. */
+    protocol?: string;
+  }
+
+  /**
+   * Answers a WebSocket handshake that {@link serve} received. The handler
+   * returns `response`, and `socket` opens once it is sent. Present with the
+   * `http` and `socket` features.
+   *
+   * @throws {@link TypeError} When `request` is not such a handshake, has been
+   * upgraded, or `options.protocol` is not a token.
+   * @throws {@link DOMException} `NotSupportedError` for `idleTimeout`.
+   */
+  function upgradeWebSocket(
+    request: Request,
+    options?: UpgradeWebSocketOptions,
+  ): { socket: WebSocket; response: Response };
+
   /**
    * Bound HTTP server address.
    *

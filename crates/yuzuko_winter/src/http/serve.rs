@@ -47,6 +47,7 @@ struct Arrived {
   remote: SocketAddr,
   local: SocketAddr,
   body: Option<HttpBody>,
+  upgrade: Option<hyper::upgrade::OnUpgrade>,
   received: Instant,
   reply: oneshot::Sender<hyper::Response<Outgoing>>,
 }
@@ -63,6 +64,9 @@ struct Queue {
 struct Shared {
   queue: Mutex<Queue>,
   stop: watch::Sender<bool>,
+  /// WebSockets still open. The thread runs until they end.
+  #[cfg(feature = "socket")]
+  sockets: watch::Sender<usize>,
   secure: bool,
 }
 
@@ -98,6 +102,8 @@ struct Exchange {
   sent: Option<oneshot::Receiver<()>>,
   stream: Option<v8::Global<v8::Object>>,
   span: Option<telemetry::ServerSpan>,
+  #[cfg(feature = "socket")]
+  upgradable: Option<Upgradable>,
 }
 
 impl Drop for Exchange {
@@ -196,13 +202,25 @@ fn latin1(bytes: &[u8]) -> String {
   bytes.iter().map(|&byte| char::from(byte)).collect()
 }
 
+/// What `upgradeWebSocket` needs of a request that asks to be one.
+#[cfg(feature = "socket")]
+struct Upgradable {
+  request: v8::Global<v8::Object>,
+  url: String,
+  key: String,
+  upgrade: hyper::upgrade::OnUpgrade,
+  shared: Arc<Shared>,
+}
+
 async fn request(
   shared: Arc<Shared>,
-  request: hyper::Request<Incoming>,
+  mut request: hyper::Request<Incoming>,
   remote: SocketAddr,
   local: SocketAddr,
 ) -> Result<hyper::Response<Outgoing>, Infallible> {
   let received = Instant::now();
+  let upgrade =
+    asks_web_socket(&request).then(|| hyper::upgrade::on(&mut request));
   let (parts, incoming) = request.into_parts();
   let body = (!incoming.is_end_stream()).then(|| {
     let body = HttpBody::new(Arc::new(AtomicBool::new(false)));
@@ -236,6 +254,7 @@ async fn request(
     remote,
     local,
     body,
+    upgrade,
     received,
     reply,
   };
@@ -253,6 +272,26 @@ async fn request(
 /// The guard `wait_for` returns must not live across another await.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
   let _ = stop.wait_for(|stop| *stop).await;
+}
+
+/// Whether an HTTP/1.1 request is a WebSocket opening handshake.
+fn asks_web_socket(request: &hyper::Request<Incoming>) -> bool {
+  let headers = request.headers();
+  let lists = |name, wanted: &str| {
+    headers.get_all(name).iter().any(|value| {
+      value.to_str().is_ok_and(|value| {
+        value
+          .split(',')
+          .any(|item| item.trim().eq_ignore_ascii_case(wanted))
+      })
+    })
+  };
+  request.method() == hyper::Method::GET
+    && request.version() == hyper::Version::HTTP_11
+    && lists(hyper::header::UPGRADE, "websocket")
+    && lists(hyper::header::CONNECTION, "upgrade")
+    && lists(hyper::header::SEC_WEBSOCKET_VERSION, "13")
+    && headers.contains_key(hyper::header::SEC_WEBSOCKET_KEY)
 }
 
 async fn connection(
@@ -354,6 +393,11 @@ fn spawn_server(
         }
       });
       shared.push(|queue| queue.over = true);
+      #[cfg(feature = "socket")]
+      runtime.block_on(async {
+        let mut open = shared.sockets.subscribe();
+        let _ = open.wait_for(|open| *open == 0).await;
+      });
     })?;
   Ok(handle)
 }
@@ -376,6 +420,67 @@ fn server_config(cert: &str, key: &str) -> Result<Arc<ServerConfig>, OpError> {
     .map_err(|_| OpError::type_(KEY))?;
   config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
   Ok(Arc::new(config))
+}
+
+/// A WebSocket that `upgradeWebSocket` started.
+#[cfg(feature = "socket")]
+pub struct UpgradedSocket<'s> {
+  pub connection: crate::http::websocket::Connection,
+  pub url: String,
+  /// The `101` response the handler has to return.
+  pub response: v8::Local<'s, v8::Object>,
+}
+
+/// Answers the opening handshake of `request`, which `serve` received.
+#[cfg(feature = "socket")]
+pub fn upgrade_web_socket<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  request: v8::Local<v8::Value>,
+  protocol: Option<String>,
+) -> Result<UpgradedSocket<'s>, OpError> {
+  const NOT: &str = "The request is not a WebSocket handshake that serve received, or it has been upgraded.";
+  if let Some(protocol) = &protocol
+    && !crate::http::websocket::valid_protocol(protocol)
+  {
+    return Err(OpError::type_("The protocol is not a token."));
+  }
+  let request = v8::Local::<v8::Object>::try_from(request)
+    .map_err(|_| OpError::type_(NOT))?;
+  let wanted = v8::Global::new(scope, request);
+  let taken = EXCHANGES.with(|exchanges| {
+    exchanges.borrow_mut().values_mut().find_map(|exchange| {
+      if exchange.upgradable.as_ref()?.request != wanted {
+        return None;
+      }
+      Some((exchange.upgradable.take()?, exchange.runtime.clone()))
+    })
+  });
+  let (upgradable, runtime) = taken.ok_or_else(|| OpError::type_(NOT))?;
+  let mut headers = vec![
+    (String::from("upgrade"), String::from("websocket")),
+    (String::from("connection"), String::from("Upgrade")),
+    (
+      String::from("sec-websocket-accept"),
+      crate::http::websocket::accept_key(&upgradable.key),
+    ),
+  ];
+  if let Some(protocol) = &protocol {
+    headers.push((String::from("sec-websocket-protocol"), protocol.clone()));
+  }
+  let response = crate::http::fetch::switching_protocols(scope, headers)?;
+  let shared = upgradable.shared;
+  shared.sockets.send_modify(|open| *open += 1);
+  let connection = crate::http::websocket::accept(
+    upgradable.upgrade,
+    &runtime,
+    protocol.unwrap_or_default(),
+    move || shared.sockets.send_modify(|open| *open -= 1),
+  );
+  Ok(UpgradedSocket {
+    connection,
+    url: upgradable.url,
+    response,
+  })
 }
 
 // ---- The host functions `serve.js` calls ----
@@ -445,6 +550,8 @@ fn start_server<'s>(
     queue: Mutex::default(),
     stop: watch::Sender::new(false),
     secure,
+    #[cfg(feature = "socket")]
+    sockets: watch::Sender::new(0),
   });
   let runtime =
     spawn_server(Arc::clone(&shared), listener, tls).map_err(|_| failed())?;
@@ -579,6 +686,12 @@ fn item<'s>(
     tracestate: header("tracestate"),
     parent,
   });
+  #[cfg(feature = "socket")]
+  let asked = arrived.upgrade.zip(header("sec-websocket-key"));
+  #[cfg(feature = "socket")]
+  let socket_url = format!("ws{}", &url["http".len()..]);
+  #[cfg(not(feature = "socket"))]
+  let _ = arrived.upgrade;
   let stream = arrived
     .body
     .map(|body| crate::http::fetch::incoming_stream(scope, body));
@@ -589,6 +702,14 @@ fn item<'s>(
     arrived.headers,
     stream.clone(),
   )?;
+  #[cfg(feature = "socket")]
+  let upgradable = asked.map(|(upgrade, key)| Upgradable {
+    request: v8::Global::new(scope, request),
+    url: socket_url,
+    key,
+    upgrade,
+    shared: Arc::clone(&server.shared),
+  });
   let rid = next_id();
   EXCHANGES.with(|exchanges| {
     exchanges.borrow_mut().insert(
@@ -600,6 +721,8 @@ fn item<'s>(
         sent: None,
         stream,
         span,
+        #[cfg(feature = "socket")]
+        upgradable,
       },
     )
   });

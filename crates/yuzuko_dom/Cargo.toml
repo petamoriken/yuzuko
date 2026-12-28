@@ -9,6 +9,7 @@ publish.workspace = true
 default = ["fetch", "socket", "window"]
 fetch = ["yuzuko_winter/fetch"]
 socket = ["yuzuko_winter/socket"]
+serve = ["yuzuko_winter/serve"]
 window = []
 
 [dependencies]

@@ -44,6 +44,16 @@ pub use message::message_port_count;
 
 use std::sync::Once;
 
+/// Adds `Yuzuko.upgradeWebSocket`. Like `yuzuko_winter::register_serve`, it
+/// follows the window extension.
+#[cfg(all(feature = "serve", feature = "socket"))]
+pub fn register_serve() {
+  static ONCE: Once = Once::new();
+  ONCE.call_once(|| {
+    yuzuko_core::add_extension(&net::websocket::install_upgrade);
+  });
+}
+
 pub fn register() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {

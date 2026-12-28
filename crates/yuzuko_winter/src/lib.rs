@@ -84,6 +84,9 @@ pub fn register_serve() {
   });
 }
 
+#[cfg(all(feature = "serve", feature = "socket"))]
+pub use http::serve::{UpgradedSocket, upgrade_web_socket};
+
 pub fn register() {
   static ONCE: Once = Once::new();
   ONCE.call_once(|| {

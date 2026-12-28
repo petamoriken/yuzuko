@@ -300,6 +300,81 @@ impl CloseEvent {
   }
 }
 
+/// `Yuzuko.upgradeWebSocket(request, options)`, as
+/// `Deno.upgradeWebSocket`.
+#[cfg(feature = "serve")]
+fn upgrade_web_socket(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  match upgrade(scope, &args) {
+    Ok(value) => ret.set(value.into()),
+    Err(error) => yuzuko_core::op::OpException::throw(error, scope),
+  }
+}
+
+#[cfg(feature = "serve")]
+fn upgrade<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<v8::Local<'s, v8::Object>, OpError> {
+  let mut protocol = None;
+  if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(1)) {
+    let failed = || OpError::type_("The options could not be read.");
+    let idle = options
+      .get(scope, key(scope, "idleTimeout").into())
+      .ok_or_else(failed)?;
+    if !idle.is_undefined() {
+      return Err(OpError::dom(
+        "NotSupportedError",
+        "upgradeWebSocket does not support idleTimeout.",
+      ));
+    }
+    let value = options
+      .get(scope, key(scope, "protocol").into())
+      .ok_or_else(failed)?;
+    if !value.is_undefined() {
+      protocol = Some(yuzuko_core::rust_string(scope, value));
+    }
+  }
+  let upgraded =
+    yuzuko_winter::upgrade_web_socket(scope, args.get(0), protocol)?;
+  let socket = WebSocket {
+    base: EventTarget::new(),
+    id: NEXT.fetch_add(1, Ordering::Relaxed),
+    url: upgraded.url,
+    ready: Cell::new(CONNECTING),
+    protocol: RefCell::new(String::new()),
+    buffered: Cell::new(0),
+    binary_blob: Cell::new(true),
+    connection: RefCell::new(Some(upgraded.connection)),
+  };
+  let object = unsafe { yuzuko_core::op::wrap_instance(scope, socket) };
+  let host = unsafe { host_ref::<WebSocket>(scope, object) }
+    .ok_or_else(|| OpError::type_("The socket could not be created."))?;
+  // `new` did not run, so the construct hook is run here.
+  let socket = host.get();
+  LIVE.with(|live| live.insert(scope, socket.id, object, ()));
+  if let Some(connection) = socket.connection.borrow().clone() {
+    arm(socket.id, connection.notes);
+  }
+  let result = v8::Object::new(scope);
+  let name = key(scope, "socket");
+  result.create_data_property(scope, name.into(), object.into());
+  let name = key(scope, "response");
+  result.create_data_property(scope, name.into(), upgraded.response.into());
+  Ok(result)
+}
+
+#[cfg(feature = "serve")]
+pub(crate) fn install_upgrade(scope: &mut v8::PinScope) {
+  let yuzuko = yuzuko_core::namespace(scope, "Yuzuko");
+  let function = yuzuko_core::op::function(scope, upgrade_web_socket);
+  let name = key(scope, "upgradeWebSocket");
+  yuzuko.set(scope, name.into(), function.into());
+}
+
 pub(crate) fn install(scope: &mut v8::PinScope) {
   CloseEvent::install(scope);
   WebSocket::install(scope);

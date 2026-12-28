@@ -5240,6 +5240,16 @@ The returned object has:
 
 `serve` needs `net` for the address, and records an OpenTelemetry server span as `listenHttp` does.
 
+### upgradeWebSocket
+
+With `socket` as well as `http`, `Yuzuko.upgradeWebSocket(request, options)` returns `{ socket, response }`, as `Deno.upgradeWebSocket`. `request` is one that `serve` received as an HTTP/1.1 WebSocket opening handshake, and it can be upgraded once. Anything else throws `TypeError`.
+
+The handler returns `response`, the `101` answer. `socket` is a `WebSocket` that opens once that answer is sent, and fires `error` and `close` when the handler answers something else.
+
+`options.protocol` is the subprotocol the answer names, and has to be a token. `options.idleTimeout` throws `NotSupportedError`: the server sends no ping and drops no idle connection. No extension is negotiated, and a message is at most 16 MiB.
+
+`server.shutdown()` does not close an upgraded socket. It stays open until one side closes it.
+
 ### listenHttp options
 
 `listenHttp(options)` binds a TCP socket and returns the `HttpServer`. It has length 0.

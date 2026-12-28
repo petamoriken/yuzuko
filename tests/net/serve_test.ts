@@ -245,3 +245,74 @@ Yuzuko.test("serve keeps answering after unref and ref", async () => {
   await server.shutdown();
   await server.shutdown();
 });
+
+Yuzuko.test("upgradeWebSocket talks to a WebSocket", async () => {
+  const closed = Promise.withResolvers<[number, string]>();
+  const server = Yuzuko.serve(quiet, (request) => {
+    const { socket, response } = Yuzuko.upgradeWebSocket(request, {
+      protocol: "echo",
+    });
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => socket.send("ready");
+    socket.onmessage = (event) => socket.send(event.data);
+    socket.onclose = (event) => closed.resolve([event.code, event.reason]);
+    return response;
+  });
+  const client = new WebSocket(`ws://127.0.0.1:${server.addr.port}/`, "echo");
+  client.binaryType = "arraybuffer";
+  const message = () =>
+    new Promise<MessageEvent>((resolve) => client.onmessage = resolve);
+  equals((await message()).data, "ready");
+  equals(client.protocol, "echo");
+  client.send("text ✓");
+  equals((await message()).data, "text ✓");
+  const large = new Uint8Array(200_000).fill(3);
+  client.send(large);
+  const echoed = new Uint8Array((await message()).data);
+  equals(echoed.length, large.length);
+  assert(echoed.every((byte) => byte === 3));
+  client.close(4000, "bye");
+  equals(await closed.promise, [4000, "bye"]);
+  await server.shutdown();
+});
+
+Yuzuko.test("an open WebSocket outlives the server's shutdown", async () => {
+  const sockets: WebSocket[] = [];
+  const server = Yuzuko.serve(quiet, (request) => {
+    const { socket, response } = Yuzuko.upgradeWebSocket(request);
+    socket.onmessage = (event) => socket.send(`still ${event.data}`);
+    sockets.push(socket);
+    return response;
+  });
+  const client = new WebSocket(`ws://127.0.0.1:${server.addr.port}/`);
+  await new Promise((resolve) => client.onopen = resolve);
+  await server.shutdown();
+  client.send("here");
+  const event = await new Promise<MessageEvent>((resolve) =>
+    client.onmessage = resolve
+  );
+  equals(event.data, "still here");
+  const gone = new Promise((resolve) => client.onclose = resolve);
+  sockets[0]!.close();
+  await gone;
+});
+
+Yuzuko.test("upgradeWebSocket refuses what is not a handshake", async () => {
+  const names: string[] = [];
+  const attempt = (call: () => unknown) => {
+    try {
+      call();
+      names.push("none");
+    } catch (error) {
+      names.push((error as Error).name);
+    }
+  };
+  const server = Yuzuko.serve(quiet, (request) => {
+    attempt(() => Yuzuko.upgradeWebSocket(request));
+    return new Response();
+  });
+  await fetch(url(server));
+  attempt(() => Yuzuko.upgradeWebSocket(new Request("http://a/")));
+  equals(names, ["TypeError", "TypeError"]);
+  await server.shutdown();
+});
