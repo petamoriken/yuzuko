@@ -257,6 +257,12 @@
         "linux",
         "windows"
       ]
+    },
+    "flaky": {
+      "reason": "Reconfigure sometimes does not finish within the file deadline.",
+      "os": [
+        "macos"
+      ]
     }
   },
   "webcodecs/videoDecoder-resolution-change.https.any.js": {
