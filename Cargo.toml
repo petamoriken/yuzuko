@@ -149,6 +149,11 @@ opt-level = 3
 [profile.dev.package.jxl-grid]
 opt-level = 3
 
+# naga skips to each new expression from the start of its arena, which at
+# opt-level 0 takes seconds for a shader of a few thousand statements.
+[profile.dev.package.naga]
+opt-level = 3
+
 # rav1d without assembly is too slow at opt-level 0 for a decoded frame. Its
 # debug assertions and overflow checks still cost about 35 ms on a 960x540
 # frame at opt-level 3, which drops examples/player.ts below its frame rate.
