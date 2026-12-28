@@ -1089,7 +1089,7 @@ fn console_inspects_host_instances() {
   assert!(request.contains("redirect: \"follow\""), "{request}");
   assert!(request.contains("https://example.com"), "{request}");
   assert!(request.contains("Headers"), "{request}");
-  assert!(request.contains("cache: \"no-store\""), "{request}");
+  assert!(request.contains("cache: \"default\""), "{request}");
   assert!(request.contains("duplex: \"half\""), "{request}");
   assert!(request.contains("signal: AbortSignal {"), "{request}");
   assert!(request.contains("body: null"), "{request}");
