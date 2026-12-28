@@ -1497,6 +1497,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - AV1 hardware decode was not executed on a VA-API device: the Linux hosts used here, including WSL, expose none.
 - `hardwareAcceleration: "prefer-software"` selects rav1d and does not select a software H.264 decoder.
 - A frame the selected AV1 decoder rejects fails that decode and does not switch decoders.
+- A corrupt AV1 bitstream that rav1d decodes can abort the process. rav1d 1.1.0 unwraps a missing value inside a C ABI function, which cannot unwind, so the runtime cannot turn it into an exception. This affects AVIF images and `VideoDecoder`. The runtime does not patch rav1d and expects an upstream fix.
 - AVIF stays on rav1d at profiles 0–2 and 8, 10, and 12 bits, including 4:2:0, 4:2:2, 4:4:4, and monochrome.
 - `configure` accepts AV1 profiles 0, 1, and 2 at 8, 10, and 12 bits, including monochrome, 4:2:2, and 4:4:4.
 - Hardware AV1 is profile 0 at 8-bit or 10-bit 4:2:0, not monochrome, when that session opens.
