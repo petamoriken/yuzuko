@@ -155,7 +155,9 @@ fn report_error(
     rust_string(scope, value)
   };
   let line = format!("reported error: {text}");
-  let fields = crate::telemetry::exception_fields(scope, value);
+  let Some(fields) = crate::telemetry::exception_fields(scope, value) else {
+    return;
+  };
   let context = crate::telemetry::read_context(scope);
   crate::telemetry::emit_log(
     crate::telemetry::LogSeverity::Error,

@@ -204,15 +204,18 @@ pub fn emit_log(
 
 /// `exception.type`, `exception.message`, and `exception.stacktrace` for a
 /// native error. A throwing getter yields no fields.
+///
+/// Returns `None` when a getter was interrupted because the script is ending.
+/// The caller must not run any more of the script.
 pub fn exception_fields(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
-) -> Vec<LogField> {
+) -> Option<Vec<LogField>> {
   if !value.is_native_error() {
-    return Vec::new();
+    return Some(Vec::new());
   }
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
-    return Vec::new();
+    return Some(Vec::new());
   };
   let type_name = object.get_constructor_name().to_rust_string_lossy(scope);
   let type_name = if type_name.is_empty() {
@@ -221,10 +224,10 @@ pub fn exception_fields(
     type_name
   };
   let Ok(message) = property_string(scope, object, "message") else {
-    return Vec::new();
+    return (!crate::op::keep_terminating(scope)).then(Vec::new);
   };
   let Ok(stack) = property_string(scope, object, "stack") else {
-    return Vec::new();
+    return (!crate::op::keep_terminating(scope)).then(Vec::new);
   };
   let mut fields = vec![
     LogField {
@@ -242,7 +245,7 @@ pub fn exception_fields(
       value: LogValue::Text(stack),
     });
   }
-  fields
+  Some(fields)
 }
 
 fn property_string(

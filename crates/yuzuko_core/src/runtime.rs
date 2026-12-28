@@ -1477,7 +1477,9 @@ fn rejected(
   let text = modules::exception_stack(scope, reason).unwrap_or_else(|| {
     crate::js::rust_string_or(scope, reason, "promise rejected")
   });
-  let fields = crate::telemetry::exception_fields(scope, reason);
+  let Some(fields) = crate::telemetry::exception_fields(scope, reason) else {
+    return Err(RuntimeError::terminated());
+  };
   let context = crate::telemetry::read_context(scope);
   crate::telemetry::emit_log(
     LogSeverity::Error,
@@ -3017,7 +3019,7 @@ fn console_emit(
   severity: LogSeverity,
 ) -> Result<(), ()> {
   let fields = if start == 0 && args.length() == 1 {
-    crate::telemetry::exception_fields(scope, args.get(0))
+    crate::telemetry::exception_fields(scope, args.get(0)).ok_or(())?
   } else {
     Vec::new()
   };

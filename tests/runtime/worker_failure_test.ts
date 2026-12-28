@@ -7,6 +7,9 @@ for (
     "headers",
     "reportError",
     "console",
+    "consoleError",
+    "reportErrorStack",
+    "rejection",
     "structuredClone",
     "digest",
   ]
@@ -22,6 +25,10 @@ for (
     await sleep(100);
     const count = Atomics.load(flags, 1);
     await sleep(50);
+    const calls = Atomics.load(flags, 0);
+    if (calls !== 1) {
+      throw new Error(`the hook ran ${calls} times`);
+    }
     if (Atomics.load(flags, 1) !== count) {
       throw new Error("the worker is still running");
     }

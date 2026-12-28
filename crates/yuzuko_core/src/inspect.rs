@@ -187,6 +187,8 @@ fn type_error(scope: &mut v8::PinScope, message: &str) -> Thrown {
 /// pending-exception accessor, so the caught value is read at the call.
 macro_rules! stash_exception {
   ($tc:ident) => {{
+    // Callers may swallow the result, and `terminate()` must survive that.
+    crate::op::keep_terminating($tc);
     if let Some(exception) = $tc.exception() {
       Thrown(v8::Global::new($tc, exception))
     } else {
@@ -575,11 +577,12 @@ fn named_global(
   let global = crate::js::global(scope);
   let key = v8_str(scope, name);
   v8::tc_scope!(let tc, scope);
-  let value = global.get(tc, key.into())?;
-  if tc.exception().is_some() {
+  let value = global.get(tc, key.into());
+  if tc.has_caught() {
+    crate::op::keep_terminating(tc);
     return None;
   }
-  let object = v8::Local::<v8::Object>::try_from(value).ok()?;
+  let object = v8::Local::<v8::Object>::try_from(value?).ok()?;
   Some(v8::Global::new(tc, object))
 }
 
@@ -624,8 +627,13 @@ fn call_brand_string(
 ) -> Option<String> {
   let function = v8::Local::new(scope, function);
   v8::tc_scope!(let tc, scope);
-  let result = function.call(tc, receiver, &[])?;
-  if tc.exception().is_some() || !result.is_string() {
+  let result = function.call(tc, receiver, &[]);
+  if tc.has_caught() {
+    crate::op::keep_terminating(tc);
+    return None;
+  }
+  let result = result?;
+  if !result.is_string() {
     return None;
   }
   Some(result.to_rust_string_lossy(tc))
@@ -1474,7 +1482,11 @@ fn format_raw(
   let has_iterator = {
     let symbol = v8::Symbol::get_iterator(scope);
     v8::tc_scope!(let tc, scope);
-    object.has(tc, symbol.into()).unwrap_or(false)
+    let has = object.has(tc, symbol.into());
+    if tc.has_caught() {
+      crate::op::keep_terminating(tc);
+    }
+    has.unwrap_or(false)
   };
   if has_iterator || constructor.is_none() {
     generic = false;
@@ -1796,10 +1808,13 @@ fn to_string_tag(
   let symbol = v8::Symbol::get_to_string_tag(scope);
   let tag = {
     v8::tc_scope!(let tc, scope);
-    match object.get(tc, symbol.into()) {
-      Some(value) if value.is_string() => Some(value.to_rust_string_lossy(tc)),
-      _ => None,
+    let value = object.get(tc, symbol.into());
+    if tc.has_caught() {
+      crate::op::keep_terminating(tc);
     }
+    value
+      .filter(|value| value.is_string())
+      .map(|value| value.to_rust_string_lossy(tc))
   };
   tag.unwrap_or_default()
 }
@@ -1853,11 +1868,12 @@ fn ordinary_instance(
     crate::host::with(|state| state.ordinary_has_instance.clone())?;
   let function = v8::Local::new(scope, function);
   v8::tc_scope!(let tc, scope);
-  let result = function.call(tc, constructor.into(), &[value])?;
-  if tc.exception().is_some() {
+  let result = function.call(tc, constructor.into(), &[value]);
+  if tc.has_caught() {
+    crate::op::keep_terminating(tc);
     return None;
   }
-  Some(result.is_true())
+  Some(result?.is_true())
 }
 
 fn own_constructor(
@@ -2450,7 +2466,11 @@ fn format_error(
   let has_cause = {
     let key = v8_str(scope, "cause");
     v8::tc_scope!(let tc, scope);
-    error.has(tc, key.into()).unwrap_or(false)
+    let has = error.has(tc, key.into());
+    if tc.has_caught() {
+      crate::op::keep_terminating(tc);
+    }
+    has.unwrap_or(false)
   };
   if has_cause
     && !keys
@@ -2502,9 +2522,11 @@ fn swallowed_get(
 
   {
     v8::tc_scope!(let tc, scope);
-    object
-      .get(tc, key.into())
-      .map(|value| v8::Global::new(tc, value))
+    let value = object.get(tc, key.into());
+    if value.is_none() {
+      crate::op::keep_terminating(tc);
+    }
+    value.map(|value| v8::Global::new(tc, value))
   }
 }
 
@@ -2581,7 +2603,10 @@ fn function_name(
     match object.get(tc, key.into()) {
       Some(value) if value.is_string() => Ok(value.to_rust_string_lossy(tc)),
       Some(_) => Ok(String::new()),
-      None => Err(()),
+      None => {
+        crate::op::keep_terminating(tc);
+        Err(())
+      }
     }
   };
   if let Ok(name) = read {
@@ -2624,8 +2649,11 @@ fn class_base(
       let super_name = {
         v8::tc_scope!(let tc, scope);
         let key = v8_str(tc, "name");
-        prototype
-          .get(tc, key.into())
+        let name = prototype.get(tc, key.into());
+        if tc.has_caught() {
+          crate::op::keep_terminating(tc);
+        }
+        name
           .filter(|value| value.is_string())
           .map(|value| value.to_rust_string_lossy(tc))
           .unwrap_or_default()
@@ -3134,6 +3162,9 @@ fn group_array_elements(
         v8::tc_scope!(let tc, scope);
         for index in 0..output.len() {
           let element = object.get_index(tc, index as u32);
+          if tc.has_caught() {
+            crate::op::keep_terminating(tc);
+          }
           let numeric = element
             .map(|element| element.is_number() || element.is_big_int())
             .unwrap_or(false);

@@ -4,8 +4,11 @@
 
 #![allow(dead_code)]
 
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 fn workspace() -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -20,6 +23,43 @@ struct Suite<'a> {
 
 const ALL: &[&str] = &["-A"];
 
+/// A program that does not exit fails here and is not waited for.
+const SUITE_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn output_within(mut command: Command, limit: Duration) -> Output {
+  let mut child = command
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("spawn yuzuko");
+  let stdout = drain(child.stdout.take().expect("stdout"));
+  let stderr = drain(child.stderr.take().expect("stderr"));
+  let deadline = Instant::now() + limit;
+  let status = loop {
+    if let Some(status) = child.try_wait().expect("wait for yuzuko") {
+      break status;
+    }
+    if Instant::now() >= deadline {
+      child.kill().expect("kill yuzuko");
+      break child.wait().expect("wait for yuzuko");
+    }
+    thread::sleep(Duration::from_millis(20));
+  };
+  Output {
+    status,
+    stdout: stdout.join().expect("read stdout"),
+    stderr: stderr.join().expect("read stderr"),
+  }
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+  thread::spawn(move || {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes).expect("read from yuzuko");
+    bytes
+  })
+}
+
 fn run(suite: Suite<'_>) {
   let mut command = Command::new(env!("CARGO_BIN_EXE_yuzuko"));
   command
@@ -32,7 +72,7 @@ fn run(suite: Suite<'_>) {
   for (key, value) in suite.env {
     command.env(key, value);
   }
-  let output = command.output().expect("spawn yuzuko");
+  let output = output_within(command, SUITE_TIMEOUT);
   let stdout = String::from_utf8_lossy(&output.stdout);
   let stderr = String::from_utf8_lossy(&output.stderr);
   assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
@@ -372,7 +412,7 @@ fn deep_input() {
 
 #[test]
 fn worker_failure() {
-  simple("runtime/worker_failure_test.ts", 6);
+  simple("runtime/worker_failure_test.ts", 9);
 }
 
 #[test]

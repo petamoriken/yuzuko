@@ -2,7 +2,8 @@
 // lands inside the host. The counter only moves if the script goes on.
 onmessage = ({ data: { flags, name } }) => {
   const block = () => {
-    Atomics.store(flags, 0, 1);
+    // Counted, so that a second call after the termination is seen.
+    Atomics.add(flags, 0, 1);
     for (;;) {
       // Until terminated.
     }
@@ -22,6 +23,18 @@ onmessage = ({ data: { flags, name } }) => {
       }),
     console: () =>
       console.log(Object.defineProperty(new Error(), "stack", { get: block })),
+    consoleError: () => {
+      const error = new Error();
+      Object.defineProperty(error, "message", { get: block });
+      Object.defineProperty(error, "stack", { get: block });
+      console.log(error);
+    },
+    reportErrorStack: () =>
+      reportError(Object.defineProperty(new Error(), "stack", { get: block })),
+    rejection: () =>
+      Promise.reject(
+        Object.defineProperty(new Error(), "stack", { get: block }),
+      ),
     structuredClone: () =>
       structuredClone({
         get a() {
@@ -40,6 +53,8 @@ onmessage = ({ data: { flags, name } }) => {
   } catch {
     // A swallowed termination arrives here.
   }
+  // A rejection is reported only after the handler returns.
+  if (name === "rejection") return;
   for (;;) {
     Atomics.add(flags, 1, 1);
   }
