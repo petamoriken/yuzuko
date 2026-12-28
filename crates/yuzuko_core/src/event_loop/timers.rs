@@ -16,6 +16,8 @@ pub fn install(scope: &mut v8::PinScope) {
   js::set_function(scope, global, "clearTimeout", clear_timer);
   js::set_function(scope, global, "setInterval", set_interval);
   js::set_function(scope, global, "clearInterval", clear_timer);
+  js::set_function(scope, global, "setImmediate", set_immediate);
+  js::set_function(scope, global, "clearImmediate", clear_timer);
 }
 
 /// Referenced `setTimeout` and `setInterval` timers. Host timers use a
@@ -268,6 +270,26 @@ fn set_interval(
   schedule(scope, &args, true, &mut ret);
 }
 
+/// Node's `setImmediate`: a timer without a delay or the nested-timer clamp.
+fn set_immediate(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let Ok(function) = v8::Local::<v8::Function>::try_from(args.get(0)) else {
+    js::throw_type(scope, "setImmediate requires a function");
+    return;
+  };
+  let extra: Vec<_> = (1..args.length()).map(|index| args.get(index)).collect();
+  let id = enqueue_function(scope, function, 0.0, &extra, 0);
+  host::with_mut(|state| {
+    if state.in_test {
+      state.test_timers.insert(id);
+    }
+  });
+  ret.set(v8::Integer::new(scope, id).into());
+}
+
 fn clear_timer(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
@@ -454,7 +476,8 @@ pub fn schedule_callback(
   };
   let nesting = host::with(|state| state.timer_nesting);
   let delay = clamp_delay(requested, nesting);
-  enqueue_function(scope, function, delay, extra);
+  let nesting = nesting.saturating_add(1);
+  enqueue_function(scope, function, delay, extra, nesting);
 }
 
 /// Schedules `function` without the nested-timer clamp.
@@ -472,7 +495,8 @@ pub fn schedule_animation_callback(
   } else {
     0.0
   };
-  enqueue_function(scope, function, delay_ms, &[]);
+  let nesting = host::with(|state| state.timer_nesting).saturating_add(1);
+  enqueue_function(scope, function, delay_ms, &[], nesting);
 }
 
 fn capture_continuation(
@@ -489,7 +513,8 @@ fn enqueue_function(
   function: v8::Local<v8::Function>,
   delay_ms: f64,
   extra: &[v8::Local<v8::Value>],
-) {
+  nesting: u32,
+) -> i32 {
   let args = extra
     .iter()
     .copied()
@@ -507,9 +532,10 @@ fn enqueue_function(
       args,
       owner,
       continuation,
-      nesting: state.timer_nesting.saturating_add(1),
+      nesting,
     });
-  });
+    id
+  })
 }
 
 fn schedule(

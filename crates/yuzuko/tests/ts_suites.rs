@@ -107,6 +107,11 @@ fn job_pool() {
 }
 
 #[test]
+fn immediate() {
+  simple("runtime/immediate_test.ts", 3);
+}
+
+#[test]
 #[cfg(feature = "fs")]
 fn frozen_records() {
   simple("runtime/frozen_records_test.ts", 5);

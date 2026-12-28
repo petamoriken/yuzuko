@@ -217,6 +217,11 @@ When one registered observer's buffer is empty, later observers in the same task
 - There is no `onlanguagechange`.
 - `onoffline` and `ononline` on a dedicated worker stay `null`, and the main realm does not have those attributes.
 
+### `setImmediate` and `clearImmediate`
+
+- They are globals, as in Node.js and Deno, and no web standard has them.
+- `setImmediate` returns a number, not an object, and takes a function only.
+
 ## Window and input
 
 ### `matchMedia`

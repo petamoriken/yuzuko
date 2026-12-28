@@ -156,7 +156,7 @@ These names are compiled into every build. They are not Cargo features.
 - `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`
 - `AbortController`, `AbortSignal`
 - `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `DOMRectList`, `DOMMatrix`, and `DOMMatrixReadOnly`
-- `atob`, `btoa`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`, `reportError`, `structuredClone`, `postMessage`, `performance`, `console`, `crossOriginIsolated`, `navigator.userAgent`, `navigator.language`, `navigator.languages`, `navigator.hardwareConcurrency`
+- `atob`, `btoa`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate`, `queueMicrotask`, `reportError`, `structuredClone`, `postMessage`, `performance`, `console`, `crossOriginIsolated`, `navigator.userAgent`, `navigator.language`, `navigator.languages`, `navigator.hardwareConcurrency`
 - `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `URLPattern`, `Blob`, `File`
 - Streams, `FormData`, `CompressionStream`, `DecompressionStream`
 - `Crypto`, `CryptoKey`, `SubtleCrypto`
@@ -542,7 +542,9 @@ With `child`, `Yuzuko.kill(pid, signo)` sends a signal, `"SIGTERM"` by default, 
 
 ### Timer referencing
 
-`Yuzuko.refTimer(id)` and `Yuzuko.unrefTimer(id)` take the number returned by `setTimeout` or `setInterval`. Both have length 1. Extra arguments are ignored. Calling either with `new` throws.
+`setImmediate(callback, ...args)` and `clearImmediate(id)` are those of Node.js, and are on `globalThis` although no web standard has them. The callback runs in a later turn without a delay, and nested calls are not held to 4 milliseconds. The id is a number from the same series as the timer ids, so `clearTimeout` also cancels it.
+
+`Yuzuko.refTimer(id)` and `Yuzuko.unrefTimer(id)` take the number returned by `setTimeout`, `setInterval`, or `setImmediate`. Both have length 1. Extra arguments are ignored. Calling either with `new` throws.
 
 The id is converted with ToInt32. A value that does not convert, a non-positive id, or an id that is not a pending timer does nothing and does not throw.
 
@@ -4108,7 +4110,7 @@ The baseline is the common API index at <https://min-common-api.proposal.wintert
 The realm includes:
 
 - `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`
-- `atob`, `btoa`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `queueMicrotask`, `reportError`, `structuredClone`, `postMessage`, `performance`, `self`, `crossOriginIsolated`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, `navigator.userAgent`, `navigator.language`, `navigator.languages`, `navigator.hardwareConcurrency`, and `console` `log` / `info` / `warn` / `error` / `debug` / `trace` / `assert` / `time` / `timeLog` / `timeEnd` / `timeStamp` / `count` / `countReset` / `group` / `groupCollapsed` / `groupEnd` / `dir`
+- `atob`, `btoa`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate`, `queueMicrotask`, `reportError`, `structuredClone`, `postMessage`, `performance`, `self`, `crossOriginIsolated`, `onerror`, `onunhandledrejection`, `onrejectionhandled`, `navigator.userAgent`, `navigator.language`, `navigator.languages`, `navigator.hardwareConcurrency`, and `console` `log` / `info` / `warn` / `error` / `debug` / `trace` / `assert` / `time` / `timeLog` / `timeEnd` / `timeStamp` / `count` / `countReset` / `group` / `groupCollapsed` / `groupEnd` / `dir`
 - `AbortController`, `AbortSignal`
 - `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `DOMRectList`, `DOMMatrix`, and `DOMMatrixReadOnly`. Shared `DOMMatrix` methods are inherited from `DOMMatrixReadOnly`. `WebKitCSSMatrix` is absent
 - `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `Blob`, `File`

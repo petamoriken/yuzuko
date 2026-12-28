@@ -7553,6 +7553,21 @@ declare function setInterval(
 declare function clearInterval(id?: number): void;
 
 /**
+ * Calls `callback` with `args` in a later turn of the event loop, as in
+ * Node.js. There is no delay and no clamp for nested calls.
+ *
+ * @returns A number that {@link clearImmediate} takes.
+ * @throws {@link TypeError} When `callback` is not a function.
+ */
+declare function setImmediate(
+  callback: (...args: any[]) => void,
+  ...args: any[]
+): number;
+
+/** Cancels a callback that {@link setImmediate} returned `id` for. */
+declare function clearImmediate(id?: number): void;
+
+/**
  * Queues `callback` as a microtask. A throw is reported with {@link reportError}
  * on this realm. During `yuzuko test` it fails the test.
  *
