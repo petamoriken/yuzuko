@@ -888,9 +888,9 @@ pub fn rewrite(input: RewriteInput<'_>) -> Result<Rewritten, String> {
   // Macro expansion can nest deeper than the source text.
   let expanded = emit_tokens(&extracted.tokens);
   reject_deep_nesting(&expanded, MAX_NESTING)?;
-  // The output is bounded again below. Rewrites only deepen an expression, and
-  // typing the operands of a long one takes quadratic time.
-  reject_deep_output(&expanded, MAX_OUTPUT_NESTING)?;
+  // The rewrite types the operands of an expression in quadratic time. The
+  // output has its own, lower bound.
+  reject_deep_output(&expanded, MAX_REWRITE_NESTING)?;
   let (tokens, needs_overflow) =
     expand_infinite_float_literals(extracted.tokens);
   let (tokens, overflow_ops) = if needs_overflow {
@@ -1329,6 +1329,9 @@ pub(crate) const MAX_NESTING: usize = 256;
 /// The rewrite adds a few levels. The output is checked against this bound
 /// before naga parses it.
 const MAX_OUTPUT_NESTING: usize = 2 * MAX_NESTING;
+
+/// The longest expression, counted in levels, that the rewrite takes.
+const MAX_REWRITE_NESTING: usize = 4 * MAX_NESTING;
 
 /// Stack for one compile. naga's frames are large in a debug build, and a
 /// dedicated worker's thread has the 2 MiB default. The pages are reserved,
