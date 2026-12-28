@@ -462,27 +462,27 @@ pub(crate) fn request_method_url(
 }
 
 pub(crate) fn ensure_default_headers(headers: &mut Vec<(String, String)>) {
-  if !headers
-    .iter()
-    .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-  {
-    headers.push(("accept".to_string(), "*/*".to_string()));
-  }
-  if !headers
-    .iter()
-    .any(|(name, _)| name.eq_ignore_ascii_case("accept-language"))
-  {
-    headers.push(("accept-language".to_string(), "*".to_string()));
-  }
-  // A Range request is not compressed. Fetch sets Accept-Encoding to identity.
-  if headers
-    .iter()
-    .any(|(name, _)| name.eq_ignore_ascii_case("range"))
-    && !headers
+  let has = |headers: &[(String, String)], wanted: &str| {
+    headers
       .iter()
-      .any(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
-  {
-    headers.push(("accept-encoding".to_string(), "identity".to_string()));
+      .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+  };
+  // A Range request is not compressed. Fetch sets Accept-Encoding to identity.
+  let encoding = if has(headers, "range") {
+    "identity"
+  } else {
+    "gzip, deflate, br, zstd"
+  };
+  for (name, value) in [
+    ("accept", "*/*"),
+    ("accept-language", "*"),
+    ("accept-encoding", encoding),
+    // What `navigator.userAgent` returns.
+    ("user-agent", concat!("Yuzuko/", env!("CARGO_PKG_VERSION"))),
+  ] {
+    if !has(headers, name) {
+      headers.push((name.to_string(), value.to_string()));
+    }
   }
 }
 

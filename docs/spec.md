@@ -1858,6 +1858,8 @@ A hop to another origin, including `https:` to `http:`, removes `Authorization`,
 
 A response body stream keeps at most about 1048576 bytes queued ahead of its reader. While it is full, the runtime stops reading from the connection until the stream is read or canceled, so HTTP/1.1, HTTP/2, and HTTP/3 flow control holds the server back.
 
+An `http:` or `https:` `fetch` adds `Accept: */*`, `Accept-Language: *`, `Accept-Encoding: gzip, deflate, br, zstd`, and `User-Agent` with the value of `navigator.userAgent`, each unless the caller sets it. A request with `Range` gets `Accept-Encoding: identity`.
+
 A response body with `Content-Encoding` of `gzip`, `x-gzip`, `deflate`, `br`, or `zstd` is decoded as it arrives, and decoded bytes are not kept after they are delivered. `Content-Encoding` and `Content-Length` stay on the response as the server sent them. `serve` omits both when the handler returns that response or a clone of it. `new Response(response.body, response)` copies them, so a handler that builds a response this way removes them itself. A list of more than eight codings, like a list with an unknown coding, is not decoded, and the header stays on the response. Reading the body fails with `TypeError` when one received piece would decode to more than 134217728 bytes in one coding. It also fails when a `zstd` body, which decodes when it ends, is longer than that before or after decoding.
 
 - A chunk size is read without reserving that much memory.

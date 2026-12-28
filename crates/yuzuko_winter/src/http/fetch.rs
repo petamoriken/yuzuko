@@ -1664,6 +1664,7 @@ fn read_http_init(
     request_stream: None,
   };
   let Some(init) = init.filter(|value| !value.is_null_or_undefined()) else {
+    crate::http::request::ensure_default_headers(&mut request.headers);
     return Ok(request);
   };
   let Ok(object) = v8::Local::<v8::Object>::try_from(init) else {

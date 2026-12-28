@@ -443,3 +443,26 @@ Yuzuko.test("a fetched response can be passed on after decoding", async () => {
     await origin.shutdown();
   }
 });
+
+Yuzuko.test("fetch sends the default headers, with or without options", async () => {
+  const server = Yuzuko.serve(
+    quiet,
+    (request) => Response.json(Object.fromEntries(request.headers)),
+  );
+  try {
+    for (const init of [undefined, {}]) {
+      const sent = await (await fetch(url(server), init)).json();
+      equals(sent.accept, "*/*");
+      equals(sent["accept-language"], "*");
+      equals(sent["accept-encoding"], "gzip, deflate, br, zstd");
+      equals(sent["user-agent"], navigator.userAgent);
+    }
+    const chosen = await (await fetch(url(server), {
+      headers: { "user-agent": "mine", range: "bytes=0-" },
+    })).json();
+    equals(chosen["user-agent"], "mine");
+    equals(chosen["accept-encoding"], "identity");
+  } finally {
+    await server.shutdown();
+  }
+});
