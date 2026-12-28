@@ -197,7 +197,6 @@ pub fn read_get(url: &str) -> Result<Fetched, HttpFailure> {
     Arc::clone(&cancel),
   )?;
   let collected = collect_notes(&response.body);
-  response.body.stop();
   let body = collected.map_err(HttpFailure::Network)?;
   Ok((response.status, response.headers, body))
 }
@@ -222,6 +221,30 @@ fn collect_notes(body: &HttpBody) -> Result<Vec<u8>, String> {
       }
     }
   }
+}
+
+/// Holds back a response until its whole body is known to match `metadata`.
+pub(crate) fn verified(
+  mut response: HttpResponse,
+  metadata: &str,
+) -> Result<HttpResponse, HttpFailure> {
+  if metadata.is_empty() {
+    return Ok(response);
+  }
+  let collected = collect_notes(&response.body);
+  let bytes = collected.map_err(HttpFailure::Network)?;
+  if !super::integrity::matches(metadata, &bytes) {
+    return Err(HttpFailure::Type(
+      "The response does not match the integrity metadata".to_string(),
+    ));
+  }
+  let body = HttpBody::new(Arc::new(AtomicBool::new(false)));
+  if !bytes.is_empty() {
+    body.emit(BodyNote::Chunk(bytes));
+  }
+  body.emit(BodyNote::End);
+  response.body = body;
+  Ok(response)
 }
 
 #[cfg(test)]

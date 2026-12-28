@@ -1059,6 +1059,17 @@ type RenderingContext =
   | WebGLRenderingContext
   | WebGL2RenderingContext
   | GPUCanvasContext;
+type RequestMode = "cors" | "navigate" | "no-cors" | "same-origin";
+type ReferrerPolicy =
+  | ""
+  | "no-referrer"
+  | "no-referrer-when-downgrade"
+  | "origin"
+  | "origin-when-cross-origin"
+  | "same-origin"
+  | "strict-origin"
+  | "strict-origin-when-cross-origin"
+  | "unsafe-url";
 type RequestCache =
   | "default"
   | "force-cache"
@@ -12292,6 +12303,26 @@ interface RequestInit {
    */
   cache?: RequestCache;
   /**
+   * A string to indicate whether the request will use CORS, or will be restricted to same-origin URLs. Sets request's mode.
+   */
+  mode?: RequestMode;
+  /**
+   * A string indicating whether credentials will be sent with the request always, never, or only when sent to a same-origin URL. Sets request's credentials.
+   */
+  credentials?: RequestCredentials;
+  /**
+   * A string whose value is a same-origin URL, "about:client", or the empty string, to set request's referrer.
+   */
+  referrer?: string;
+  /**
+   * A referrer policy to set request's referrerPolicy.
+   */
+  referrerPolicy?: ReferrerPolicy;
+  /**
+   * A boolean to set request's keepalive.
+   */
+  keepalive?: boolean;
+  /**
    * A cryptographic hash of the resource to be fetched by request. Sets
    * request's integrity.
    */
@@ -12313,13 +12344,11 @@ interface RequestInit {
 /**
  * The **`Request`** interface of the Fetch API represents a resource request.
  *
- * An HTTP request. Getters for `mode`, `credentials`, `referrer`,
- * `referrerPolicy`, `destination`, and `keepalive` are absent. `duplex` reads
- * back as `"half"`. `input` is a URL or another request. `init` overrides
- * fields of `input`.
+ * An HTTP request. `mode`, `credentials`, `referrer`, `referrerPolicy`, and
+ * `keepalive` read back as given and do not change what is sent. There is no
+ * `destination`. `duplex` reads back as `"half"`. `input` is a URL or another
+ * request. `init` overrides fields of `input`.
  *
- * @throws {@link DOMException} `NotSupportedError` when `integrity` is a
- * non-empty string. Subresource Integrity is not supported.
  * @throws {@link TypeError} When `window` is present and not `null`, or when
  * `duplex` is not `"half"`.
  *
@@ -12360,6 +12389,54 @@ interface Request {
    * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/cache)
    */
   readonly cache: RequestCache;
+
+  /**
+   * The **`mode`** read-only property of the Request interface contains the mode of the request (e.g., cors, no-cors, same-origin, or navigate.) This is used to determine if cross-origin requests lead to valid responses, and which properties of the response are readable.
+   *
+   * Reported as given. It does not change what is sent.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/mode)
+   */
+  readonly mode: RequestMode;
+
+  /**
+   * The **`credentials`** read-only property of the Request interface reflects the value given to the Request() constructor in the credentials option. It determines whether or not the browser sends credentials with the request, as well as whether any Set-Cookie response headers are respected.
+   *
+   * Reported as given. It does not change what is sent.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/credentials)
+   */
+  readonly credentials: RequestCredentials;
+
+  /**
+   * The **`referrer`** read-only property of the Request interface is set by the user agent to be the referrer of the Request. (e.g., client, no-referrer, or a URL.)
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/referrer)
+   */
+  readonly referrer: string;
+
+  /**
+   * The **`referrerPolicy`** read-only property of the Request interface returns the referrer policy, which governs what referrer information, sent in the Referer header, should be included with the request.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/referrerPolicy)
+   */
+  readonly referrerPolicy: ReferrerPolicy;
+
+  /**
+   * The **`integrity`** read-only property of the Request interface contains the subresource integrity value of the request.
+   *
+   * `fetch` rejects with `TypeError` when the response body does not match it.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/integrity)
+   */
+  readonly integrity: string;
+
+  /**
+   * The **`keepalive`** read-only property of the Request interface contains the request's keepalive setting (true or false), which indicates whether the browser will keep the associated request alive if the page that initiated it is unloaded before the request is complete.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/keepalive)
+   */
+  readonly keepalive: boolean;
 
   /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Request/duplex) */
   readonly duplex: "half";
@@ -12565,7 +12642,9 @@ declare var Response: {
  * enforced. A `file:` URL must stay under the entry directory.
  *
  * @throws {@link DOMException} `NotSupportedError` when the URL scheme is not
- * one of those five, or when `init.integrity` is a non-empty string.
+ * one of those five.
+ * @throws {@link TypeError} When the body does not match a non-empty
+ * `integrity`.
  *
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/fetch)
  */

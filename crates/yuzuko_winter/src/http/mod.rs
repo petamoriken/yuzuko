@@ -21,6 +21,8 @@ mod h3_pool;
 #[cfg(feature = "fetch")]
 mod https_rr;
 #[cfg(feature = "fetch")]
+mod integrity;
+#[cfg(feature = "fetch")]
 mod request;
 
 #[cfg(feature = "fetch")]
@@ -50,6 +52,11 @@ mod protocol_tests;
 pub use client::{
   BodyNote, HttpBody, HttpFailure, HttpResponse, perform, read_get,
 };
+
+#[cfg(feature = "fetch")]
+pub(crate) use client::verified;
+#[cfg(feature = "fetch")]
+pub(crate) use integrity::matches as integrity_matches;
 
 #[cfg(all(test, feature = "fetch"))]
 pub(crate) use client::perform_with_roots;

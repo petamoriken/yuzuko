@@ -860,24 +860,12 @@
       "FetchLaterResult interface: existence and properties of interface prototype object",
       "FetchLaterResult interface: existence and properties of interface prototype object's \"constructor\" property",
       "FetchLaterResult interface: existence and properties of interface prototype object's @@unscopables property",
-      "Request interface: attribute credentials",
       "Request interface: attribute destination",
-      "Request interface: attribute integrity",
       "Request interface: attribute isHistoryNavigation",
       "Request interface: attribute isReloadNavigation",
-      "Request interface: attribute keepalive",
-      "Request interface: attribute mode",
-      "Request interface: attribute referrer",
-      "Request interface: attribute referrerPolicy",
-      "Request interface: new Request('about:blank') must inherit property \"credentials\" with the proper type",
       "Request interface: new Request('about:blank') must inherit property \"destination\" with the proper type",
-      "Request interface: new Request('about:blank') must inherit property \"integrity\" with the proper type",
       "Request interface: new Request('about:blank') must inherit property \"isHistoryNavigation\" with the proper type",
       "Request interface: new Request('about:blank') must inherit property \"isReloadNavigation\" with the proper type",
-      "Request interface: new Request('about:blank') must inherit property \"keepalive\" with the proper type",
-      "Request interface: new Request('about:blank') must inherit property \"mode\" with the proper type",
-      "Request interface: new Request('about:blank') must inherit property \"referrer\" with the proper type",
-      "Request interface: new Request('about:blank') must inherit property \"referrerPolicy\" with the proper type",
       "Window interface: calling fetchLater(RequestInfo, optional DeferredRequestInit) on window with too few arguments must throw TypeError",
       "Window interface: operation fetchLater(RequestInfo, optional DeferredRequestInit)",
       "Window interface: window must inherit property \"fetchLater(RequestInfo, optional DeferredRequestInit)\" with the proper type"
@@ -1305,16 +1293,11 @@
   },
   "fetch/api/request/request-error.any.js": {
     "expectedFailures": [
-      "Bad credentials init parameter value",
-      "Bad mode init parameter value",
-      "Bad referrerPolicy init parameter value",
       "Request with cache mode: only-if-cached and fetch mode cors",
       "Request with cache mode: only-if-cached and fetch mode no-cors",
       "RequestInit's cache mode is only-if-cached and mode is not same-origin",
       "RequestInit's method is forbidden",
-      "RequestInit's mode is navigate",
-      "RequestInit's mode is no-cors and method is not simple",
-      "RequestInit's referrer is invalid"
+      "RequestInit's mode is no-cors and method is not simple"
     ]
   },
   "fetch/api/request/request-headers.any.js": {
@@ -1375,25 +1358,15 @@
       "A Keep-Alive fetch() with a body over the Quota Limit should reject."
     ]
   },
-  "fetch/api/request/request-keepalive.any.js": {
-    "expectedFailures": [
-      "keepalive flag"
-    ]
-  },
+  "fetch/api/request/request-keepalive.any.js": true,
   "fetch/api/request/request-reset-attributes.https.html": {
     "ignore": "The file needs a document."
   },
   "fetch/api/request/request-structure.any.js": {
     "expectedFailures": [
-      "Check cache attribute",
-      "Check credentials attribute",
       "Check destination attribute",
-      "Check integrity attribute",
       "Check isHistoryNavigation attribute",
-      "Check isReloadNavigation attribute",
-      "Check mode attribute",
-      "Check referrer attribute",
-      "Check referrerPolicy attribute"
+      "Check isReloadNavigation attribute"
     ]
   },
   "fetch/api/request/url-encoding.html": true,

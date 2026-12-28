@@ -1570,6 +1570,7 @@ fn traced_http<'s>(
     }
   }
   let token = span.as_ref().map(|span| span.token);
+  let integrity = std::mem::take(&mut request.integrity);
   let cancel = Arc::clone(&request.cancel);
   let abort = request.abort.take();
   promise_http(scope, abort, Arc::clone(&cancel), move || {
@@ -1591,7 +1592,8 @@ fn traced_http<'s>(
           request.redirect,
           cancel,
         )
-      });
+      })
+      .and_then(|response| crate::http::verified(response, &integrity));
     if let Some(token) = token {
       match &result {
         Ok(response) => yuzuko_core::telemetry::end_client(
@@ -1640,6 +1642,7 @@ struct HttpInit {
   headers: Vec<(String, String)>,
   body: crate::blob::BlobSource,
   redirect: String,
+  integrity: String,
   cancel: Arc<AtomicBool>,
   abort_reason: Option<Reject>,
   abort: Option<AbortGuard>,
@@ -1658,6 +1661,7 @@ fn read_http_init(
     headers: Vec::new(),
     body: from_bytes(Vec::new()),
     redirect: "follow".to_string(),
+    integrity: String::new(),
     cancel: cancel.clone(),
     abort_reason: None,
     abort: None,
@@ -1693,6 +1697,10 @@ fn read_http_init(
   };
   crate::http::request::validate_enums(&cache, &request.redirect)
     .map_err(op_to_reject)?;
+  let mut policy = crate::http::request::Policy::default();
+  crate::http::request::read_policy(scope, object, &mut policy)
+    .map_err(op_to_reject)?;
+  request.integrity = policy.integrity;
   if let Some(headers) = http_property(scope, object, "headers")? {
     request.headers =
       read_header_init(scope, Some(headers)).map_err(op_to_reject)?;
@@ -2306,6 +2314,7 @@ fn spawn_file<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: url::Url,
   signal: Option<v8::Global<v8::Object>>,
+  integrity: String,
 ) -> v8::Local<'s, v8::Value> {
   let (root, path) = match file_inside_entry(&url) {
     Ok(path) => path,
@@ -2319,12 +2328,35 @@ fn spawn_file<'s>(
     let meta = file
       .metadata()
       .map_err(|_| Reject::Type("The file could not be read".into()))?;
-    Ok(Loaded::new(
-      crate::blob::BlobSource::opened(file, crate::blob::Snapshot::new(&meta)),
-      mime,
-      href,
-    ))
+    checked(
+      Loaded::new(
+        crate::blob::BlobSource::opened(
+          file,
+          crate::blob::Snapshot::new(&meta),
+        ),
+        mime,
+        href,
+      ),
+      &integrity,
+    )
   })
+}
+
+/// [`crate::http::integrity`] for a body that is not from the network.
+fn checked(loaded: Loaded, metadata: &str) -> Result<Loaded, Reject> {
+  if metadata.is_empty() {
+    return Ok(loaded);
+  }
+  let bytes = loaded
+    .source
+    .read_all()
+    .map_err(|_| Reject::Type("The body could not be read".to_string()))?;
+  if !crate::http::integrity_matches(metadata, &bytes) {
+    return Err(Reject::Type(
+      "The response does not match the integrity metadata".to_string(),
+    ));
+  }
+  Ok(loaded)
 }
 
 fn load_blob<'s>(
@@ -2353,7 +2385,8 @@ fn load_blob<'s>(
         return rejected(scope, Reject::Type("Failed to fetch".to_string()));
       }
     };
-  promise_task(scope, prepared.signal, move || Ok(loaded))
+  let integrity = prepared.integrity;
+  promise_task(scope, prepared.signal, move || checked(loaded, &integrity))
 }
 
 /// `Err` is a network error from an unsatisfiable or unparsable `Range`.
@@ -2512,15 +2545,15 @@ fn spawn_data<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   url: url::Url,
   signal: Option<v8::Global<v8::Object>>,
+  integrity: String,
 ) -> v8::Local<'s, v8::Value> {
   let href = url.to_string();
   promise_task(scope, signal, move || {
     let (bytes, mime) = parse_data_url(&url)?;
-    Ok(Loaded::new(
-      crate::blob::BlobSource::from_vec(bytes),
-      mime,
-      href,
-    ))
+    checked(
+      Loaded::new(crate::blob::BlobSource::from_vec(bytes), mime, href),
+      &integrity,
+    )
   })
 }
 
@@ -2693,9 +2726,9 @@ fn dispatch_prepared<'s>(
   }
   match url.scheme() {
     "http" | "https" => spawn_prepared_http(scope, prepared, url),
-    "file" => spawn_file(scope, url, prepared.signal),
+    "file" => spawn_file(scope, url, prepared.signal, prepared.integrity),
     "blob" => load_blob(scope, &url, prepared),
-    "data" => spawn_data(scope, url, prepared.signal),
+    "data" => spawn_data(scope, url, prepared.signal, prepared.integrity),
     // `about:` is a network error for fetch. The fetch tests expect TypeError.
     "about" => rejected(
       scope,
@@ -2717,6 +2750,7 @@ fn spawn_prepared_http<'s>(
     headers: prepared.headers,
     body: prepared.body,
     redirect: prepared.redirect,
+    integrity: prepared.integrity,
     cancel: Arc::clone(&cancel),
     abort_reason: None,
     abort: None,

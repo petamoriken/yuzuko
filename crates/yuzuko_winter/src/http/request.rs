@@ -30,9 +30,36 @@ pub struct Prepared {
   pub headers: Vec<(String, String)>,
   pub body: BlobSource,
   pub redirect: String,
+  pub integrity: String,
   pub signal: Option<v8::Global<v8::Object>>,
   /// Keeps the bytes of a `blob:` URL from the time the request was made.
   pub blob: Option<Arc<BlobUrlLease>>,
+}
+
+/// The members of a request that are kept and reported, and that change
+/// nothing about how this runtime sends it.
+#[derive(Clone)]
+pub(crate) struct Policy {
+  mode: String,
+  credentials: String,
+  referrer: String,
+  referrer_policy: String,
+  /// What `fetch` checks the response body against.
+  pub(crate) integrity: String,
+  keepalive: bool,
+}
+
+impl Default for Policy {
+  fn default() -> Self {
+    Self {
+      mode: String::from("cors"),
+      credentials: String::from("same-origin"),
+      referrer: String::from("about:client"),
+      referrer_policy: String::new(),
+      integrity: String::new(),
+      keepalive: false,
+    }
+  }
 }
 
 #[derive(yuzuko_macros::Collected)]
@@ -41,6 +68,8 @@ pub struct Request {
   url: String,
   redirect: String,
   cache: String,
+  #[trace(skip)]
+  policy: Policy,
   headers: RefCell<Option<v8::TracedReference<v8::Object>>>,
   #[trace(skip)]
   body: RefCell<Option<BlobSource>>,
@@ -72,6 +101,7 @@ pub(crate) fn server_request<'s>(
     url,
     redirect: String::from("follow"),
     cache: String::from("default"),
+    policy: Policy::default(),
     headers: RefCell::new(None),
     body: RefCell::new(None),
     stream: RefCell::new(None),
@@ -120,6 +150,12 @@ struct Built {
   "redirect",
   "url",
   "cache",
+  "mode",
+  "credentials",
+  "referrer",
+  "referrerPolicy",
+  "integrity",
+  "keepalive",
   "duplex",
   "signal",
   "body",
@@ -152,6 +188,37 @@ impl Request {
   #[getter]
   fn cache(&self) -> String {
     self.cache.clone()
+  }
+
+  #[getter]
+  fn mode(&self) -> String {
+    self.policy.mode.clone()
+  }
+
+  #[getter]
+  fn credentials(&self) -> String {
+    self.policy.credentials.clone()
+  }
+
+  #[getter]
+  fn referrer(&self) -> String {
+    self.policy.referrer.clone()
+  }
+
+  #[getter]
+  #[rename("referrerPolicy")]
+  fn referrer_policy(&self) -> String {
+    self.policy.referrer_policy.clone()
+  }
+
+  #[getter]
+  fn integrity(&self) -> String {
+    self.policy.integrity.clone()
+  }
+
+  #[getter]
+  fn keepalive(&self) -> bool {
+    self.policy.keepalive
   }
 
   #[getter]
@@ -212,6 +279,7 @@ impl Request {
       url: self.url.clone(),
       redirect: self.redirect.clone(),
       cache: self.cache.clone(),
+      policy: self.policy.clone(),
       headers: RefCell::new(None),
       body: RefCell::new(if stream_id == 0 {
         self.body.borrow().clone()
@@ -512,6 +580,7 @@ pub fn prepare_fetch(
     headers,
     body,
     redirect: built.request.redirect,
+    integrity: built.request.policy.integrity,
     signal,
     blob: built.request.blob,
   })
@@ -554,7 +623,11 @@ fn build(
   let mut cache = source
     .as_ref()
     .map(|request| request.cache.clone())
-    .unwrap_or_else(|| "no-store".to_string());
+    .unwrap_or_else(|| "default".to_string());
+  let mut policy = source
+    .as_ref()
+    .map(|request| request.policy.clone())
+    .unwrap_or_default();
   let mut duplex = None;
   if let Some(object) = init_object {
     if let Some(value) =
@@ -566,6 +639,7 @@ fn build(
     {
       cache = string_value(scope, value)?;
     }
+    read_policy(scope, object, &mut policy)?;
     if let Some(value) =
       yuzuko_core::dictionary_member(scope, object, "window")?
       && !value.is_null()
@@ -576,17 +650,6 @@ fn build(
       yuzuko_core::dictionary_member(scope, object, "priority")?
     {
       validate_priority(&string_value(scope, value)?)?;
-    }
-    if let Some(value) =
-      yuzuko_core::dictionary_member(scope, object, "integrity")?
-    {
-      let integrity = string_value(scope, value)?;
-      if !integrity.is_empty() {
-        return Err(OpError::dom(
-          "NotSupportedError",
-          "Subresource Integrity is not supported",
-        ));
-      }
     }
     if let Some(value) =
       yuzuko_core::dictionary_member(scope, object, "duplex")?
@@ -670,6 +733,7 @@ fn build(
     url,
     redirect,
     cache,
+    policy,
     headers: RefCell::new(Some(traced(
       scope,
       v8::Local::new(scope, &header_object),
@@ -704,6 +768,7 @@ struct SourceSnap {
   url: String,
   redirect: String,
   cache: String,
+  policy: Policy,
   has_body: bool,
   body_used: bool,
   locked: bool,
@@ -735,6 +800,7 @@ fn snapshot_source(
     url: request.url.clone(),
     redirect: request.redirect.clone(),
     cache: request.cache.clone(),
+    policy: request.policy.clone(),
     has_body: request.body.borrow().is_some() || request.stream_id.get() != 0,
     body_used: request.body_is_used(),
     locked: crate::stream::is_locked(request.stream_id.get()),
@@ -853,6 +919,62 @@ pub(crate) fn normalize_method(method: &str) -> Result<String, OpError> {
   } else {
     Ok(method.to_string())
   }
+}
+
+/// The members of `init` that [`Policy`] keeps.
+pub(crate) fn read_policy(
+  scope: &mut v8::PinScope,
+  init: v8::Local<v8::Object>,
+  policy: &mut Policy,
+) -> Result<(), OpError> {
+  let text = |scope: &mut v8::PinScope, name: &str| {
+    yuzuko_core::dictionary_member(scope, init, name)?
+      .map(|value| string_value(scope, value))
+      .transpose()
+  };
+  if let Some(value) = text(scope, "credentials")? {
+    if !matches!(value.as_str(), "omit" | "same-origin" | "include") {
+      return Err(OpError::type_("The request credentials mode is invalid"));
+    }
+    policy.credentials = value;
+  }
+  if let Some(value) = text(scope, "mode")? {
+    if !matches!(value.as_str(), "cors" | "no-cors" | "same-origin") {
+      return Err(OpError::type_("The request mode is invalid"));
+    }
+    policy.mode = value;
+  }
+  if let Some(value) = text(scope, "referrer")? {
+    policy.referrer = if value.is_empty() || value == "about:client" {
+      value
+    } else {
+      resolve_request_url(&value)?
+    };
+  }
+  if let Some(value) = text(scope, "referrerPolicy")? {
+    if !matches!(
+      value.as_str(),
+      "" | "no-referrer"
+        | "no-referrer-when-downgrade"
+        | "same-origin"
+        | "origin"
+        | "strict-origin"
+        | "origin-when-cross-origin"
+        | "strict-origin-when-cross-origin"
+        | "unsafe-url"
+    ) {
+      return Err(OpError::type_("The referrer policy is invalid"));
+    }
+    policy.referrer_policy = value;
+  }
+  if let Some(value) = text(scope, "integrity")? {
+    policy.integrity = value;
+  }
+  if let Some(value) = yuzuko_core::dictionary_member(scope, init, "keepalive")?
+  {
+    policy.keepalive = value.boolean_value(scope);
+  }
+  Ok(())
 }
 
 pub(crate) fn validate_enums(

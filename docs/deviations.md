@@ -1263,9 +1263,9 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - Fetch itself removes only `Authorization`.
 - `fetch` does not enforce forbidden methods.
 - `XMLHttpRequest.open` throws `SecurityError` for `CONNECT`, `TRACE`, and `TRACK`.
-- `Request` has no `mode`, `credentials`, `referrer`, `referrerPolicy`, `destination`, `keepalive`, or navigation-flag getters.
-- `cache` defaults to `"no-store"`.
-- A non-empty `integrity` throws `NotSupportedError`.
+- `Request` reports `mode`, `credentials`, `referrer`, `referrerPolicy`, and `keepalive` as given, and they do not change what is sent. It has no `destination` or navigation-flag getters.
+- There is no HTTP cache, so `cache` changes nothing.
+- With `integrity`, `fetch` settles once the whole body has arrived and matched, and the body is limited to the size `importScripts` accepts.
 - `redirect: "manual"` returns the redirect response with its status and headers.
 - `Response.type` for `fetch` and `new Response()` is `"default"`.
 - A `file:` body is not read until it is pulled.

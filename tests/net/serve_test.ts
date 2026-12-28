@@ -466,3 +466,93 @@ Yuzuko.test("fetch sends the default headers, with or without options", async ()
     await server.shutdown();
   }
 });
+
+Yuzuko.test("a Request reports the members Deno reports", () => {
+  const plain = new Request("http://a.test/");
+  equals(
+    [
+      plain.mode,
+      plain.credentials,
+      plain.referrer,
+      plain.referrerPolicy,
+      plain.integrity,
+      plain.keepalive,
+      plain.cache,
+    ],
+    ["cors", "same-origin", "about:client", "", "", false, "default"],
+  );
+  const set = new Request("http://a.test/", {
+    mode: "no-cors",
+    credentials: "omit",
+    referrer: "http://b.test/",
+    referrerPolicy: "origin",
+    keepalive: true,
+    cache: "reload",
+  });
+  const copy = new Request(set).clone();
+  equals(
+    [
+      copy.mode,
+      copy.credentials,
+      copy.referrer,
+      copy.referrerPolicy,
+      copy.keepalive,
+      copy.cache,
+    ],
+    ["no-cors", "omit", "http://b.test/", "origin", true, "reload"],
+  );
+  let name = "";
+  try {
+    new Request("http://a.test/", { mode: "navigate" });
+  } catch (error) {
+    name = (error as Error).name;
+  }
+  equals(name, "TypeError");
+});
+
+Yuzuko.test("fetch checks the integrity of a response", async () => {
+  const server = Yuzuko.serve(
+    { port: 0, hostname: "127.0.0.1", onListen() {} },
+    () => new Response("body"),
+  );
+  const { port } = server.addr as { port: number };
+  const url = `http://127.0.0.1:${port}/`;
+  const digest = async (algorithm: string) => {
+    const bytes = new TextEncoder().encode("body");
+    const hash = await crypto.subtle.digest(algorithm, bytes);
+    return btoa(String.fromCharCode(...new Uint8Array(hash)));
+  };
+  const sha256 = `sha256-${await digest("SHA-256")}`;
+  const sha512 = `sha512-${await digest("SHA-512")}`;
+  const outcome = async (input: string | Request, integrity?: string) => {
+    try {
+      const response = await fetch(
+        input,
+        integrity ? { integrity } : undefined,
+      );
+      return await response.text();
+    } catch (error) {
+      return (error as Error).name;
+    }
+  };
+  for (const target of [url, "data:,body"]) {
+    equals(
+      [
+        await outcome(target, sha256),
+        await outcome(target, sha512),
+        await outcome(target, "sha256-AAAA"),
+        // The strongest algorithm decides.
+        await outcome(target, `${sha256} sha512-AAAA`),
+        // Nothing this runtime knows asks for nothing.
+        await outcome(target, "md5-AAAA"),
+      ],
+      ["body", "body", "TypeError", "TypeError", "body"],
+    );
+  }
+  const request = new Request(url, { integrity: "sha256-AAAA" });
+  equals(
+    [request.integrity, await outcome(request)],
+    ["sha256-AAAA", "TypeError"],
+  );
+  await server.shutdown();
+});
