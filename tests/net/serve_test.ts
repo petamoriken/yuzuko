@@ -417,3 +417,29 @@ Yuzuko.test("serve needs cert and key for http3", () => {
   }
   equals(message, "TypeError: http3 needs cert and key.");
 });
+
+Yuzuko.test("a fetched response can be passed on after decoding", async () => {
+  const text = "hello hello ".repeat(100);
+  const gzipped = new Uint8Array(
+    await new Response(
+      new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer(),
+  );
+  const origin = Yuzuko.serve(
+    quiet,
+    () => new Response(gzipped, { headers: { "content-encoding": "gzip" } }),
+  );
+  const proxy = Yuzuko.serve(quiet, () => fetch(url(origin)));
+  try {
+    const direct = await fetch(url(origin));
+    equals(direct.headers.get("content-encoding"), "gzip");
+    equals(direct.headers.get("content-length"), `${gzipped.length}`);
+    equals(await direct.text(), text);
+    const passed = await fetch(url(proxy));
+    equals(passed.headers.get("content-encoding"), null);
+    equals(await passed.text(), text);
+  } finally {
+    await proxy.shutdown();
+    await origin.shutdown();
+  }
+});

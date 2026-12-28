@@ -91,7 +91,7 @@ pub struct ContentDecoder {
   stages: Vec<Stage>,
 }
 
-pub fn prepare(headers: &mut Vec<(String, String)>) -> Option<ContentDecoder> {
+pub fn prepare(headers: &[(String, String)]) -> Option<ContentDecoder> {
   let mut codings = Vec::new();
   for (name, value) in headers.iter() {
     if name != "content-encoding" {
@@ -111,8 +111,6 @@ pub fn prepare(headers: &mut Vec<(String, String)>) -> Option<ContentDecoder> {
   if codings.is_empty() || codings.iter().any(|coding| !known(coding)) {
     return None;
   }
-  headers
-    .retain(|(name, _)| name != "content-encoding" && name != "content-length");
   // The last coding was applied last, so it is the outer wrapper.
   codings.reverse();
   Some(ContentDecoder::new(codings))
@@ -343,15 +341,15 @@ mod tests {
   #[test]
   fn a_long_coding_list_is_left_undecoded() {
     let stacked = |count: usize| {
-      let mut headers = vec![(
+      let headers = vec![(
         "content-encoding".to_string(),
         vec!["gzip"; count].join(","),
       )];
-      let decoded = prepare(&mut headers).is_some();
+      let decoded = prepare(&headers).is_some();
       (decoded, headers.len())
     };
-    assert_eq!(stacked(super::MAX_CODINGS), (true, 0));
-    // The header stays, and no decoder state is built for any item.
+    assert_eq!(stacked(super::MAX_CODINGS), (true, 1));
+    // No decoder state is built for any item.
     assert_eq!(stacked(super::MAX_CODINGS + 1), (false, 1));
     assert_eq!(stacked(200_000), (false, 1));
   }
@@ -361,13 +359,14 @@ mod tests {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(b"hello content encoding").unwrap();
     let compressed = encoder.finish().unwrap();
-    let mut headers = vec![
+    let headers = vec![
       ("content-type".to_string(), "text/plain".to_string()),
       ("content-encoding".to_string(), "gzip".to_string()),
       ("content-length".to_string(), compressed.len().to_string()),
     ];
-    let mut decoder = prepare(&mut headers).unwrap();
-    assert!(headers.iter().all(|(name, _)| name == "content-type"));
+    let mut decoder = prepare(&headers).unwrap();
+    // The response keeps what the server sent, as in Deno.
+    assert_eq!(headers.len(), 3);
     let output = decoder.finish(&compressed).unwrap();
     assert_eq!(output, b"hello content encoding");
   }
@@ -378,9 +377,8 @@ mod tests {
   }
 
   fn decoder(coding: &str) -> super::ContentDecoder {
-    let mut headers =
-      vec![("content-encoding".to_string(), coding.to_string())];
-    prepare(&mut headers).unwrap()
+    let headers = vec![("content-encoding".to_string(), coding.to_string())];
+    prepare(&headers).unwrap()
   }
 
   #[test]

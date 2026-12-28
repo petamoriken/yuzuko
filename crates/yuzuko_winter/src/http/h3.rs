@@ -366,14 +366,14 @@ async fn deliver(
   attempt: &Attempt<'_>,
   ready: Ready,
 ) -> Result<(), HttpFailure> {
-  let mut headers = ready.headers;
+  let headers = ready.headers;
   let body = HttpBody::new(Arc::clone(attempt.cancel));
   let null_body = super::is_null_body(attempt.method, ready.status);
   let encoded_body_size = super::list_content_length(&headers);
   let decoder = if null_body {
     None
   } else {
-    super::super::content_coding::prepare(&mut headers)
+    super::super::content_coding::prepare(&headers)
   };
   if attempt
     .sender
@@ -385,6 +385,7 @@ async fn deliver(
       headers,
       body: body.clone(),
       null_body,
+      decoded: decoder.is_some(),
       protocol: "h3".to_string(),
       encoded_body_size,
     }))

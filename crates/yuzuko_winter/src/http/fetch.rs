@@ -531,6 +531,7 @@ pub struct Response {
   url: String,
   mime: String,
   redirected: bool,
+  decoded: bool,
   #[trace(skip)]
   kind: &'static str,
   #[trace(skip)]
@@ -568,6 +569,7 @@ impl Response {
       url: loaded.url,
       mime: loaded.mime,
       redirected: false,
+      decoded: false,
       kind: "default",
       body: RefCell::new(Some(loaded.source)),
       stream: RefCell::new(None),
@@ -621,6 +623,7 @@ impl Response {
         url: response.url,
         mime,
         redirected: response.redirected,
+        decoded: response.decoded,
         kind: "default",
         body: RefCell::new(None),
         stream: RefCell::new(None),
@@ -658,6 +661,7 @@ impl Response {
       url: response.url,
       mime,
       redirected: response.redirected,
+      decoded: response.decoded,
       kind: "default",
       body: RefCell::new(None),
       stream: RefCell::new(None),
@@ -693,6 +697,7 @@ impl Response {
       url: self.url.clone(),
       mime: self.mime.clone(),
       redirected: self.redirected,
+      decoded: self.decoded,
       kind: self.kind,
       body: RefCell::new(None),
       stream: RefCell::new(None),
@@ -836,6 +841,7 @@ impl Response {
       status_text: self.status_text.clone(),
       url: self.url.clone(),
       redirected: self.redirected,
+      decoded: self.decoded,
       kind: self.kind.to_string(),
       headers,
       body,
@@ -935,6 +941,7 @@ impl Response {
       url: String::new(),
       mime,
       redirected: false,
+      decoded: false,
       kind: "default",
       body: RefCell::new(bytes),
       stream: RefCell::new(None),
@@ -1260,6 +1267,7 @@ pub(crate) struct CachedResponse {
   pub status_text: String,
   pub url: String,
   pub redirected: bool,
+  pub decoded: bool,
   pub kind: String,
   pub headers: Vec<(String, String)>,
   pub body: CachedBody,
@@ -1328,6 +1336,7 @@ pub(crate) fn response_from_cache<'s>(
     url: cached.url,
     mime,
     redirected: cached.redirected,
+    decoded: cached.decoded,
     kind: static_response_type(&cached.kind),
     body: RefCell::new(body.map(crate::blob::BlobSource::from_vec)),
     stream: RefCell::new(None),
@@ -1381,6 +1390,7 @@ fn response_from_parts(
     url: String::new(),
     mime,
     redirected: false,
+    decoded: false,
     kind,
     body: RefCell::new(bytes.map(crate::blob::BlobSource::from_vec)),
     stream: RefCell::new(None),
@@ -1967,7 +1977,15 @@ pub(crate) fn server_response(
   {
     return Err(OpError::type_(USED));
   }
-  let headers = response.header_pairs(scope);
+  let mut headers = response.header_pairs(scope);
+  // A fetched response keeps the headers the server sent, and its body is
+  // decoded. Passing it on must not label the plain bytes as encoded, as in
+  // Deno.
+  if response.decoded {
+    headers.retain(|(name, _)| {
+      name != "content-encoding" && name != "content-length"
+    });
+  }
   let body = if id != 0 {
     None
   } else {

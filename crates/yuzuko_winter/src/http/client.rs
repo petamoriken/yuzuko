@@ -34,6 +34,8 @@ pub struct HttpResponse {
   pub headers: Vec<(String, String)>,
   pub body: HttpBody,
   pub null_body: bool,
+  /// The body is decoded from the `Content-Encoding` in `headers`.
+  pub decoded: bool,
   /// `http/1.0`, `http/1.1`, `h2`, `h3`, or empty when the exchange has none.
   pub protocol: String,
   /// `Content-Length` before content decoding, when the header agrees.
@@ -500,7 +502,7 @@ async fn deliver(
     .unwrap_or("")
     .to_string();
   let protocol = protocol_name(response.version()).to_string();
-  let mut headers: Vec<(String, String)> = response
+  let headers: Vec<(String, String)> = response
     .headers()
     .iter()
     .map(|(name, value)| {
@@ -517,7 +519,7 @@ async fn deliver(
   let decoder = if null_body {
     None
   } else {
-    crate::http::content_coding::prepare(&mut headers)
+    crate::http::content_coding::prepare(&headers)
   };
   if sender
     .send(Ok(HttpResponse {
@@ -529,6 +531,7 @@ async fn deliver(
       body: body.clone(),
       null_body,
       protocol,
+      decoded: decoder.is_some(),
       encoded_body_size,
     }))
     .is_err()
@@ -1043,12 +1046,12 @@ fn deliver_buffered(
   } = raw;
   let encoded_body_size = list_content_length(&headers);
   let null_body = is_null_body(method, status);
-  let mut headers = headers;
   let decoder = if null_body {
     None
   } else {
-    crate::http::content_coding::prepare(&mut headers)
+    crate::http::content_coding::prepare(&headers)
   };
+  let decoded = decoder.is_some();
   let body = HttpBody::new(cancel);
   if null_body {
     body.emit(BodyNote::End);
@@ -1078,6 +1081,7 @@ fn deliver_buffered(
       body,
       null_body,
       protocol,
+      decoded,
       encoded_body_size,
     }))
     .map_err(|_| HttpFailure::Network("The fetch was dropped".to_string()))
@@ -1385,11 +1389,11 @@ async fn deliver_raw(
   let encoded_body_size = list_content_length(&raw.headers);
   let null_body = is_null_body(method, raw.status);
   let transport = raw.headers.clone();
-  let mut headers = raw.headers;
+  let headers = raw.headers;
   let decoder = if null_body {
     None
   } else {
-    crate::http::content_coding::prepare(&mut headers)
+    crate::http::content_coding::prepare(&headers)
   };
   let body = HttpBody::new(Arc::clone(&cancel));
   if null_body {
@@ -1404,6 +1408,7 @@ async fn deliver_raw(
       headers: headers.clone(),
       body: body.clone(),
       null_body,
+      decoded: decoder.is_some(),
       protocol: raw.protocol,
       encoded_body_size,
     }))
