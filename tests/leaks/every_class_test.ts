@@ -664,6 +664,22 @@ const rows: Record<string, Create> = {
     }[yuzuko.build.os as "darwin"];
     return yuzuko.dlopen(path, {});
   },
+  "Yuzuko.UnsafePointerView": () =>
+    new yuzuko.UnsafePointerView(yuzuko.UnsafePointer.create(1n)),
+  "Yuzuko.UnsafeFnPointer": () => {
+    const object = new yuzuko.UnsafeFnPointer(
+      yuzuko.UnsafePointer.create(1n),
+      { parameters: [], result: "void" },
+    );
+    // The function and its owner refer to each other.
+    object.call.owner = object;
+    return object;
+  },
+  "Yuzuko.UnsafeCallback": () => {
+    const callback = new yuzuko.UnsafeCallback({}, () => {});
+    callback.close();
+    return callback;
+  },
   "Yuzuko.Menu": () => new yuzuko.Menu([]),
   "Yuzuko.Window": () => {
     const window = new yuzuko.Window();

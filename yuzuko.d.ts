@@ -1322,6 +1322,8 @@ interface JsonWebKey {
  * menu selection dispatches `menuclick` here. Web-standard objects are not
  * constructed from this namespace.
  */
+declare const pointerBrand: unique symbol;
+
 declare namespace Yuzuko {
   /**
    * Options for {@link Window}.
@@ -5516,104 +5518,179 @@ declare namespace Yuzuko {
     [Symbol.asyncDispose](): Promise<void>;
   }
 
-  /**
-   * A parameter type {@link dlopen} can pass to a C function.
-   *
-   * `"i32"`, `"pointer"`, `"buffer"`, and `"cstring"` are the integer class
-   * and may be mixed, up to 4. `"f64"` cannot be mixed with them, and at
-   * most two `"f64"` parameters are accepted.
-   */
-  type ForeignType = "i32" | "f64" | "pointer" | "buffer" | "cstring";
+  /** The number types of a foreign function that are JavaScript numbers. */
+  type NativeNumberType =
+    | "u8"
+    | "i8"
+    | "u16"
+    | "i16"
+    | "u32"
+    | "i32"
+    | "f32"
+    | "f64";
+
+  /** The number types of a foreign function that are bigints. */
+  type NativeBigIntType = "u64" | "i64" | "usize" | "isize";
+
+  /** A struct passed by value, as its field types in order. */
+  interface NativeStructType {
+    readonly struct: readonly NativeType[];
+  }
 
   /**
-   * A result type {@link dlopen} can return from a C function.
-   *
-   * `"buffer"` is not a result. An `"f64"` function returns `"void"` or
-   * `"f64"`. An integer-class function returns `"void"`, `"i32"`,
-   * `"pointer"`, or `"cstring"`.
+   * A type a foreign function takes. `"cstring"` is a JavaScript string,
+   * passed as UTF-8 with a trailing NUL.
    */
-  type ForeignResult = "void" | "i32" | "f64" | "pointer" | "cstring";
+  type NativeType =
+    | NativeNumberType
+    | NativeBigIntType
+    | "bool"
+    | "pointer"
+    | "buffer"
+    | "function"
+    | "cstring"
+    | NativeStructType;
 
-  /**
-   * The `extern "C"` shape of one symbol passed to {@link dlopen}.
-   *
-   * Omitted `parameters` means no arguments. Omitted `result` means `void`.
-   * An array longer than 4 is rejected before its elements are read.
-   * `"f64"` shapes are `() -> void`, `() -> f64`, `(f64) -> f64`,
-   * `(f64, f64) -> f64`, `(f64) -> void`, and `(f64, f64) -> void`. Every
-   * other accepted shape is an integer-class combination of up to 4
-   * parameters with a `void`, `"i32"`, `"pointer"`, or `"cstring"` result.
-   */
+  /** A type a foreign function returns. */
+  type NativeResultType = NativeType | "void";
+
+  /** A non-null pointer. It has no members and no prototype. */
+  interface PointerObject {
+    readonly [pointerBrand]: never;
+  }
+
+  /** A pointer, or `null` for the null pointer. */
+  type PointerValue = PointerObject | null;
+
+  /** The JavaScript value that passes a {@link NativeType} to C. */
+  type ToNativeType<T extends NativeResultType = NativeType> = T extends
+    NativeNumberType ? number
+    : T extends NativeBigIntType ? bigint | number
+    : T extends "bool" ? boolean
+    : T extends "pointer" | "function" ? PointerValue
+    : T extends "buffer" ? AllowSharedBufferSource | null
+    : T extends "cstring" ? string
+    : T extends NativeStructType ? AllowSharedBufferSource
+    : void;
+
+  /** The JavaScript value a {@link NativeType} arrives as from C. */
+  type FromNativeType<T extends NativeResultType = NativeType> = T extends
+    NativeNumberType ? number
+    : T extends NativeBigIntType ? bigint
+    : T extends "bool" ? boolean
+    : T extends "pointer" | "function" | "buffer" ? PointerValue
+    : T extends "cstring" ? string | null
+    : T extends NativeStructType ? Uint8Array<ArrayBuffer>
+    : void;
+
+  /** The arguments that pass the types `P` to C. */
+  type ToNativeArguments<P extends readonly NativeType[]> = {
+    -readonly [K in keyof P]: ToNativeType<P[K]>;
+  };
+
+  /** The arguments a callback gets for the types `P`. */
+  type FromNativeArguments<P extends readonly NativeType[]> = {
+    -readonly [K in keyof P]: FromNativeType<P[K]>;
+  };
+
+  /** The signature of a C function. */
   interface ForeignFunction {
     /**
-     * Argument types. Each entry is a string primitive `"i32"`, `"f64"`,
-     * `"pointer"`, `"buffer"`, or `"cstring"`.
+     * The name the loader looks up.
+     *
+     * @defaultValue The key in `symbols`.
      */
-    parameters?: ForeignType[] | null;
+    name?: string;
     /**
-     * Return type. A string primitive `"void"`, `"i32"`, `"f64"`,
-     * `"pointer"`, or `"cstring"`.
+     * Argument types, at most 256.
+     *
+     * @defaultValue `[]`
      */
-    result?: ForeignResult | null;
+    parameters?: readonly NativeType[];
+    /**
+     * Return type.
+     *
+     * @defaultValue `"void"`
+     */
+    result?: NativeResultType;
+    /** Runs each call off the caller thread and returns a promise. */
+    nonblocking?: boolean;
+    /** Gives `null` for a missing symbol in place of throwing. */
+    optional?: boolean;
   }
+
+  /** A data symbol. Its value is read when the library is opened. */
+  interface ForeignStatic {
+    /**
+     * The name the loader looks up.
+     *
+     * @defaultValue The key in `symbols`.
+     */
+    name?: string;
+    /** `"buffer"` is the address of the symbol itself. */
+    type: NativeType;
+    /** Gives `null` for a missing symbol in place of throwing. */
+    optional?: boolean;
+  }
+
+  /** The `symbols` argument of {@link dlopen}. */
+  interface ForeignLibraryInterface {
+    [name: string]: ForeignFunction | ForeignStatic;
+  }
+
+  /** The function that calls a {@link ForeignFunction}. */
+  type FromForeignFunction<T extends ForeignFunction> =
+    // A definition that is not a literal says nothing about the shape.
+    ForeignFunction extends T ? (...args: any[]) => any
+      : (
+        ...args: T["parameters"] extends readonly NativeType[]
+          ? ToNativeArguments<T["parameters"]>
+          : []
+      ) => T["nonblocking"] extends true ? Promise<ForeignResultValue<T>>
+        : ForeignResultValue<T>;
+
+  /** The result of a {@link ForeignFunction}. */
+  type ForeignResultValue<T extends ForeignFunction> = T["result"] extends
+    NativeResultType ? FromNativeType<T["result"]> : void;
+
+  /** The `symbols` of a {@link Library}. */
+  type ForeignSymbols<S extends ForeignLibraryInterface> = {
+    [K in keyof S]:
+      | (S[K] extends ForeignStatic ? FromNativeType<S[K]["type"]>
+        : FromForeignFunction<Extract<S[K], ForeignFunction>>)
+      | (S[K]["optional"] extends true ? null : never);
+  };
 
   /**
    * A native library opened by {@link dlopen}.
    *
-   * `symbols` and `close` run on the caller thread. An open library does
-   * not keep the event loop alive. Dropping this object unloads the
-   * library, so it must stay reachable while a symbol function runs.
-   * Realm shutdown unloads a library that is still open.
+   * An open library does not keep the event loop alive. Dropping this
+   * object unloads the library, so it must stay reachable while its
+   * functions are used. Realm shutdown unloads a library that is still
+   * open.
    */
-  class Library {
+  class Library<S extends ForeignLibraryInterface = ForeignLibraryInterface> {
     private constructor();
 
     /**
-     * The functions resolved when the library was opened.
+     * The functions and data resolved when the library was opened.
      *
-     * Each read returns the same object. Its own properties are host
-     * functions named by the C symbol. A function's `length` is its
-     * parameter count. `i32` arguments use `ToInt32`. `f64` arguments use
-     * `ToNumber`. A `pointer` is `null`, a bigint primitive, or a
-     * non-negative integer number primitive, and the result is a bigint
-     * (`0n` for the null pointer). A `buffer` is an `ArrayBuffer`, a
-     * `SharedArrayBuffer`, or a view. A `cstring` argument is a string
-     * primitive, and a `cstring` result is a string or `null`. A `void`
-     * result is `undefined`. An `i32` or `f64` result is a number. A buffer
-     * or C-string pointer is valid only for that call. Extra arguments are
-     * ignored.
+     * Each read returns the same object. A function's `length` is its
+     * parameter count. An argument is not converted: it must already have
+     * the type its parameter declares. A buffer, string, or struct argument
+     * is valid only until the call returns. Extra arguments are ignored.
      *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Library`, or when the called function is not one of these
-     * symbols. `Not enough arguments` when a symbol call omits a
-     * parameter. `The argument could not be converted.` when a number,
-     * bigint, or pointer cannot be converted. `The data must be a
-     * BufferSource.`, `The buffer is detached.`, and `The buffer is too
-     * large.` for a buffer argument. `The string must be a string.` and
-     * `The string must not contain a null character.` for a C string.
-     * @throws {@link Error} `The library is closed.` when a symbol is
-     * called after {@link Library.close} or after this object is dropped.
+     * @throws {@link TypeError} When an argument is missing or has another
+     * type.
+     * @throws {@link Error} `The library is closed.` after {@link close}.
      * `The result is not a C string.` when a string result has no NUL
      * within 1048576 bytes.
      */
-    readonly symbols: {
-      [name: string]: (
-        ...args: Array<
-          number | bigint | null | AllowSharedBufferSource | string
-        >
-      ) => number | bigint | string | null | undefined;
-    };
+    readonly symbols: ForeignSymbols<S>;
 
     /**
-     * Unloads the library.
+     * Unloads the library once the calls in progress have returned.
      *
-     * On Unix this is `dlclose`. On Windows this is `FreeLibrary`. A
-     * second call throws. Calls through `symbols` then throw as well.
-     * If the operating system refuses to unload, the library still stays
-     * closed to JavaScript.
-     *
-     * @throws {@link TypeError} `illegal invocation` when the receiver is
-     * not a `Library`.
      * @throws {@link Error} `The library is closed.` when the library was
      * already closed.
      */
@@ -5621,57 +5698,157 @@ declare namespace Yuzuko {
   }
 
   /**
-   * Loads a native library and returns functions for its C symbols.
+   * Loads a native library and returns functions for its C symbols, as
+   * `Deno.dlopen` does.
    *
-   * Installed on the main realm and on a dedicated worker when the runtime
-   * is built with the `ffi` feature, which is enabled by default. Absent
-   * from an `AudioWorklet` processor realm. A build that does not enable
-   * `ffi` leaves this function and {@link Library} absent. The feature does
-   * not enable `window`. The call throws {@link DOMException}
-   * `NotCapable` when {@link permissions} does not grant `path`. A
-   * path that contains `/` or `\` is that file. A path with no separator
-   * is allowed only when `ffi` is granted as a whole. A directory grant
-   * does not cover it. The call blocks while the operating system loads
-   * `path` and resolves every symbol. On Unix this is `dlopen` with
-   * `RTLD_NOW` and `RTLD_LOCAL`, then `dlsym`. A path that contains `/` or
-   * `\` is the absolute path from the permission check. A name with no
-   * separator is passed through and searched by the loader. The C name has no Mach-O
-   * underscore. On Windows a path with no separator is `LoadLibraryW`. A
-   * path that contains `/` or `\` is the absolute path from the permission
-   * check, opened with `LoadLibraryExW` and `LOAD_WITH_ALTERED_SEARCH_PATH`,
-   * so the loader does not search for another file of that relative name.
-   * `GetProcAddress` resolves each symbol. Symbol definitions are checked
-   * before the library is opened.
+   * A path that contains `/` or `\` is that file. A path with no separator
+   * is searched by the loader, and is allowed only when `ffi` is granted as
+   * a whole. The call blocks while the operating system loads the library.
+   * Present with the `ffi` feature, on the main realm and in a dedicated
+   * worker.
    *
-   * @param path - Library path. A non-empty string primitive.
-   * @param symbols - Own enumerable string keys are C names. Each value
-   * describes that function's parameters and result.
-   * @throws {@link TypeError} `Not enough arguments` when an argument is
-   * missing. `The path must be a string.` when `path` is not a string.
-   * `The path must not be empty.` when it is empty.
-   * `The path must not contain a null character.` when it contains one.
-   * `The symbols must be an object.` when `symbols` is not an object.
-   * `The symbols could not be read.` when the object cannot be read.
-   * `The symbol name must be a string.` when a name is not a string.
-   * `The symbol name must not be empty.` when a name is empty.
-   * `The symbol name must not contain a null character.` when it contains
-   * one. `There are too many symbols.` when there are more than 256.
-   * `The symbol definition must be an object.` when a value is not an
-   * object. `The function type is not supported.` when the parameters and
-   * result are not one of the supported shapes.
-   * @throws {@link errors.NotCapable} when {@link permissions}
-   * does not grant `path`. A path with no `/` or `\` needs `ffi` granted
-   * as a whole. The message is
-   * `Requires ffi access, run again with the --allow-ffi flag`. A path
-   * that contains a separator and is outside the grant names that path.
+   * @param path - A library path or a `file:` URL.
+   * @param symbols - Each own enumerable string key names a function or a
+   * data symbol, at most 256.
+   * @throws {@link TypeError} When the path or a definition is invalid.
+   * @throws {@link errors.NotCapable} When {@link permissions} does not
+   * grant `path`.
    * @throws {@link Error} `The library could not be opened.` when the
-   * operating system refuses the library or a symbol is missing. No
-   * library is returned.
+   * operating system refuses the library or a symbol that is not
+   * `optional` is missing.
    */
-  function dlopen(
-    path: string,
-    symbols: { [name: string]: ForeignFunction },
-  ): Library;
+  function dlopen<const S extends ForeignLibraryInterface>(
+    path: string | URL,
+    symbols: S,
+  ): Library<S>;
+
+  /**
+   * Pointer objects and addresses.
+   *
+   * Every function but `equals` needs `ffi` granted to some library.
+   */
+  namespace UnsafePointer {
+    /** The pointer at `address`. `0n` is `null`. */
+    function create(address: bigint): PointerValue;
+    /** Whether both point at the same address. */
+    function equals(a: PointerValue, b: PointerValue): boolean;
+    /**
+     * The pointer to the bytes of a buffer, or to a callback. The buffer
+     * must be kept alive while the pointer is used.
+     */
+    function of(value: UnsafeCallback | AllowSharedBufferSource): PointerValue;
+    /** The pointer `offset` bytes after `pointer`. */
+    function offset(pointer: PointerObject, offset: number): PointerValue;
+    /** The address of `pointer`. */
+    function value(pointer: PointerValue): bigint;
+  }
+
+  /**
+   * Reads memory at a pointer. An offset is in bytes and may be unaligned.
+   * A wrong address can end the process.
+   */
+  class UnsafePointerView {
+    /**
+     * @throws {@link errors.NotCapable} When no `ffi` access is granted.
+     * @throws {@link TypeError} When `pointer` is not a pointer object.
+     */
+    constructor(pointer: PointerObject);
+    readonly pointer: PointerObject;
+    getBool(offset?: number): boolean;
+    getUint8(offset?: number): number;
+    getInt8(offset?: number): number;
+    getUint16(offset?: number): number;
+    getInt16(offset?: number): number;
+    getUint32(offset?: number): number;
+    getInt32(offset?: number): number;
+    getBigUint64(offset?: number): bigint;
+    getBigInt64(offset?: number): bigint;
+    getFloat32(offset?: number): number;
+    getFloat64(offset?: number): number;
+    getPointer(offset?: number): PointerValue;
+    /**
+     * The UTF-8 string up to the first NUL.
+     *
+     * @throws {@link RangeError} When there is no NUL within 1048576 bytes.
+     */
+    getCString(offset?: number): string;
+    /** An `ArrayBuffer` over the memory itself. It is not a copy. */
+    getArrayBuffer(byteLength: number, offset?: number): ArrayBuffer;
+    /** Copies as many bytes as `destination` holds. */
+    copyInto(destination: AllowSharedBufferSource, offset?: number): void;
+    static getCString(pointer: PointerObject, offset?: number): string;
+    static getArrayBuffer(
+      pointer: PointerObject,
+      byteLength: number,
+      offset?: number,
+    ): ArrayBuffer;
+    static copyInto(
+      pointer: PointerObject,
+      destination: AllowSharedBufferSource,
+      offset?: number,
+    ): void;
+  }
+
+  /** Calls a C function at a pointer. */
+  class UnsafeFnPointer<const Fn extends ForeignFunction = ForeignFunction> {
+    /**
+     * @throws {@link errors.NotCapable} When no `ffi` access is granted.
+     * @throws {@link TypeError} When the pointer or the definition is
+     * invalid.
+     */
+    constructor(pointer: PointerObject, definition: Fn);
+    readonly pointer: PointerObject;
+    readonly definition: Fn;
+    readonly call: FromForeignFunction<Fn>;
+  }
+
+  /** The signature of an {@link UnsafeCallback}. */
+  interface UnsafeCallbackDefinition {
+    readonly parameters?: readonly NativeType[];
+    /** `"cstring"` is not a result of a callback. */
+    readonly result?: NativeResultType;
+  }
+
+  /** The function of an {@link UnsafeCallback}. */
+  type UnsafeCallbackFunction<D extends UnsafeCallbackDefinition> = (
+    ...args: D["parameters"] extends readonly NativeType[]
+      ? FromNativeArguments<D["parameters"]>
+      : []
+  ) => D["result"] extends NativeResultType ? ToNativeType<D["result"]> : void;
+
+  /**
+   * A C function pointer that calls a JavaScript function. It stays until
+   * {@link close}.
+   *
+   * A call from another thread is run on this one while that thread waits.
+   * An exception reaches the caller of the foreign function that led to the
+   * call, and is uncaught when there is none.
+   */
+  class UnsafeCallback<
+    const D extends UnsafeCallbackDefinition = UnsafeCallbackDefinition,
+  > {
+    /**
+     * @throws {@link errors.NotCapable} When no `ffi` access is granted.
+     * @throws {@link TypeError} When the definition or the function is
+     * invalid.
+     */
+    constructor(definition: D, callback: UnsafeCallbackFunction<D>);
+    readonly pointer: PointerObject;
+    readonly definition: D;
+    /** `undefined` once closed. */
+    readonly callback: UnsafeCallbackFunction<D> | undefined;
+    /** A callback that has been `ref`ed once. */
+    static threadSafe<const D extends UnsafeCallbackDefinition>(
+      definition: D,
+      callback: UnsafeCallbackFunction<D>,
+    ): UnsafeCallback<D>;
+    /** Keeps the event loop alive. Returns the count of references. */
+    ref(): number;
+    /** Undoes one {@link ref}. Returns the count of references. */
+    unref(): number;
+    /** Frees the function. C must not call it afterwards. */
+    close(): void;
+  }
 
   /**
    * Reads the first supported video track and the first supported audio

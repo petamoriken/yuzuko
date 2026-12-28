@@ -7,7 +7,7 @@ function assert(condition: unknown, message: string): asserts condition {
 declare const dlopen: unknown;
 declare const Library: unknown;
 
-const PATH_TYPE = "The path must be a string.";
+const PATH_TYPE = "The path must be a string or a file URL.";
 const PATH_EMPTY = "The path must not be empty.";
 const PATH_NUL = "The path must not contain a null character.";
 const SYMBOLS = "The symbols must be an object.";
@@ -165,43 +165,17 @@ Yuzuko.test("a loaded function returns the sum", async () => {
     assert(note(7) === undefined, "note");
     assert(seen() === 7, `seen ${seen()}`);
 
-    let calls = 0;
-    const box = (value: number) => {
-      // @ts-expect-error i32 arguments are read with valueOf.
-      let boxed: number = {
-        valueOf() {
-          calls += 1;
-          return value;
-        },
-      };
-      return boxed;
-    };
-    assert(add(box(20), box(22)) === 42, "valueOf sum");
-    assert(calls === 2, `valueOf calls ${calls}`);
-    let extra = false;
-    const ignored = {
-      valueOf() {
-        extra = true;
-        throw new Error("extra");
-      },
-    };
-    assert(
-      // @ts-expect-error An extra argument is ignored.
-      add(20, 22, ignored) === 42,
-      "extra",
-    );
-    assert(extra === false, "extra converted");
-    const boom = new Error("valueOf");
-    const bad = {
-      valueOf() {
-        throw boom;
-      },
-    };
-    const thrown = throws(() => {
-      // @ts-expect-error The argument is read with valueOf.
-      add(bad, 1);
-    });
-    assert(thrown === boom, "valueOf throw");
+    // An argument is not converted: it must already have the declared type.
+    for (const bad of ["1", 1.5, 2 ** 31, 1n, null, { valueOf: () => 1 }]) {
+      const thrown = throws(() => {
+        add(bad as never, 1);
+      });
+      assert(thrown instanceof TypeError, `${String(bad)} type`);
+      assert(
+        text(thrown) === "The argument is not a valid i32 value.",
+        text(thrown),
+      );
+    }
     assert(add(2, 3) === 5, "still open");
     assert(
       text(throws(() => add(1))) === "Not enough arguments",
@@ -350,116 +324,28 @@ Yuzuko.test("a bad library does not stay open", () => {
     text(throws(() => open(MISSING, { nope: [] }))) === DEFINITION,
     "array",
   );
-  assert(
-    text(
-      throws(() =>
-        open(MISSING, {
-          nope: { parameters: ["i32", "f64"], result: "i32" },
-        })
-      ),
-    ) === UNSUPPORTED,
-    "mixed",
-  );
-  const three = throws(() =>
-    open(MISSING, {
-      nope: { parameters: ["i32", "i32", "i32"], result: "i32" },
-    })
-  );
-  assert(isError(three), `three type ${text(three)}`);
-  assert(text(three) === OPEN_FAIL, text(three));
-  const four = throws(() =>
-    open(MISSING, {
-      nope: { parameters: ["i32", "i32", "i32", "i32"], result: "i32" },
-    })
-  );
-  assert(isError(four), `four type ${text(four)}`);
-  assert(text(four) === OPEN_FAIL, text(four));
-  const pointerResult = throws(() =>
-    open(MISSING, { nope: { result: "pointer" } })
-  );
-  assert(isError(pointerResult), `pointer result ${text(pointerResult)}`);
-  assert(text(pointerResult) === OPEN_FAIL, text(pointerResult));
-  const cstringResult = throws(() =>
-    open(MISSING, { nope: { result: "cstring" } })
-  );
-  assert(isError(cstringResult), `cstring result ${text(cstringResult)}`);
-  assert(text(cstringResult) === OPEN_FAIL, text(cstringResult));
-  const floatResult = throws(() => open(MISSING, { nope: { result: "f64" } }));
-  assert(isError(floatResult), `float result ${text(floatResult)}`);
-  assert(text(floatResult) === OPEN_FAIL, text(floatResult));
-  const wide = ["i32", "i32", "i32", "i32", "i32"];
-  let wideRead = false;
-  Object.defineProperty(wide, "0", {
-    get() {
-      wideRead = true;
-      return "i32";
-    },
-  });
-  assert(
-    text(
-      throws(() =>
-        open(MISSING, { nope: { parameters: wide, result: "i32" } })
-      ),
-    ) === UNSUPPORTED,
-    "five",
-  );
-  assert(wideRead === false, "five read an element");
-  const counted = ["i32", "i32", "i32", "i32"];
-  const paramBoom = new Error("param");
-  Object.defineProperty(counted, "0", {
-    get() {
-      throw paramBoom;
-    },
-  });
-  assert(
-    throws(() =>
-      open(MISSING, { nope: { parameters: counted, result: "i32" } })
-    )
-      === paramBoom,
-    "four reads an element",
-  );
-  assert(
-    text(
-      throws(() =>
-        open(MISSING, {
-          nope: { parameters: ["pointer", "f64"], result: "void" },
-        })
-      ),
-    ) === UNSUPPORTED,
-    "pointer float",
-  );
-  assert(
-    text(
-      throws(() =>
-        open(MISSING, { nope: { parameters: ["f64"], result: "pointer" } })
-      ),
-    ) === UNSUPPORTED,
-    "float pointer",
-  );
-  assert(
-    text(throws(() => open(MISSING, { nope: { result: "buffer" } })))
-      === UNSUPPORTED,
-    "buffer result",
-  );
-  const mixedInteger = throws(() =>
-    open(MISSING, {
-      nope: {
-        parameters: ["i32", "pointer", "buffer", "cstring"],
-        result: "void",
-      },
-    })
-  );
-  assert(isError(mixedInteger), `mixed integer ${text(mixedInteger)}`);
-  assert(text(mixedInteger) === OPEN_FAIL, text(mixedInteger));
-  assert(
-    text(throws(() => open(MISSING, { nope: { result: "u32" } })))
-      === UNSUPPORTED,
-    "u32",
-  );
+  // These load nothing only because the library is missing.
+  for (
+    const definition of [
+      { parameters: ["i32", "f64"], result: "i32" },
+      { parameters: ["u8", "i16", "u32", "u64", "f32", "bool"] },
+      { parameters: [{ struct: ["u8", "f64"] }], result: "buffer" },
+      { type: "u32" },
+    ]
+  ) {
+    const thrown = throws(() => open(MISSING, { nope: definition }));
+    assert(isError(thrown), text(thrown));
+    assert(text(thrown) === OPEN_FAIL, text(thrown));
+  }
   let resultHook = false;
-  const result = throws(() =>
-    open(MISSING, {
-      nope: {
+  for (
+    const definition of [
+      { parameters: ["void"] },
+      { parameters: ["int"] },
+      { parameters: "i32" },
+      { result: { struct: [] } },
+      { result: { struct: ["void"] } },
+      {
         result: {
           toString() {
             resultHook = true;
@@ -467,10 +353,13 @@ Yuzuko.test("a bad library does not stay open", () => {
           },
         },
       },
-    })
-  );
-  assert(result instanceof TypeError, "result type");
-  assert(text(result) === UNSUPPORTED, text(result));
+      { type: "void" },
+    ]
+  ) {
+    const thrown = throws(() => open(MISSING, { nope: definition }));
+    assert(thrown instanceof TypeError, text(thrown));
+    assert(text(thrown) === UNSUPPORTED, text(thrown));
+  }
   assert(resultHook === false, "result toString");
   assert(
     text(throws(() => open(MISSING, { "": { result: "i32" } }))) === NAME_EMPTY,
@@ -568,7 +457,7 @@ YUZUKO_EXPORT const char *yuzuko_echo(const char *text) {
 }
 `;
 
-const ARGUMENT = "The argument could not be converted.";
+const POINTER = "The value is not a pointer.";
 const DATA = "The data must be a BufferSource.";
 const DETACHED = "The buffer is detached.";
 const STRING_TYPE = "The string must be a string.";
@@ -662,58 +551,27 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
     assert(sum4(1, 2, 3, 4) === 10, "sum4");
     assert(sum4(-1, 1, 0, 0) === 0, "sum4 sign");
 
-    assert(identity(null) === 0n, "null pointer");
-    assert(identity(0n) === 0n, "zero bigint");
-    assert(identity(1) === 1n, "number one");
-    assert(identity(0) === 0n, "number zero");
-    assert(identity(-0) === 0n, "negative zero");
-    assert(identity(4294967296) === 4294967296n, "high bit");
+    assert(identity(null) === null, "null pointer");
+    const slot = store() as Yuzuko.PointerValue;
+    assert(slot !== null && typeof slot === "object", "slot");
+    assert(Object.getPrototypeOf(slot) === null, "slot prototype");
     assert(
-      identity(Number.MAX_SAFE_INTEGER) === BigInt(Number.MAX_SAFE_INTEGER),
-      "max safe",
+      Yuzuko.UnsafePointer.equals(slot, store() as Yuzuko.PointerValue),
+      "stable slot",
     );
-    const slot = store();
-    assert(typeof slot === "bigint" && slot !== 0n, `slot ${String(slot)}`);
-    assert(store() === slot, "stable slot");
-    assert(identity(slot) === slot, "identity slot");
+    assert(
+      Yuzuko.UnsafePointer.equals(
+        slot,
+        identity(slot) as Yuzuko.PointerValue,
+      ),
+      "identity slot",
+    );
     assert(lengthAt(null) === -1, "length at null");
-    assert(lengthAt(0n) === -1, "length at zero");
     assert(lengthAt(slot) === 0, "length at slot");
-    let extra = false;
-    const ignored = {
-      valueOf() {
-        extra = true;
-        throw new Error("extra");
-      },
-    };
-    assert(
-      // @ts-expect-error An extra argument is ignored.
-      identity(1n, ignored) === 1n,
-      "extra pointer",
-    );
-    assert(extra === false, "extra pointer converted");
-
-    assert(
-      text(
-        throws(() => {
-          // @ts-expect-error undefined is not a pointer.
-          identity(undefined);
-        }),
-      ) === ARGUMENT,
-      "undefined",
-    );
-    assert(
-      text(throws(() => identity(Object(1n)))) === ARGUMENT,
-      "boxed bigint",
-    );
-    assert(
-      text(throws(() => identity(Object(1)))) === ARGUMENT,
-      "boxed number",
-    );
-    assert(text(throws(() => identity(-1))) === ARGUMENT, "negative");
-    assert(text(throws(() => identity(1.5))) === ARGUMENT, "fraction");
-    assert(text(throws(() => identity(2n ** 64n))) === ARGUMENT, "too big");
-    assert(text(throws(() => identity(-1n))) === ARGUMENT, "negative bigint");
+    for (const bad of [undefined, 0n, 1, Object(1), {}]) {
+      const thrown = throws(() => identity(bad as never));
+      assert(text(thrown) === POINTER, `${String(bad)} ${text(thrown)}`);
+    }
 
     let stringHook = false;
     const evil = {
@@ -729,12 +587,14 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
     assert(stringError instanceof TypeError, "cstring type");
     assert(text(stringError) === STRING_TYPE, text(stringError));
     assert(stringHook === false, "cstring toString");
-    assert(text(throws(() => length(1))) === STRING_TYPE, "cstring number");
+    const numeric = throws(() => length(1 as never));
+    assert(text(numeric) === STRING_TYPE, "cstring number");
     assert(
       text(throws(() => length("a\0b"))) === STRING_NUL,
       "cstring nul",
     );
-    assert(text(throws(() => fill(null, 4))) === DATA, "null buffer");
+    assert(fill(null, 4) === -1, "null buffer");
+    assert(text(throws(() => fill(1 as never, 4))) === DATA, "not a buffer");
 
     const detachedBuffer = new ArrayBuffer(4);
     const detachedView = new Uint8Array(detachedBuffer);
@@ -743,35 +603,8 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
     assert(detached instanceof TypeError, "detached type");
     assert(text(detached) === DETACHED, text(detached));
 
-    const live = new ArrayBuffer(4);
-    const liveView = new Uint8Array(live);
-    const detaching = {
-      valueOf() {
-        structuredClone(liveView, { transfer: [live] });
-        return 4;
-      },
-    };
-    const detachedDuring = throws(() => {
-      // @ts-expect-error The length is read with valueOf.
-      fill(liveView, detaching);
-    });
-    assert(detachedDuring instanceof TypeError, "detach during type");
-    assert(text(detachedDuring) === DETACHED, text(detachedDuring));
-
-    const fresh = new Uint8Array(4);
-    const closing = {
-      valueOf() {
-        lib.close();
-        open = false;
-        return 4;
-      },
-    };
-    const closed = throws(() => {
-      // @ts-expect-error The length is read with valueOf.
-      fill(fresh, closing);
-    });
-    assert(isError(closed), `closed type ${text(closed)}`);
-    assert(text(closed) === CLOSED, text(closed));
+    lib.close();
+    open = false;
     const after = throws(() => word());
     assert(isError(after), `after close ${text(after)}`);
     assert(text(after) === CLOSED, text(after));
@@ -785,4 +618,256 @@ Yuzuko.test("pointers, buffers, and C strings cross the call", async () => {
       }
     }
   }
+});
+
+const FULL = `#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#if defined(_WIN32)
+#include <windows.h>
+#define YUZUKO_EXPORT __declspec(dllexport)
+#else
+#include <pthread.h>
+#define YUZUKO_EXPORT
+#endif
+
+YUZUKO_EXPORT uint32_t yuzuko_version = 7;
+YUZUKO_EXPORT int64_t yuzuko_big = -5;
+
+YUZUKO_EXPORT double yuzuko_mix(
+    uint8_t a, int16_t b, uint32_t c, int64_t d, float e, double f, bool g) {
+  return a + b + c + (double)d + e + f + (g ? 1000 : 0);
+}
+YUZUKO_EXPORT uint64_t yuzuko_u64(uint64_t value) { return value; }
+YUZUKO_EXPORT int8_t yuzuko_i8(int8_t value) { return value; }
+YUZUKO_EXPORT float yuzuko_half(float value) { return value / 2; }
+YUZUKO_EXPORT bool yuzuko_not(bool value) { return !value; }
+
+typedef struct { uint8_t tag; double x; int32_t y; } Point;
+YUZUKO_EXPORT Point yuzuko_move(Point point) {
+  point.tag += 1;
+  point.x += 0.5;
+  point.y -= 1;
+  return point;
+}
+
+typedef int (*Binary)(int, int);
+static int yuzuko_sub(int a, int b) { return a - b; }
+YUZUKO_EXPORT Binary yuzuko_subtract(void) { return yuzuko_sub; }
+YUZUKO_EXPORT int yuzuko_apply(Binary run, int a, int b) { return run(a, b); }
+
+typedef Point (*Shift)(Point, const char *);
+YUZUKO_EXPORT double yuzuko_shift(Shift shift) {
+  Point point = { 1, 2.5, 3 };
+  Point moved = shift(point, "from c");
+  return moved.tag + moved.x + moved.y;
+}
+
+typedef struct { Binary run; int result; } Call;
+#if defined(_WIN32)
+static DWORD WINAPI yuzuko_call(void *data) {
+  Call *call = data;
+  call->result = call->run(30, 12);
+  return 0;
+}
+YUZUKO_EXPORT int yuzuko_on_thread(Binary run) {
+  Call call = { run, 0 };
+  HANDLE thread = CreateThread(0, 0, yuzuko_call, &call, 0, 0);
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+  return call.result;
+}
+#else
+static void *yuzuko_call(void *data) {
+  Call *call = data;
+  call->result = call->run(30, 12);
+  return 0;
+}
+YUZUKO_EXPORT int yuzuko_on_thread(Binary run) {
+  Call call = { run, 0 };
+  pthread_t thread;
+  pthread_create(&thread, 0, yuzuko_call, &call);
+  pthread_join(thread, 0);
+  return call.result;
+}
+#endif
+
+static unsigned char yuzuko_bytes[32] = {
+  1, 0xff, 2, 0, 0xfe, 0xff, 3, 0, 0, 0, 'h', 'i', 0
+};
+YUZUKO_EXPORT void *yuzuko_memory(void) { return yuzuko_bytes; }
+`;
+
+async function build(
+  name: string,
+  code: string,
+): Promise<{ dir: string; library: string }> {
+  const dir = Yuzuko.makeTempDirSync({ prefix: `yuzuko-ffi-${name}-` });
+  const source = join(dir, `${name}.c`);
+  const library = join(dir, libraryName());
+  Yuzuko.writeTextFileSync(source, code);
+  const command = compileCommand(source, library);
+  const compiled = await new Yuzuko.Command(command.command, {
+    args: command.args,
+  }).output();
+  const stderr = new TextDecoder().decode(compiled.stderr);
+  assert(compiled.code === 0, `compiler ${compiled.code} ${stderr}`);
+  return { dir, library };
+}
+
+const POINT = { struct: ["u8", "f64", "i32"] } as const;
+const BINARY = { parameters: ["i32", "i32"], result: "i32" } as const;
+
+function point(tag: number, x: number, y: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(24);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, tag);
+  view.setFloat64(8, x, true);
+  view.setInt32(16, y, true);
+  return bytes;
+}
+
+function fields(bytes: Uint8Array): number[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset);
+  return [
+    view.getUint8(0),
+    view.getFloat64(8, true),
+    view.getInt32(16, true),
+  ];
+}
+
+Yuzuko.test("every type, callbacks, and the Unsafe classes", async () => {
+  const { library } = await build("full", FULL);
+  const lib = Yuzuko.dlopen(new URL(`file://${library}`), {
+    version: { name: "yuzuko_version", type: "u32" },
+    yuzuko_big: { type: "i64" },
+    absent: { parameters: [], result: "void", optional: true },
+    yuzuko_mix: {
+      parameters: ["u8", "i16", "u32", "i64", "f32", "f64", "bool"],
+      result: "f64",
+    },
+    yuzuko_u64: { parameters: ["u64"], result: "u64" },
+    yuzuko_i8: { parameters: ["i8"], result: "i8" },
+    yuzuko_half: { parameters: ["f32"], result: "f32" },
+    yuzuko_not: { parameters: ["bool"], result: "bool" },
+    yuzuko_move: { parameters: [POINT], result: POINT },
+    yuzuko_subtract: { result: "function" },
+    yuzuko_apply: { parameters: ["function", "i32", "i32"], result: "i32" },
+    yuzuko_shift: { parameters: ["function"], result: "f64" },
+    later: {
+      name: "yuzuko_on_thread",
+      parameters: ["function"],
+      result: "i32",
+      nonblocking: true,
+    },
+    yuzuko_memory: { result: "pointer" },
+  });
+  const s = lib.symbols as any;
+  assert(s.version === 7, `version ${s.version}`);
+  assert(s.yuzuko_big === -5n, `big ${s.yuzuko_big}`);
+  assert(s.absent === null, "optional");
+  const mixed = s.yuzuko_mix(200, -2, 3_000_000_000, -4n, 1.5, 0.25, true);
+  assert(mixed === 3_000_001_195.75, `mix ${mixed}`);
+  assert(s.yuzuko_u64(2n ** 64n - 1n) === 2n ** 64n - 1n, "u64");
+  assert(s.yuzuko_u64(5) === 5n, "u64 from a number");
+  assert(s.yuzuko_i8(-128) === -128, "i8");
+  assert(s.yuzuko_half(3) === 1.5, "f32");
+  assert(s.yuzuko_not(false) === true, "bool");
+  const moved = s.yuzuko_move(point(1, 2, 3));
+  assert(fields(moved).join() === "2,2.5,2", `struct ${fields(moved)}`);
+  assert(
+    text(throws(() => s.yuzuko_move(new Uint8Array(8))))
+      === "The buffer is smaller than the struct.",
+    "short struct",
+  );
+
+  const subtract = new Yuzuko.UnsafeFnPointer(s.yuzuko_subtract(), BINARY);
+  assert(subtract.call(50, 8) === 42, "function pointer");
+
+  let calls = 0;
+  const add = new Yuzuko.UnsafeCallback(BINARY, (a, b) => {
+    calls++;
+    return a + b;
+  });
+  assert(add.pointer !== null, "callback pointer");
+  assert(s.yuzuko_apply(add.pointer, 40, 2) === 42, "callback");
+  assert(s.yuzuko_apply(subtract.pointer, 40, 2) === 38, "a C function");
+  // A callback may call back into the library.
+  const nested = new Yuzuko.UnsafeCallback(BINARY, (a, b) => {
+    return s.yuzuko_apply(add.pointer, a, b) as number;
+  });
+  assert(s.yuzuko_apply(nested.pointer, 1, 2) === 3, "nested");
+
+  const boom = new Error("boom");
+  const failing = new Yuzuko.UnsafeCallback(BINARY, () => {
+    throw boom;
+  });
+  assert(throws(() => s.yuzuko_apply(failing.pointer, 1, 2)) === boom, "throw");
+
+  const shift = new Yuzuko.UnsafeCallback(
+    { parameters: [POINT, "cstring"], result: POINT },
+    (bytes: any, from: any) => {
+      assert(from === "from c", `from ${from}`);
+      const [tag, x, y] = fields(bytes);
+      return point(tag! + 1, x! + 1, y! + 1);
+    },
+  );
+  const shifted = s.yuzuko_shift(shift.pointer);
+  assert(shifted === 9.5, `shift ${shifted}`);
+
+  // C calls from a thread of its own while the call runs off this one.
+  calls = 0;
+  const value = await s.later(add.pointer);
+  assert(value === 42 && calls === 1, `thread ${value} ${calls}`);
+
+  // Closing a callback while it runs is allowed.
+  const once = new Yuzuko.UnsafeCallback(BINARY, (a, b) => {
+    once.close();
+    return a * b;
+  });
+  assert(s.yuzuko_apply(once.pointer, 6, 7) === 42, "close inside");
+  assert(once.callback === undefined, "closed");
+
+  const safe = Yuzuko.UnsafeCallback.threadSafe(BINARY, (a, b) => a + b);
+  assert(safe.ref() === 2 && safe.unref() === 1 && safe.unref() === 0, "refs");
+  for (const callback of [add, nested, failing, shift, safe]) {
+    callback.close();
+  }
+
+  const memory = s.yuzuko_memory() as Yuzuko.PointerObject;
+  const view = new Yuzuko.UnsafePointerView(memory);
+  assert(view.pointer === memory, "view pointer");
+  assert(view.getUint8() === 1 && view.getBool(), "u8");
+  assert(view.getInt8(1) === -1, "i8");
+  assert(view.getUint16(2) === 2 && view.getInt16(4) === -2, "16 bits");
+  assert(view.getUint32(6) === 3 && view.getInt32(6) === 3, "32 bits");
+  assert(view.getCString(10) === "hi", "string");
+  assert(
+    Yuzuko.UnsafePointerView.getCString(memory, 10) === "hi",
+    "static string",
+  );
+  const alias = new Uint8Array(view.getArrayBuffer(4, 10));
+  const copy = new Uint8Array(2);
+  view.copyInto(copy, 10);
+  assert(copy.join() === "104,105", `copy ${copy}`);
+  alias[0] = 72;
+  assert(view.getCString(10) === "Hi", "the buffer is the memory");
+
+  const { UnsafePointer } = Yuzuko;
+  assert(UnsafePointer.create(0n) === null, "null");
+  assert(UnsafePointer.value(null) === 0n, "null value");
+  const address = UnsafePointer.value(memory);
+  assert(
+    UnsafePointer.equals(UnsafePointer.create(address), memory),
+    "create",
+  );
+  assert(
+    UnsafePointer.value(UnsafePointer.offset(memory, 10)) === address + 10n,
+    "offset",
+  );
+  const own = new Uint8Array([9, 8, 7]);
+  const pointer = UnsafePointer.of(own)!;
+  assert(new Yuzuko.UnsafePointerView(pointer).getUint8(1) === 8, "of");
+
+  lib.close();
 });

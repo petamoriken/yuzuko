@@ -421,6 +421,67 @@ pub fn set_listen_referenced(id: u64, referenced: bool) {
   host::queue().set_job_referenced(id, referenced);
 }
 
+#[cfg(feature = "ffi")]
+type PortHandler = std::rc::Rc<dyn Fn(&mut v8::PinScope, Box<dyn Any + Send>)>;
+
+#[cfg(feature = "ffi")]
+thread_local! {
+  static PORTS: RefCell<HashMap<u64, PortHandler>> =
+    RefCell::new(HashMap::new());
+}
+
+/// Messages from any thread to a handler on the realm thread.
+#[cfg(feature = "ffi")]
+pub(crate) struct Port {
+  id: u64,
+  queue: std::sync::Arc<crate::event_loop::platform::TaskQueue>,
+  referenced: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "ffi")]
+impl Port {
+  /// An unreferenced port does not keep the event loop alive.
+  pub(crate) fn open(
+    handler: impl Fn(&mut v8::PinScope, Box<dyn Any + Send>) + 'static,
+  ) -> Self {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    PORTS.with_borrow_mut(|ports| {
+      ports.insert(id, std::rc::Rc::new(handler));
+    });
+    Self {
+      id,
+      queue: host::queue(),
+      referenced: std::sync::atomic::AtomicBool::new(false),
+    }
+  }
+
+  pub(crate) fn send(&self, message: Box<dyn Any + Send>) {
+    self.queue.job_finished(self.id, message);
+    // Delivery ends a job, so a referenced port starts it again.
+    if self.referenced.load(Ordering::SeqCst) {
+      self.queue.job_started(self.id);
+    }
+  }
+
+  pub(crate) fn set_referenced(&self, referenced: bool) {
+    self.referenced.store(referenced, Ordering::SeqCst);
+    if referenced {
+      self.queue.job_started(self.id);
+    } else {
+      self.queue.job_stopped(self.id);
+    }
+  }
+
+  /// Drops the handler. A message still queued is dropped with it.
+  pub(crate) fn close(&self) {
+    self.set_referenced(false);
+    let id = self.id;
+    PORTS.with_borrow_mut(|ports| {
+      ports.remove(&id);
+    });
+  }
+}
+
 /// Queues `finish` as a task. No background thread runs.
 #[inline]
 pub fn enqueue(finish: impl FnOnce(&mut v8::PinScope) + 'static) {
@@ -459,6 +520,8 @@ fn queue_job(finish: impl FnOnce(&mut v8::PinScope) + 'static, urgent: bool) {
 /// Drops callbacks for a realm that is going away. Late results are ignored.
 pub fn clear() {
   CALLBACKS.with(|callbacks| callbacks.borrow_mut().clear());
+  #[cfg(feature = "ffi")]
+  PORTS.with_borrow_mut(HashMap::clear);
 }
 
 /// Runs one completed job. Returns whether one was waiting.
@@ -468,6 +531,14 @@ pub fn poll(scope: &mut v8::PinScope) -> bool {
     return false;
   };
   host::with_mut(|state| state.timer_ran_last = false);
+  #[cfg(feature = "ffi")]
+  if let Some(handler) = PORTS.with_borrow(|ports| ports.get(&id).cloned()) {
+    let ptr = scope as *mut v8::PinScope as *mut ();
+    let previous = ACTIVE.with(|slot| slot.replace(ptr));
+    with_active(|scope| handler(scope, value));
+    ACTIVE.with(|slot| slot.set(previous));
+    return true;
+  }
   let callback = CALLBACKS.with(|callbacks| callbacks.borrow_mut().remove(&id));
   if let Some(callback) = callback {
     let ptr = scope as *mut v8::PinScope as *mut ();

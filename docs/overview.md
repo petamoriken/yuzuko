@@ -335,12 +335,13 @@ Feature: `child`.
 
 Feature: `ffi`.
 
-`Yuzuko.dlopen` loads a shared library and returns a `Yuzuko.Library`. Each symbol is one `extern "C"` function. Parameters are `"i32"`, `"f64"`, `"pointer"`, `"buffer"`, or `"cstring"`, in the combinations the spec allows.
+`Yuzuko.dlopen` loads a shared library as `Deno.dlopen` does, with numbers, bigints, pointers, buffers, C strings, structs, data symbols, and `nonblocking` calls.
 
-- The loader is `dlopen` on Unix.
-- On Windows a bare name is `LoadLibraryW`, and a path is `LoadLibraryExW` of the absolute file.
+- `Yuzuko.UnsafePointer` and `Yuzuko.UnsafePointerView` read foreign memory.
+- `Yuzuko.UnsafeFnPointer` calls a function pointer.
+- `Yuzuko.UnsafeCallback` passes a JavaScript function to C.
 - A name with no path separator is allowed only when `ffi` is granted as a whole.
-- A buffer or C-string pointer is valid only for that call.
+- A buffer or C-string argument is valid only for that call.
 
 ## Accessibility
 

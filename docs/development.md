@@ -17,6 +17,8 @@ A Linux build needs build tools and the GTK 3, xdo, udev, AppIndicator, and ALSA
 sudo apt-get install build-essential pkg-config libgtk-3-dev libxdo-dev libudev-dev libayatana-appindicator3-dev libasound2-dev
 ```
 
+The `ffi` feature builds libffi from its source, which needs a C compiler, and `make` on macOS and Linux.
+
 ## Building
 
 ```sh

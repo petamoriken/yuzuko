@@ -1427,6 +1427,25 @@ pub fn check_ffi(path: &Path) -> Result<(), OpError> {
   require(Kind::Ffi, &Detail::Path(path.to_path_buf()))
 }
 
+/// Passes when some `ffi` access is granted, as a path or as a whole. What
+/// reads and writes memory has no path to check.
+#[cfg(feature = "ffi")]
+pub(crate) fn check_ffi_any() -> Result<(), OpError> {
+  {
+    let guard = lock();
+    let Mode::Sandbox(sandbox) = &*guard else {
+      return Ok(());
+    };
+    let gate = &sandbox.gates[Kind::Ffi as usize];
+    let paths = (!gate.allow_paths.is_empty() && !gate.revoked)
+      || !gate.session_allow_paths.is_empty();
+    if paths && !gate.deny_all && !gate.session_deny_all {
+      return Ok(());
+    }
+  }
+  require(Kind::Ffi, &Detail::Any)
+}
+
 /// `file:` requires read access. `http:`, `https:`, `ws:`, and `wss:` require
 /// net access. Other schemes are not gated here.
 pub fn authorize_url(url: &url::Url) -> Result<(), OpError> {

@@ -28,6 +28,7 @@ percent-encoding.workspace = true
 icu_normalizer = "2.3"
 v8.workspace = true
 yuzuko_macros.workspace = true
+libffi = { version = "5", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 notify = { version = "8.2", optional = true }
@@ -44,7 +45,7 @@ dns = []
 http = []
 signal = []
 child = []
-ffi = []
+ffi = ["dep:libffi"]
 
 [dev-dependencies]
 rcgen.workspace = true

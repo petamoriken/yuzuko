@@ -82,6 +82,14 @@ impl TaskQueue {
     jobs.running.insert(id);
   }
 
+  /// Forgets a job that is waiting for a result that may never come.
+  #[cfg(feature = "ffi")]
+  pub(crate) fn job_stopped(&self, id: u64) {
+    let mut jobs = self.jobs.lock().expect("job queue");
+    jobs.running.remove(&id);
+    jobs.unreferenced.remove(&id);
+  }
+
   /// Whether the job `id` keeps the event loop alive. A finished job is left
   /// alone.
   pub(crate) fn set_job_referenced(&self, id: u64, referenced: bool) {

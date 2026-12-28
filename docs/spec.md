@@ -5361,75 +5361,74 @@ A child keeps running when the program that started it ends, or when its worker 
 
 ## Foreign functions
 
-The `ffi` feature installs `Yuzuko.dlopen` and `Yuzuko.Library` on the main realm and in a dedicated worker. An `AudioWorklet` processor realm does not have them. With the feature off, the names are absent. `dlopen` checks the ffi permission in Permissions. The feature does not enable `window`. The names are not on `globalThis`. `Yuzuko.dlopen` is not a constructor. `new Yuzuko.Library()` throws `TypeError` with `Illegal constructor`.
+The `ffi` feature installs `Yuzuko.dlopen`, `Yuzuko.Library`, `Yuzuko.UnsafePointer`, `Yuzuko.UnsafePointerView`, `Yuzuko.UnsafeFnPointer`, and `Yuzuko.UnsafeCallback` on the main realm and in a dedicated worker. They behave as `Deno.dlopen` and the `Deno.Unsafe*` classes do, except as this section and `docs/deviations.md` say. An `AudioWorklet` processor realm does not have them, and neither does a build without the feature. The feature does not enable `window`.
 
-`Yuzuko.dlopen(path, symbols)` has length 2. Fewer arguments throw `TypeError` with `Not enough arguments`. Extra arguments are ignored.
+`Yuzuko.dlopen(path, symbols)` takes a string or a `file:` URL, and an object whose own enumerable string keys each describe one symbol. At most 256 symbols are accepted. `new Yuzuko.Library()` throws `TypeError` with `Illegal constructor`.
 
-`path` must be a non-empty string primitive. The call does not use `ToString`. Any other type throws `TypeError` with `The path must be a string.` An empty string throws `TypeError` with `The path must not be empty.` A path that contains a null character throws `TypeError` with `The path must not contain a null character.`
+### Symbol definitions
 
-`symbols` must be an object. `null`, `undefined`, and any other non-object throw `TypeError` with `The symbols must be an object.` Reading a property that throws throws that exception. A failure to read the object throws `TypeError` with `The symbols could not be read.`
+A function definition has these members:
 
-Each own enumerable string property is one symbol. Names inherited from the prototype are ignored, and so are symbol keys. The property name is the C name passed to the loader.
+- `parameters`: an array of at most 256 types. The default is `[]`.
+- `result`: a type or `"void"`. The default is `"void"`.
+- `name`: the name the loader looks up. The default is the property name.
+- `nonblocking`: `true` runs each call on a host thread and returns a promise.
+- `optional`: `true` gives `null` for a missing symbol in place of throwing.
 
-A name that is not a string throws `TypeError` with `The symbol name must be a string.` An empty name throws `TypeError` with `The symbol name must not be empty.` A name that contains a null character throws `TypeError` with `The symbol name must not contain a null character.` More than 256 symbols throws `TypeError` with `There are too many symbols.` The property value must be an object and not an array. Any other value throws `TypeError` with `The symbol definition must be an object.`
+A definition with a `type` member is a data symbol, and it also takes `name` and `optional`. Its value is read once when the library is opened. The type `"buffer"` gives a pointer to the symbol itself.
 
-`parameters` may be omitted, `null`, or `undefined`, and then the function takes no arguments. Otherwise it must be an array of at most 4 string primitives. An array longer than 4 is rejected before its elements are read. Each element is `"i32"`, `"f64"`, `"pointer"`, `"buffer"`, or `"cstring"`.
+A type is one of these:
 
-`result` may be omitted, `null`, or `undefined`, and then the result is `void`. Otherwise it must be the string primitive `"void"`, `"i32"`, `"f64"`, `"pointer"`, or `"cstring"`. `"buffer"` is not a result. These strings do not use `ToString`.
+- `"u8"`, `"i8"`, `"u16"`, `"i16"`, `"u32"`, `"i32"`, `"f32"`, `"f64"`.
+- `"u64"`, `"i64"`, `"usize"`, `"isize"`.
+- `"bool"`, `"pointer"`, `"function"`, `"buffer"`, `"cstring"`.
+- `{ struct: [...] }` with at least one field. A field is not `"void"` or `"cstring"`.
 
-An `"f64"` parameter cannot be mixed with another parameter type, there are at most 2 `"f64"` parameters, and `result` is then `void` or `"f64"`. `"i32"`, `"pointer"`, `"buffer"`, and `"cstring"` are the integer class. They may be mixed with each other, there are at most 4, and `result` is then `void`, `"i32"`, `"pointer"`, or `"cstring"`. A `void`, `"i32"`, `"pointer"`, or `"cstring"` result with no parameters is allowed.
-
-Any other shape throws `TypeError` with `The function type is not supported.` These checks run before the library is opened.
+Any other type throws `TypeError` with `The function type is not supported.` Every definition is read before the library is opened.
 
 ### Library loading
 
-The permission check runs after those symbol checks and before the library is opened. A path containing `/` or `\` uses the path rules in Permissions. A path with no separator is allowed only when `ffi` is granted as a whole. The call then blocks while the operating system loads the library and resolves every symbol.
+The permission check runs after the definitions are read and before the library is opened. A path that contains `/` or `\` uses the path rules in Permissions. A path with no separator is allowed only when `ffi` is granted as a whole.
 
-On Unix it is `dlopen` with `RTLD_NOW` and `RTLD_LOCAL`, then `dlsym` for each C name. A path that contains `/` or `\` is joined to the current directory when it is not already absolute, and that absolute path is passed to `dlopen`. A name with no separator is passed through and searched by the loader. The Mach-O leading underscore is not part of the C name.
+On Unix the loader is `dlopen` with `RTLD_NOW` and `RTLD_LOCAL`, then `dlsym`. A path that contains a separator is made absolute first, and a bare name is searched by the loader. On Windows a bare name is `LoadLibraryW`, and a path is `LoadLibraryExW` of the absolute file with `LOAD_WITH_ALTERED_SEARCH_PATH`.
 
-On Windows a path with no separator is `LoadLibraryW` of that name as UTF-16, so the loader searches. A path that contains `/` or `\` is joined to the current directory when it is not already absolute, including a drive-relative path such as `C:name`, and that absolute path is passed to `LoadLibraryExW` with `LOAD_WITH_ALTERED_SEARCH_PATH`. The loader opens that file and does not search for another file of the same relative name. `GetProcAddress` resolves each name.
+When the load fails, or a symbol that is not `optional` is missing, `dlopen` throws `Error` with `The library could not be opened.` and leaves nothing open.
 
-On any other operating system the load fails. If the load fails, or any symbol is missing, `dlopen` throws `Error` with `The library could not be opened.` and does not return a library. A partial library is not left open.
+### Arguments and results
 
-### Library symbols and arguments
+A call goes through libffi. Fewer arguments than parameters throw `TypeError` with `Not enough arguments`, and extra arguments are ignored. An argument is not converted, so no `valueOf` or `toString` runs:
 
-The returned `Library` has `symbols`, one object. Each read returns that same object. `symbols` is a getter with no setter.
+- An integer type up to 32 bits takes an integer number in its range.
+- A 64-bit type takes a bigint in its range, or an integer number that is safe.
+- `"f32"` and `"f64"` take a number, and `"bool"` takes a boolean.
+- `"pointer"` and `"function"` take a pointer object or `null`.
+- `"buffer"` takes a `BufferSource` or `null`. A detached buffer, or one longer than 2147483647 bytes, throws.
+- `"cstring"` takes a string with no null character, and passes its UTF-8 with a trailing NUL.
+- A struct takes a `BufferSource` at least as long as the struct, laid out as C lays it out.
 
-In strict mode, assigning it throws `TypeError` and leaves the value unchanged. A classic script continues with the value unchanged. The symbols object is not frozen. The library is not frozen.
+A result of a type up to 32 bits, `"f32"`, or `"f64"` is a number. A 64-bit result is a bigint, and `"bool"` is a boolean. A `"pointer"`, `"function"`, or `"buffer"` result is a pointer object or `null`. A `"cstring"` result is a string, with invalid UTF-8 replaced, or `null`. It throws `The result is not a C string.` when there is no NUL within 1048576 bytes. A struct result is a new `Uint8Array`, and `"void"` is `undefined`.
 
-Its own properties are host functions, named by the C names. A function's length is its parameter count. Calling one is not a construct call.
+The memory of a buffer, string, or struct argument is valid only until the call returns.
 
-Fewer arguments than the length throw `TypeError` with `Not enough arguments`. Extra arguments are ignored and are not converted.
+A pointer object is frozen and has no prototype and no properties.
 
-An `"i32"` argument uses `ToInt32`, so `valueOf` runs. An `"f64"` argument uses `ToNumber`. If `ToInt32` or `ToNumber` throws, that exception propagates.
+### Closing a library
 
-A `"pointer"` argument is `null`, a bigint primitive, or a number primitive. `null` and `0n` are the null pointer. A bigint must be an unsigned value that fits in a pointer. A number must be an integer from 0 through `Number.MAX_SAFE_INTEGER` that fits in a pointer. The call does not use `ToBigInt` or `ToNumber`, so a boxed bigint, a number object, and `undefined` are rejected.
+`close()` unloads the library once the calls in progress have returned. A second `close`, and a call after `close`, throw `Error` with `The library is closed.` Dropping a `Library` unloads it, and an open library does not keep the event loop alive.
 
-- A `"buffer"` argument is a `BufferSource`: an `ArrayBuffer`, a `SharedArrayBuffer`, or a view, including a view with a byte offset. A detached buffer throws `TypeError` with `The buffer is detached.`
-- Any other value throws `TypeError` with `The data must be a BufferSource.`
-- A buffer longer than 2147483647 bytes throws `The buffer is too large.`
-- The pointer passed to C addresses those bytes. A zero-length buffer may have a null data pointer, and that pointer is what is passed. The length is not implied; the caller passes it as a separate `"i32"` when the C function needs it.
+### Pointers and views
 
-A `"cstring"` argument is a string primitive. The call does not use `ToString`. Any other value throws `TypeError` with `The string must be a string.` A string containing a null character throws `TypeError` with `The string must not contain a null character.` The pointer passed to C addresses that string as UTF-8 with a trailing NUL. A conversion that fails without an exception throws `TypeError` with `The argument could not be converted.`
+`Yuzuko.UnsafePointer` has `create`, `equals`, `of`, `offset`, and `value`. `Yuzuko.UnsafePointerView` reads numbers, pointers, and C strings at a byte offset, which need not be aligned. Its `getArrayBuffer` returns a buffer over the foreign memory itself, and `copyInto` copies out of it. `Yuzuko.UnsafeFnPointer` calls a function pointer through its `call` property.
 
-A buffer or C-string pointer is valid only for that synchronous call. The C function must not retain it and must not call back into JavaScript. Bytes written into a buffer are visible in the JavaScript buffer when the call returns.
+Every `UnsafePointer` function but `equals`, every view, and every `UnsafeFnPointer` and `UnsafeCallback` constructor require `ffi` to be granted to at least one library. A wrong address has undefined behavior and may end the process.
 
-Results convert as follows:
+### Callbacks
 
-- A `void` result is `undefined`.
-- An `"i32"` or `"f64"` result is a number. An `"i32"` result is the low 32 bits, read as a signed integer.
-- A `"pointer"` result is a bigint. The null pointer is `0n`, not JavaScript `null`.
-- A `"cstring"` result reads bytes until NUL, at most 1048576 bytes, and returns a string. Invalid UTF-8 becomes U+FFFD. A null pointer returns JavaScript `null`. If no NUL appears within 1048576 bytes, the call throws `Error` with `The result is not a C string.` An invalid native pointer has undefined behavior and may crash the process.
+`new Yuzuko.UnsafeCallback(definition, callback)` makes a C function pointer that calls `callback`. The result type is not `"cstring"`. The callback stays until `close()`, whether or not the object is reachable.
 
-There is no `libffi`. An `"f64"` call uses one homogeneous `extern "C"` function of that shape: `() -> void`, `() -> f64`, `(f64) -> f64`, `(f64, f64) -> f64`, `(f64) -> void`, or `(f64, f64) -> void`.
+A call on the realm's own thread runs while a foreign function of that realm is running. The first exception a callback throws is rethrown by that foreign function after C returns, and C receives a zero result.
 
-An integer-class call passes each argument in a pointer-sized integer register and passes only the declared arguments. An `"i32"` argument is zero-extended into that register. On the five targets in Platforms, a callee compiled for `int` reads the low 32 bits, and an `int` result is those low 32 bits of the return register. Every combination of up to 4 integer-class parameters with a `void`, `"i32"`, `"pointer"`, or `"cstring"` result is supported, including a result with no parameters.
-
-`close()` has length 0. It unloads the library. On Unix that is `dlclose`. On Windows it is `FreeLibrary`.
-
-If the operating system refuses to unload, the library still stays closed to JavaScript. A second `close` throws `Error` with `The library is closed.` A call after `close` throws `Error` with `The library is closed.` `symbols`, `close`, and a symbol call throw `TypeError` with `illegal invocation` when the receiver or the function is not the library's.
-
-Dropping the `Library` unloads it. The `Library` must stay reachable while a symbol function runs. An open library does not keep the process alive. Realm shutdown unloads every library that is still open.
+A call from another thread runs on the realm's event loop while the calling thread waits. An exception from it is uncaught. `ref` and `unref` count the references that keep the event loop alive, and `UnsafeCallback.threadSafe` returns a callback with one reference.
 
 ## Modules
 

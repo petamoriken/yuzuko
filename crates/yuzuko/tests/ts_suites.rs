@@ -153,7 +153,7 @@ fn defer_static() {
 #[test]
 #[cfg(all(feature = "ffi", feature = "child", feature = "fs"))]
 fn ffi() {
-  simple("ffi/ffi_test.ts", 3);
+  simple("ffi/ffi_test.ts", 4);
 }
 
 #[test]

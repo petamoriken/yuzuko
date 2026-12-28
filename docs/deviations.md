@@ -1760,24 +1760,13 @@ The specifications set no such limit. The parsers recurse once per level, and an
 
 ### Foreign functions
 
-- `Yuzuko.dlopen` and `Yuzuko.Library` are on `Yuzuko` when the `ffi` feature is enabled, on the main realm and in a dedicated worker.
-- An `AudioWorklet` processor realm does not have them.
-- A sandboxed process throws `NotCapable` when the library path is not granted.
-- A `dlopen` path with no `/` or `\` is granted only when `ffi` is allowed as a whole.
-- A directory grant does not cover that name, because the loader searches for it.
-- There is no `libffi`.
-- On Unix the loader is `dlopen` with `RTLD_NOW` and `RTLD_LOCAL`, then `dlsym` and `dlclose`.
-- The C name has no Mach-O underscore.
-- On Windows a path with no separator is `LoadLibraryW`.
-- A path that contains a separator is opened with `LoadLibraryExW` and `LOAD_WITH_ALTERED_SEARCH_PATH` at the absolute path from the check.
-- `GetProcAddress` and `FreeLibrary` follow.
-- Only the `extern "C"` shapes in the spec are called.
-- Integer-class arguments travel in pointer-sized registers, and an `i32` uses the low 32 bits.
-- A buffer or C-string pointer is valid only for that call.
-- A pointer result is a bigint, and the null pointer is `0n`.
-- A missing symbol unloads the library and throws `Error` `The library could not be opened.`
-- Dropping the `Library` unloads it.
-- An open library does not keep the process alive.
+`Yuzuko.dlopen` and the `Yuzuko.Unsafe*` names follow Deno, with these differences:
+
+- At most 256 symbols and 256 parameters are accepted.
+- A `"cstring"` result longer than 1048576 bytes throws.
+- A callback that C calls on the realm's thread outside a foreign call returns zero and prints an error.
+
+A synchronous call that waits for another thread to run a callback never returns, because that callback needs the event loop. Declare such a symbol `nonblocking`.
 
 ### Virtual accessibility nodes
 
