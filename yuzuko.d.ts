@@ -4810,6 +4810,15 @@ declare namespace Yuzuko {
      * `null` or `undefined` adds none. An empty array adds none.
      */
     caCerts?: string[];
+
+    /** Protocol names to offer with ALPN, in order of preference. */
+    alpnProtocols?: string[];
+
+    /** The client certificate chain, as PEM. Given together with `key`. */
+    cert?: string;
+
+    /** The private key of `cert`, as PEM. */
+    key?: string;
   }
 
   /**
@@ -4828,6 +4837,21 @@ declare namespace Yuzuko {
 
     /** Extra PEM certificates. The same rules as {@link TlsOptions.caCerts}. */
     caCerts?: string[];
+
+    /** The same as {@link TlsOptions.alpnProtocols}. */
+    alpnProtocols?: string[];
+
+    /** The same as {@link TlsOptions.cert}. */
+    cert?: string;
+
+    /** The same as {@link TlsOptions.key}. */
+    key?: string;
+  }
+
+  /** What {@link TlsConn.handshake} resolves. */
+  interface TlsHandshakeInfo {
+    /** The protocol ALPN chose, or `null`. */
+    alpnProtocol: string | null;
   }
 
   /**
@@ -4861,6 +4885,27 @@ declare namespace Yuzuko {
      */
     write(data: AllowSharedBufferSource): Promise<number>;
 
+    /** What the handshake chose. It ended before the connection existed. */
+    handshake(): Promise<TlsHandshakeInfo>;
+
+    /** The same as {@link TcpConn.readable}. */
+    readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
+
+    /** The same as {@link TcpConn.writable}. */
+    readonly writable: WritableStream<AllowSharedBufferSource>;
+
+    /** Sends `close_notify` and shuts the write side down. */
+    closeWrite(): Promise<void>;
+
+    /** The same as {@link TcpConn.ref}. */
+    ref(): void;
+
+    /** The same as {@link TcpConn.unref}. */
+    unref(): void;
+
+    /** Closes the connection, if it is open, when a `using` declaration ends. */
+    [Symbol.dispose](): void;
+
     /** Shuts the socket down. */
     close(): void;
   }
@@ -4868,8 +4913,8 @@ declare namespace Yuzuko {
   /**
    * Connects with TLS.
    *
-   * The promise resolves after the handshake. Certificate verification is
-   * not skipped. `caCerts` is checked before the net permission, so a bad
+   * The promise resolves after the handshake, and rejects with everything
+   * listed here. Certificate verification is not skipped. `caCerts` is checked before the net permission, so a bad
    * certificate does not prompt.
    *
    * @throws {@link TypeError} `Not enough arguments` when `options` is

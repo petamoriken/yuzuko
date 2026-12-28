@@ -148,7 +148,7 @@ impl Drop for HoldAccept {
 
 impl Fail {
   /// A close that happens while a read or a write waits interrupts it.
-  fn interrupted(self) -> Self {
+  pub(crate) fn interrupted(self) -> Self {
     match self {
       Fail::Closed => Fail::Canceled,
       fail => fail,
@@ -947,7 +947,7 @@ fn connect_tcp(
 
 /// Runs an operation that returns a promise. What it throws rejects that
 /// promise instead, as in Deno.
-fn rejecting(
+pub(crate) fn rejecting(
   scope: &mut v8::PinScope,
   operation: impl FnOnce(&mut v8::PinScope) -> Result<Js, OpError>,
 ) -> Result<Js, OpError> {
@@ -1437,7 +1437,9 @@ pub(crate) fn resolved_count(
   Ok(Js(v8::Global::new(scope, promise)))
 }
 
-fn resolved_undefined(scope: &mut v8::PinScope) -> Result<Js, OpError> {
+pub(crate) fn resolved_undefined(
+  scope: &mut v8::PinScope,
+) -> Result<Js, OpError> {
   let resolver = crate::op::resolver(scope);
   let value = v8::undefined(scope).into();
   let _ = resolver.resolve(scope, value);
@@ -1480,7 +1482,7 @@ use crate::js::define_function as define_fn;
 
 /// The members of `TcpConn` and `TcpListener` that are written in script, as
 /// `Deno.Conn` and `Deno.Listener` have them.
-const SCRIPT: &str = r#"(function (yuzuko, ConnCtor, ListenerCtor) {
+const SCRIPT: &str = r#"(function (yuzuko, TcpCtor, ListenerCtor, TlsCtor) {
   "use strict";
   const reflectApply = Reflect.apply;
   const defineProperty = Object.defineProperty;
@@ -1494,16 +1496,10 @@ const SCRIPT: &str = r#"(function (yuzuko, ConnCtor, ListenerCtor) {
   const weakSet = WeakMap.prototype.set;
   const badResource = yuzuko.errors.BadResource.prototype;
   const interrupted = yuzuko.errors.Interrupted.prototype;
-  const conn = ConnCtor.prototype;
   const listener = ListenerCtor.prototype;
-  const read = conn.read;
-  const write = conn.write;
-  const closeConn = conn.close;
   const closeListener = listener.close;
   const accept = listener.accept;
-  const readables = new WeakMapCtor();
-  const writables = new WeakMapCtor();
-
+  const hasDispose = typeof Symbol.dispose === "symbol";
   function closed(error) {
     const prototype = getPrototype(error);
     return prototype === badResource || prototype === interrupted;
@@ -1529,96 +1525,111 @@ const SCRIPT: &str = r#"(function (yuzuko, ConnCtor, ListenerCtor) {
     });
   }
 
-  function lazy(name, cache, create) {
-    const getter = getDescriptor({
-      get [name]() {
-        // A brand check: `localAddr` throws on any other object.
-        reflectApply(localAddr, this, []);
-        let stream = reflectApply(weakGet, cache, [this]);
-        if (stream === undefined) {
-          stream = create(this);
-          reflectApply(weakSet, cache, [this, stream]);
-        }
-        return stream;
-      },
-    }, name).get;
-    defineProperty(conn, name, {
-      __proto__: null,
-      enumerable: true,
-      configurable: true,
-      get: getter,
+  // The members `TcpConn` and `TlsConn` share.
+  function extend(conn) {
+    const read = conn.read;
+    const write = conn.write;
+    const closeConn = conn.close;
+    const localAddr = getDescriptor(conn, "localAddr").get;
+    const readables = new WeakMapCtor();
+    const writables = new WeakMapCtor();
+
+    function lazy(name, cache, create) {
+      const getter = getDescriptor({
+        get [name]() {
+          // A brand check: `localAddr` throws on any other object.
+          reflectApply(localAddr, this, []);
+          let stream = reflectApply(weakGet, cache, [this]);
+          if (stream === undefined) {
+            stream = create(this);
+            reflectApply(weakSet, cache, [this, stream]);
+          }
+          return stream;
+        },
+      }, name).get;
+      defineProperty(conn, name, {
+        __proto__: null,
+        enumerable: true,
+        configurable: true,
+        get: getter,
+      });
+    }
+
+    lazy("readable", readables, (socket) => {
+      const ReadableStreamCtor = globalThis.ReadableStream;
+      const byob = getDescriptor(
+        globalThis.ReadableByteStreamController.prototype,
+        "byobRequest",
+      ).get;
+      const respond = globalThis.ReadableStreamBYOBRequest.prototype.respond;
+      const viewGet = getDescriptor(
+        globalThis.ReadableStreamBYOBRequest.prototype,
+        "view",
+      ).get;
+      const closeStream = globalThis.ReadableByteStreamController.prototype.close;
+      function end(controller, request) {
+        reflectApply(closeStream, controller, []);
+        reflectApply(respond, request, [0]);
+        quietly(closeConn, socket);
+      }
+      return new ReadableStreamCtor({
+        __proto__: null,
+        type: "bytes",
+        autoAllocateChunkSize: 65536,
+        pull(controller) {
+          const request = reflectApply(byob, controller, []);
+          const view = reflectApply(viewGet, request, []);
+          return reflectApply(then, reflectApply(read, socket, [view]), [
+            (count) => {
+              if (count === null) {
+                end(controller, request);
+              } else {
+                reflectApply(respond, request, [count]);
+              }
+            },
+            (error) => {
+              if (!closed(error)) {
+                throw error;
+              }
+              end(controller, request);
+            },
+          ]);
+        },
+        cancel() {
+          quietly(closeConn, socket);
+        },
+      });
     });
+
+    lazy("writable", writables, (socket) => {
+      return new globalThis.WritableStream({
+        __proto__: null,
+        write(chunk) {
+          return reflectApply(then, reflectApply(write, socket, [chunk]), [
+            () => {},
+          ]);
+        },
+        close() {
+          quietly(closeConn, socket);
+        },
+        abort() {
+          quietly(closeConn, socket);
+        },
+      });
+    });
+
+    if (hasDispose) {
+      method(conn, Symbol.dispose, function () {
+        quietly(closeConn, this);
+      });
+    }
   }
 
-  const localAddr = getDescriptor(conn, "localAddr").get;
-
-  lazy("readable", readables, (socket) => {
-    const ReadableStreamCtor = globalThis.ReadableStream;
-    const byob = getDescriptor(
-      globalThis.ReadableByteStreamController.prototype,
-      "byobRequest",
-    ).get;
-    const respond = globalThis.ReadableStreamBYOBRequest.prototype.respond;
-    const viewGet = getDescriptor(
-      globalThis.ReadableStreamBYOBRequest.prototype,
-      "view",
-    ).get;
-    const closeStream = globalThis.ReadableByteStreamController.prototype.close;
-    function end(controller, request) {
-      reflectApply(closeStream, controller, []);
-      reflectApply(respond, request, [0]);
-      quietly(closeConn, socket);
-    }
-    return new ReadableStreamCtor({
-      __proto__: null,
-      type: "bytes",
-      autoAllocateChunkSize: 65536,
-      pull(controller) {
-        const request = reflectApply(byob, controller, []);
-        const view = reflectApply(viewGet, request, []);
-        return reflectApply(then, reflectApply(read, socket, [view]), [
-          (count) => {
-            if (count === null) {
-              end(controller, request);
-            } else {
-              reflectApply(respond, request, [count]);
-            }
-          },
-          (error) => {
-            if (!closed(error)) {
-              throw error;
-            }
-            end(controller, request);
-          },
-        ]);
-      },
-      cancel() {
-        quietly(closeConn, socket);
-      },
-    });
-  });
-
-  lazy("writable", writables, (socket) => {
-    return new globalThis.WritableStream({
-      __proto__: null,
-      write(chunk) {
-        return reflectApply(then, reflectApply(write, socket, [chunk]), [
-          () => {},
-        ]);
-      },
-      close() {
-        quietly(closeConn, socket);
-      },
-      abort() {
-        quietly(closeConn, socket);
-      },
-    });
-  });
-
-  if (typeof Symbol.dispose === "symbol") {
-    method(conn, Symbol.dispose, function () {
-      quietly(closeConn, this);
-    });
+  extend(TcpCtor.prototype);
+  if (TlsCtor !== undefined) {
+    extend(TlsCtor.prototype);
+  }
+  if (hasDispose) {
     method(listener, Symbol.dispose, function () {
       quietly(closeListener, this);
     });
@@ -1652,18 +1663,19 @@ const SCRIPT: &str = r#"(function (yuzuko, ConnCtor, ListenerCtor) {
 pub(crate) fn install_script(scope: &mut v8::PinScope) {
   let yuzuko = crate::namespace(scope, "Yuzuko");
   let global = scope.get_current_context().global(scope);
-  let constructors: Vec<v8::Local<v8::Value>> = ["TcpConn", "TcpListener"]
-    .iter()
-    .map(|name| {
-      let key = v8::String::new(scope, name).unwrap();
-      let value = global
-        .get(scope, key.into())
-        .filter(|value| value.is_function());
-      value.unwrap_or_else(|| {
-        yuzuko.get(scope, key.into()).expect("socket constructor")
+  let constructors: Vec<v8::Local<v8::Value>> =
+    ["TcpConn", "TcpListener", "TlsConn"]
+      .iter()
+      .map(|name| {
+        let key = v8::String::new(scope, name).unwrap();
+        let value = global
+          .get(scope, key.into())
+          .filter(|value| value.is_function());
+        value.unwrap_or_else(|| {
+          yuzuko.get(scope, key.into()).expect("socket constructor")
+        })
       })
-    })
-    .collect();
+      .collect();
   let source = v8::String::new(scope, SCRIPT).unwrap();
   let install = v8::Script::compile(scope, source, None)
     .and_then(|script| script.run(scope))
@@ -1674,7 +1686,12 @@ pub(crate) fn install_script(scope: &mut v8::PinScope) {
     .call(
       scope,
       receiver.into(),
-      &[yuzuko.into(), constructors[0], constructors[1]],
+      &[
+        yuzuko.into(),
+        constructors[0],
+        constructors[1],
+        constructors[2],
+      ],
     )
     .expect("socket script");
 }

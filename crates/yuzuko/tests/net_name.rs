@@ -446,21 +446,21 @@ fn exchange(stream: &mut TcpStream, config: &Arc<ServerConfig>) -> bool {
 fn tls_handshake_exchanges_application_bytes() {
   let material = material();
   let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-  let config = Arc::new(
-    ServerConfig::builder_with_provider(provider)
-      .with_safe_default_protocol_versions()
-      .expect("protocol versions")
-      .with_no_client_auth()
-      .with_single_cert(material.chain, material.key)
-      .expect("server config"),
-  );
+  let mut config = ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(material.chain, material.key)
+    .expect("server config");
+  config.alpn_protocols = vec![b"yz".to_vec()];
+  let config = Arc::new(config);
   let listener = bind_tcp();
   let port = listener.local_addr().unwrap().port();
   let config_thread = Arc::clone(&config);
   thread::spawn(move || {
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut ok = 0u8;
-    while ok < 2 && Instant::now() < deadline {
+    while ok < 3 && Instant::now() < deadline {
       let Ok(mut stream) = accept_for(&listener, Duration::from_secs(5)) else {
         continue;
       };
@@ -515,7 +515,30 @@ await started.write(enc.encode("tls-ping"));
 const startedText = await readAll(started);
 const startedRemote = started.remoteAddr.hostname;
 started.close();
+// The connection members `Deno.TlsConn` has.
+let alpn;
+let streamed = "";
+{
+  using conn = await Yuzuko.connectTls({
+    hostname: "localhost",
+    port,
+    caCerts: [ca],
+    alpnProtocols: ["other", "yz"],
+  });
+  alpn = (await conn.handshake()).alpnProtocol;
+  const writer = conn.writable.getWriter();
+  await writer.write(enc.encode("tls-ping"));
+  for await (const chunk of conn.readable) {
+    streamed += dec.decode(chunk);
+    if (streamed.length === 8) break;
+  }
+}
+const lone = await Yuzuko.connectTls({ port, cert: ca })
+  .then(() => "connected", (error) => error.name + " " + error.message);
 const report = {
+  alpn,
+  streamed,
+  lone,
   unverified,
   directText,
   directRemote,
@@ -540,6 +563,13 @@ Yuzuko.stdout.writeSync(enc.encode(JSON.stringify(report)));
   assert_eq!(report["directRemote"], "127.0.0.1", "{stdout}");
   assert_eq!(report["startedText"], "tls-pong", "{stdout}");
   assert_eq!(report["startedRemote"], "127.0.0.1", "{stdout}");
+  assert_eq!(report["alpn"], "yz", "{stdout}");
+  assert_eq!(report["streamed"], "tls-pong", "{stdout}");
+  assert_eq!(
+    report["lone"],
+    "TypeError cert and key must be given together, as PEM strings.",
+    "{stdout}"
+  );
 }
 
 #[test]
@@ -719,7 +749,7 @@ try {
 }
 returned = "unset";
 try {
-  returned = Yuzuko.connectTls({ hostname: "127.0.0.1", port: 9 });
+  await Yuzuko.connectTls({ hostname: "127.0.0.1", port: 9 });
   lines.push("tls returned");
 } catch (error) {
   lines.push("tls " + describe(error, returned));

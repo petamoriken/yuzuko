@@ -5132,7 +5132,9 @@ For the other types, an empty answer resolves `[]`. `NXDOMAIN`, `SERVFAIL`, a ti
 
 `port` defaults to 443 when it is omitted or `undefined`. A present port uses `ToNumber` and must be an integer from 1 through 65535.
 
-`caCerts` is an optional array of PEM strings. Those certificates are trusted in addition to the default web PKI roots. `caCerts` that is not an array, or an element that is not a string, throws `TypeError` with `caCerts must be an array of PEM strings.` An empty PEM, a PEM that cannot be parsed, or a certificate that cannot be added throws `TypeError` with `The certificate is not valid PEM.` Those checks throw before a promise is returned.
+`caCerts` is an optional array of PEM strings. Those certificates are trusted in addition to the default web PKI roots. `caCerts` that is not an array, or an element that is not a string, throws `TypeError` with `caCerts must be an array of PEM strings.` An empty PEM, a PEM that cannot be parsed, or a certificate that cannot be added throws `TypeError` with `The certificate is not valid PEM.` `alpnProtocols` is an optional array of protocol names, each from 1 through 255 bytes, offered in that order. Anything else throws `TypeError` with `alpnProtocols must be an array of strings.` `cert` and `key` are the client certificate chain and private key as PEM strings, given together. One without the other, or a value that is not a string, throws `TypeError` with `cert and key must be given together, as PEM strings.` A key that cannot be read throws `TypeError` with `The private key does not match the certificate.`
+
+`connectTls` and `startTls` reject with everything they would throw, as in Deno.
 
 The net check uses the hostname and port before the lookup. A name denial throws `Yuzuko.errors.NotCapable` before a promise is returned.
 
@@ -5140,13 +5142,13 @@ The call then returns a promise. It resolves the name, checks restricted address
 
 Certificate verification is not skipped. The server name is `hostname`. A handshake that does not finish rejects `Error` with `The TLS handshake failed.` A connect or resolve failure uses the same classes and messages as `connect`. The handshake does not use the short poll timeout.
 
-`startTls(conn, options)` upgrades an open `TcpConn`. `conn` must be a `TcpConn`. Another value throws `TypeError` with `The connection must be a TcpConn.` `options.hostname` is the server name and is checked with the same string rules as a connect hostname. `options.caCerts` uses the same PEM rules.
+`startTls(conn, options)` upgrades an open `TcpConn`. `conn` must be a `TcpConn`. Another value throws `TypeError` with `The connection must be a TcpConn.` `options.hostname` is the server name and is checked with the same string rules as a connect hostname. `options.caCerts`, `options.alpnProtocols`, `options.cert`, and `options.key` use the same rules.
 
 The net check uses that hostname and the connection's remote port before the TCP stream is taken. A denial throws `Yuzuko.errors.NotCapable` and leaves the `TcpConn` open. A read or a write that is already waiting throws `Busy` with `A read is already waiting.` or `A write is already waiting.` and leaves the connection open. A closed `TcpConn` throws `BadResource` with `The socket is closed.` Otherwise the call takes the TCP stream, marks the `TcpConn` closed without shutting the socket down, and returns a promise.
 
 The handshake runs before the promise resolves. The promise resolves a `TlsConn`. A handshake failure leaves the `TcpConn` closed and rejects `Error` with `The TLS handshake failed.`
 
-`TlsConn` has `read`, `write`, `close`, `localAddr`, and `remoteAddr`. They follow `TcpConn`, including the socket error classes. A `write` runs while a `read` is waiting for data, so the connection is full duplex. A waiting read polls about every 50 ms and does not hold a pool thread, so `close` can finish. That wait is not `TimedOut`. `close` shuts the socket down. When a read holds the stream, `close` marks the connection closed and that read drops the stream instead of putting it back.
+`TlsConn` has `read`, `write`, `close`, `closeWrite`, `ref`, `unref`, `readable`, `writable`, `localAddr`, `remoteAddr`, and `[Symbol.dispose]`. They follow `TcpConn`, including the socket error classes, and `closeWrite` sends `close_notify` first. `handshake()` resolves `{ alpnProtocol }`, the protocol ALPN chose or `null`. A `write` runs while a `read` is waiting for data, so the connection is full duplex. A waiting read polls about every 50 ms and does not hold a pool thread, so `close` can finish. That wait is not `TimedOut`. `close` shuts the socket down. When a read holds the stream, `close` marks the connection closed and that read drops the stream instead of putting it back.
 
 ## Socket errors
 

@@ -13,11 +13,11 @@ use std::time::Duration;
 
 use rustls::client::ClientConnection;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::{ClientConfig, RootCertStore, StreamOwned};
 use yuzuko_macros::op;
 
-use crate::event_loop::jobs::{Pace, Step};
+use crate::event_loop::jobs::{Pace, Step, Waits};
 use crate::net::endpoint::Target;
 use crate::op::{FromV8, Js, OpError, OpException, ToV8, wrap_instance};
 
@@ -37,6 +37,10 @@ const BUSY_READ: &str = "A read is already waiting.";
 const BUSY_WRITE: &str = "A write is already waiting.";
 const NO_PROMISE: &str = "The socket operation failed.";
 const ARITY: &str = "Not enough arguments";
+const SHUT: &str = "The write side is closed.";
+const ALPN: &str = "alpnProtocols must be an array of strings.";
+const PAIR: &str = "cert and key must be given together, as PEM strings.";
+const KEY: &str = "The private key does not match the certificate.";
 
 thread_local! {
   static OPEN: RefCell<Vec<Weak<Shared>>> = const { RefCell::new(Vec::new()) };
@@ -49,6 +53,10 @@ struct Shared {
   closed: AtomicBool,
   reading: AtomicBool,
   writing: AtomicBool,
+  write_closed: AtomicBool,
+  waits: Arc<Waits>,
+  /// The protocol ALPN chose during the handshake.
+  alpn: Option<String>,
 }
 
 impl Shared {
@@ -100,6 +108,85 @@ struct WriteIo {
   offset: usize,
 }
 
+/// What a handshake is configured with, beside the server name.
+struct Settings {
+  roots: Vec<CertificateDer<'static>>,
+  alpn: Vec<Vec<u8>>,
+  client: Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>,
+}
+
+fn settings(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<Settings, OpError> {
+  let roots = ca_certs(scope, object)?;
+  let alpn = alpn_protocols(scope, object)?;
+  let cert = string_option(scope, object, "cert")?;
+  let key = string_option(scope, object, "key")?;
+  let client = match (cert, key) {
+    (None, None) => None,
+    (Some(cert), Some(key)) => {
+      install_provider();
+      let chain = parse_pem(&cert)?;
+      let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
+        .map_err(|_| OpError::type_(KEY))?;
+      Some((chain, key))
+    }
+    _ => return Err(OpError::type_(PAIR)),
+  };
+  Ok(Settings {
+    roots,
+    alpn,
+    client,
+  })
+}
+
+fn string_option(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+  name: &str,
+) -> Result<Option<String>, OpError> {
+  match crate::net::endpoint::read_field(scope, object, name, OPTIONS_READ)? {
+    Some(value) if !value.is_undefined() => {
+      if !value.is_string() {
+        return Err(OpError::type_(PAIR));
+      }
+      Ok(Some(String::from_v8(scope, value)?))
+    }
+    _ => Ok(None),
+  }
+}
+
+fn alpn_protocols(
+  scope: &mut v8::PinScope,
+  object: v8::Local<v8::Object>,
+) -> Result<Vec<Vec<u8>>, OpError> {
+  let value = match crate::net::endpoint::read_field(
+    scope,
+    object,
+    "alpnProtocols",
+    OPTIONS_READ,
+  )? {
+    Some(value) if !value.is_null_or_undefined() => value,
+    _ => return Ok(Vec::new()),
+  };
+  let array = v8::Local::<v8::Array>::try_from(value)
+    .map_err(|_| OpError::type_(ALPN))?;
+  let mut names = Vec::new();
+  for index in 0..array.length() {
+    let item = array
+      .get_index(scope, index)
+      .filter(|item| item.is_string())
+      .ok_or_else(|| OpError::type_(ALPN))?;
+    let name = String::from_v8(scope, item)?;
+    if name.is_empty() || name.len() > 255 {
+      return Err(OpError::type_(ALPN));
+    }
+    names.push(name.into_bytes());
+  }
+  Ok(names)
+}
+
 struct Parts {
   stream: StreamOwned<ClientConnection, TcpStream>,
   local: SocketAddr,
@@ -118,19 +205,8 @@ impl Drop for TlsConn {
   }
 }
 
-#[op(name = "TlsConn")]
 impl TlsConn {
-  #[getter]
-  fn local_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    crate::net::tcp::address_value(scope, self.shared.local)
-  }
-
-  #[getter]
-  fn remote_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    crate::net::tcp::address_value(scope, self.shared.remote)
-  }
-
-  fn read(
+  fn read_now(
     &self,
     scope: &mut v8::PinScope,
     buffer: v8::Local<v8::Value>,
@@ -157,17 +233,29 @@ impl TlsConn {
       Arc::new(move || {
         let _busy = &hold;
         let mut io = lock(&io);
-        read_tls_once(&shared, length, &mut io)
+        match read_tls_once(&shared, length, &mut io) {
+          Pace::Ready(result) => {
+            Pace::Ready(result.map_err(crate::net::tcp::Fail::interrupted))
+          }
+          Pace::Later => Pace::Later,
+        }
       });
-    let settled =
-      pace(scope, crate::net::tcp::Fail::Read, step, Finish::Read(dest));
+    let settled = pace(
+      scope,
+      &self.shared.waits,
+      crate::net::tcp::Fail::Read,
+      step,
+      Finish::Read(dest),
+    );
     if settled.is_err() {
       self.shared.reading.store(false, Ordering::Release);
     }
     settled
   }
+}
 
-  fn write(
+impl TlsConn {
+  fn write_now(
     &self,
     scope: &mut v8::PinScope,
     data: v8::Local<v8::Value>,
@@ -187,6 +275,10 @@ impl TlsConn {
     {
       return crate::net::tcp::rejected(scope, BUSY_WRITE);
     }
+    if self.shared.write_closed.load(Ordering::Acquire) {
+      self.shared.writing.store(false, Ordering::Release);
+      return crate::errors::reject(scope, "BrokenPipe", SHUT, NO_PROMISE);
+    }
     let shared = Arc::clone(&self.shared);
     let hold = HoldWrite(Arc::clone(&shared));
     let io = Mutex::new(WriteIo { offset: 0 });
@@ -195,16 +287,101 @@ impl TlsConn {
         let _busy = &hold;
         let mut io = lock(&io);
         match write_tls_once(&shared, &bytes, &mut io) {
-          Pace::Ready(result) => Pace::Ready(result.map(Deliver::Count)),
+          Pace::Ready(result) => Pace::Ready(
+            result
+              .map(Deliver::Count)
+              .map_err(crate::net::tcp::Fail::interrupted),
+          ),
           Pace::Later => Pace::Later,
         }
       });
-    let settled =
-      pace(scope, crate::net::tcp::Fail::Write, step, Finish::Count);
+    let settled = pace(
+      scope,
+      &self.shared.waits,
+      crate::net::tcp::Fail::Write,
+      step,
+      Finish::Count,
+    );
     if settled.is_err() {
       self.shared.writing.store(false, Ordering::Release);
     }
     settled
+  }
+}
+
+#[op(name = "TlsConn")]
+impl TlsConn {
+  #[rename("ref")]
+  fn ref_(&self) {
+    self.shared.waits.set_referenced(true);
+  }
+
+  fn unref(&self) {
+    self.shared.waits.set_referenced(false);
+  }
+
+  /// The handshake ended before the connection existed, so this only
+  /// reports what it chose.
+  fn handshake(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    let failed = || OpError::type_(NO_PROMISE);
+    let info = v8::Object::new(scope);
+    let value = match &self.shared.alpn {
+      Some(name) => v8::String::new(scope, name).ok_or_else(failed)?.into(),
+      None => v8::Local::<v8::Value>::from(v8::null(scope)),
+    };
+    let key = v8::String::new(scope, "alpnProtocol").ok_or_else(failed)?;
+    let _ = info.create_data_property(scope, key.into(), value);
+    let resolver = crate::op::resolver(scope);
+    if self.shared.is_closed() {
+      let error = crate::errors::construct(scope, "BadResource", CLOSED);
+      let _ = resolver.reject(scope, error);
+    } else {
+      let _ = resolver.resolve(scope, info.into());
+    }
+    let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
+    Ok(Js(v8::Global::new(scope, promise)))
+  }
+
+  /// Sends `close_notify` and shuts the write side down.
+  fn close_write(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    if self.shared.is_closed() {
+      return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
+    }
+    if !self.shared.write_closed.swap(true, Ordering::AcqRel)
+      && let Some(stream) = lock(&self.shared.stream).as_mut()
+    {
+      stream.conn.send_close_notify();
+      // Best effort: the socket is non-blocking, and the record is small.
+      let _ = stream.flush();
+      let _ = stream.sock.shutdown(Shutdown::Write);
+    }
+    crate::net::tcp::resolved_undefined(scope)
+  }
+
+  #[getter]
+  fn local_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    crate::net::tcp::address_value(scope, self.shared.local)
+  }
+
+  #[getter]
+  fn remote_addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    crate::net::tcp::address_value(scope, self.shared.remote)
+  }
+
+  fn read(
+    &self,
+    scope: &mut v8::PinScope,
+    buffer: v8::Local<v8::Value>,
+  ) -> Result<Js, OpError> {
+    crate::net::tcp::rejecting(scope, |scope| self.read_now(scope, buffer))
+  }
+
+  fn write(
+    &self,
+    scope: &mut v8::PinScope,
+    data: v8::Local<v8::Value>,
+  ) -> Result<Js, OpError> {
+    crate::net::tcp::rejecting(scope, |scope| self.write_now(scope, data))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -238,7 +415,7 @@ fn connect_tls(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match connect_op(scope, &args) {
+  match crate::net::tcp::rejecting(scope, |scope| connect_op(scope, &args)) {
     Ok(value) => value.to_v8(scope, &mut ret),
     Err(error) => OpException::throw(error, scope),
   }
@@ -249,7 +426,7 @@ fn start_tls(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match start_op(scope, &args) {
+  match crate::net::tcp::rejecting(scope, |scope| start_op(scope, &args)) {
     Ok(value) => value.to_v8(scope, &mut ret),
     Err(error) => OpException::throw(error, scope),
   }
@@ -270,7 +447,7 @@ fn connect_op(
     return Err(OpError::type_(OPTIONS));
   };
   // Validate certificates before the net check so a bad PEM does not prompt.
-  let ders = ca_certs(scope, object)?;
+  let settings = settings(scope, object)?;
   let target = crate::net::endpoint::destination(
     scope,
     value,
@@ -289,7 +466,8 @@ fn connect_op(
     scope,
     crate::net::tcp::Fail::Connect,
     move || {
-      open_tls(target, name, ders).map(|parts| Deliver::Conn(Box::new(parts)))
+      open_tls(target, name, settings)
+        .map(|parts| Deliver::Conn(Box::new(parts)))
     },
     Finish::Conn,
   )
@@ -321,7 +499,7 @@ fn start_op(
   let Ok(options) = v8::Local::<v8::Object>::try_from(options) else {
     return Err(OpError::type_(OPTIONS));
   };
-  let ders = ca_certs(scope, options)?;
+  let settings = settings(scope, options)?;
   let host = match crate::net::endpoint::read_field(
     scope,
     options,
@@ -367,7 +545,7 @@ fn start_op(
   let resolver_global = v8::Global::new(scope, resolver);
   crate::event_loop::jobs::spawn(
     move || {
-      handshake(stream, name, ders).map(|stream| Parts {
+      handshake(stream, name, settings).map(|stream| Parts {
         stream,
         local,
         remote,
@@ -450,10 +628,10 @@ fn parse_pem(text: &str) -> Result<Vec<CertificateDer<'static>>, OpError> {
 fn open_tls(
   target: Target,
   name: ServerName<'static>,
-  ders: Vec<CertificateDer<'static>>,
+  settings: Settings,
 ) -> Result<Parts, crate::net::tcp::Fail> {
   let parts = crate::net::tcp::connect_target(target)?;
-  let stream = handshake(parts.stream, name, ders)?;
+  let stream = handshake(parts.stream, name, settings)?;
   Ok(Parts {
     stream,
     local: parts.local,
@@ -464,7 +642,7 @@ fn open_tls(
 fn handshake(
   mut tcp: TcpStream,
   name: ServerName<'static>,
-  ders: Vec<CertificateDer<'static>>,
+  settings: Settings,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>, crate::net::tcp::Fail> {
   // The TCP socket is non-blocking so idle reads do not hold a pool thread.
   // The handshake itself still blocks until it finishes or fails.
@@ -476,17 +654,23 @@ fn handshake(
   install_provider();
   let mut roots = RootCertStore::empty();
   roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-  for der in ders {
+  for der in settings.roots {
     if roots.add(der).is_err() {
       return Err(crate::net::tcp::Fail::Handshake);
     }
   }
   let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-  let config = ClientConfig::builder_with_provider(provider)
+  let builder = ClientConfig::builder_with_provider(provider)
     .with_safe_default_protocol_versions()
     .map_err(|_| crate::net::tcp::Fail::Handshake)?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    .with_root_certificates(roots);
+  let mut config = match settings.client {
+    Some((chain, key)) => builder
+      .with_client_auth_cert(chain, key)
+      .map_err(|_| crate::net::tcp::Fail::Handshake)?,
+    None => builder.with_no_client_auth(),
+  };
+  config.alpn_protocols = settings.alpn;
   let mut conn = ClientConnection::new(Arc::new(config), name)
     .map_err(|_| crate::net::tcp::Fail::Handshake)?;
   let mut rounds = 0u8;
@@ -691,6 +875,11 @@ fn conn_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   parts: Parts,
 ) -> Result<v8::Local<'s, v8::Value>, crate::net::tcp::Fail> {
+  let alpn = parts
+    .stream
+    .conn
+    .alpn_protocol()
+    .map(|name| String::from_utf8_lossy(name).into_owned());
   let shared = Arc::new(Shared {
     stream: Mutex::new(Some(parts.stream)),
     local: parts.local,
@@ -698,6 +887,9 @@ fn conn_value<'s>(
     closed: AtomicBool::new(false),
     reading: AtomicBool::new(false),
     writing: AtomicBool::new(false),
+    write_closed: AtomicBool::new(false),
+    waits: Arc::default(),
+    alpn,
   });
   track(&shared);
   // Safety: `TlsConn::install` cached this realm's template.
@@ -724,11 +916,12 @@ fn settle(
 
 fn pace(
   scope: &mut v8::PinScope,
+  waits: &Arc<Waits>,
   panicked: crate::net::tcp::Fail,
   step: Step<Result<Deliver, crate::net::tcp::Fail>>,
   finish: Finish,
 ) -> Result<Js, OpError> {
-  crate::event_loop::jobs::settle_paced(
+  crate::event_loop::jobs::settle_paced_held(
     scope,
     NO_PROMISE,
     panicked,
@@ -737,6 +930,7 @@ fn pace(
     finish,
     apply,
     crate::net::tcp::fail_value,
+    Some(Arc::clone(waits)),
   )
 }
 

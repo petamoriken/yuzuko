@@ -462,19 +462,14 @@ Yuzuko.test("TCP arguments and close use the socket", async () => {
             : "other";
         }
         assert(busyRead === BUSY_READ, busyRead);
-        let returned: unknown = "unset";
         let tlsBusy = "";
         try {
-          returned = Yuzuko.startTls(server, { hostname: "127.0.0.1" });
+          await Yuzuko.startTls(server, { hostname: "127.0.0.1" });
         } catch (error) {
           tlsBusy = error instanceof Yuzuko.errors.Busy
             ? error.message
             : "other";
         }
-        assert(
-          !(returned instanceof Promise),
-          "busy startTls returned a promise",
-        );
         assert(tlsBusy === BUSY_READ, tlsBusy);
         server.close();
         let closedRead = "";
