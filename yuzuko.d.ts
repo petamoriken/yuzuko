@@ -6433,11 +6433,13 @@ declare namespace Yuzuko {
      */
     close(): void;
 
-    /** Closes the file. Installed when `Symbol.dispose` exists. */
+    /**
+     * Closes the file if it is open. Installed when `Symbol.dispose` exists.
+     */
     [Symbol.dispose](): void;
 
     /**
-     * Closes the file and returns a promise. Installed when
+     * Closes the file if it is open and returns a promise. Installed when
      * `Symbol.asyncDispose` exists.
      */
     [Symbol.asyncDispose](): Promise<void>;

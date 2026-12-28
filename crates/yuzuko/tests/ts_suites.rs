@@ -115,7 +115,7 @@ fn frozen_records() {
 #[test]
 #[cfg(feature = "fs")]
 fn file_stream() {
-  simple("runtime/file_stream_test.ts", 9);
+  simple("runtime/file_stream_test.ts", 10);
 }
 
 #[test]

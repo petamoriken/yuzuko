@@ -507,7 +507,7 @@ pub(super) fn dispose(
   args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
 ) {
-  if let Err(error) = close_receiver(scope, args.this()) {
+  if let Err(error) = dispose_receiver(scope, args.this()) {
     error::throw(scope, error);
   }
 }
@@ -522,7 +522,7 @@ pub(super) fn async_dispose(
     return;
   };
   ret.set(resolver.get_promise(scope).into());
-  match close_receiver(scope, args.this()) {
+  match dispose_receiver(scope, args.this()) {
     Ok(()) => {
       let _ = resolver.resolve(scope, v8::undefined(scope).into());
     }
@@ -597,7 +597,9 @@ fn boolean_mode(
   }
 }
 
-fn close_receiver(
+/// Closes the file unless it is closed already, so that a `using` block can
+/// end after `close` or after a stream has closed the file.
+fn dispose_receiver(
   scope: &mut v8::PinScope,
   this: v8::Local<v8::Object>,
 ) -> Result<(), FsError> {
@@ -605,7 +607,13 @@ fn close_receiver(
   else {
     return Err(FsError::type_("illegal invocation"));
   };
-  host.get().close_now()
+  let file = host.get();
+  let open = file
+    .inner
+    .lock()
+    .unwrap_or_else(|error| error.into_inner())
+    .is_some();
+  if open { file.close_now() } else { Ok(()) }
 }
 
 pub(super) fn open_demux_file(

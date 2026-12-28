@@ -4695,7 +4695,7 @@ The functions are `open`, `create`, `readFile`, `readTextFile`, `writeFile`, `wr
 
 `lock`, `tryLock`, `unlock`, `utime`, `isTerminal`, `setRaw`, `readable`, and `writable` are also on `FsFile`.
 
-`close` releases the descriptor. A second close throws `BadResource` with `The file is closed.` When `Symbol.dispose` exists, it calls `close`. When `Symbol.asyncDispose` exists, it returns a promise for that close. Dropping the last handle closes the descriptor.
+`close` releases the descriptor. A second close throws `BadResource` with `The file is closed.` When `Symbol.dispose` exists, it closes a file that is still open and does nothing otherwise, as in Deno. When `Symbol.asyncDispose` exists, it returns a promise for the same. Dropping the last handle closes the descriptor.
 
 `close` waits for an in-flight lock or terminal change on that file, then restores a terminal mode saved by `setRaw`. A blocked `read`, `write`, or `seek` does not keep `close` waiting.
 

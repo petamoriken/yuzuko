@@ -120,3 +120,14 @@ Yuzuko.test("a created file can be read back", () =>
     using again = Yuzuko.createSync(path);
     assert(again.readSync(bytes) === null, "not truncated");
   }));
+
+Yuzuko.test("leaving a using block after the file closed is fine", () =>
+  withFile(async (path) => {
+    {
+      using source = await Yuzuko.open(path, read);
+      await using target = await Yuzuko.open(path, write);
+      await source.readable.pipeTo(target.writable);
+    }
+    using file = await Yuzuko.open(path);
+    file.close();
+  }));
