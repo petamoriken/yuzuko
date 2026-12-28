@@ -407,3 +407,13 @@ Yuzuko.test("serve rejects a certificate or key that is not PEM", () => {
     equals(name, "TypeError");
   }
 });
+
+Yuzuko.test("serve needs cert and key for http3", () => {
+  let message = "";
+  try {
+    Yuzuko.serve({ ...quiet, http3: true }, () => new Response());
+  } catch (error) {
+    message = `${(error as Error).name}: ${(error as Error).message}`;
+  }
+  equals(message, "TypeError: http3 needs cert and key.");
+});

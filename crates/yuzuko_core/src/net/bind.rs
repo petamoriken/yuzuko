@@ -85,7 +85,7 @@ fn tcp_from_fd(fd: libc::c_int) -> io::Result<std::net::TcpListener> {
   Ok(unsafe { std::net::TcpListener::from_raw_fd(fd) })
 }
 
-#[cfg_attr(not(feature = "udp"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(unix)]
 pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
   use std::os::fd::FromRawFd;
@@ -94,7 +94,7 @@ pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
 }
 
 /// An ordinary IPv6 UDP bind. The socket does not accept IPv4.
-#[cfg_attr(not(feature = "udp"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(unix)]
 pub(crate) fn udp_socket_ipv6(
   addr: SocketAddr,
@@ -122,7 +122,7 @@ pub(crate) fn tcp_listener_ipv6(
   std::net::TcpListener::bind(addr)
 }
 
-#[cfg_attr(not(feature = "udp"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(not(unix))]
 pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
   let _ = addr;
@@ -130,7 +130,7 @@ pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
 }
 
 /// Windows defaults `IPV6_V6ONLY` to 1, so `std` already refuses IPv4.
-#[cfg_attr(not(feature = "udp"), allow(dead_code))]
+#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(not(unix))]
 pub(crate) fn udp_socket_ipv6(
   addr: SocketAddr,

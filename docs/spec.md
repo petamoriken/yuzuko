@@ -5236,6 +5236,19 @@ The returned object has:
 
 `serve` records an OpenTelemetry server span.
 
+### HTTP/3
+
+`http3: true` also serves HTTP/3, on the UDP port with the number of the TCP port. It needs `cert` and `key`, and without them `serve` throws `TypeError` `http3 needs cert and key.` With `port` 0, a number that is free for both is chosen.
+
+- HTTP/1.1 and HTTP/2 responses carry `alt-svc: h3=":<port>"; ma=86400`, unless the handler sets `alt-svc`.
+- QUIC uses TLS 1.3 and ALPN `h3`. 0-RTT is not accepted.
+- A request has 30 seconds to send its head, and a header section is at most 64 KiB.
+- `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, and `Upgrade` are not sent.
+- `upgradeWebSocket` does not accept an HTTP/3 request.
+- `shutdown` sends `GOAWAY` and lets the requests in progress finish.
+
+`request.signal` is aborted when the QUIC connection closes before the response is sent. A client that cancels only the request is noticed when the response is written.
+
 ### upgradeWebSocket
 
 With `socket` as well as `http`, `Yuzuko.upgradeWebSocket(request, options)` returns `{ socket, response }`, as `Deno.upgradeWebSocket`. `request` is one that `serve` received as an HTTP/1.1 WebSocket opening handshake, and it can be upgraded once. Anything else throws `TypeError`.

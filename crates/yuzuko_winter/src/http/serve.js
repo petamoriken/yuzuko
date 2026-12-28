@@ -135,8 +135,9 @@
     const onListen = options.onListen;
     const signal = options.signal;
     const { hostname = "0.0.0.0", port = 8000, reusePort, cert, key } = options;
+    const http3 = !!options.http3;
     const address = { __proto__: null, hostname, port, reusePort };
-    const [id, boundHost, boundPort, secure] = start(address, cert, key);
+    const [id, boundHost, boundPort, secure] = start(address, cert, key, http3);
     const addr = { transport: "tcp", hostname: boundHost, port: boundPort };
 
     const finished = deferred();

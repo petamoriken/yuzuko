@@ -1804,6 +1804,12 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - Flags that are omitted when false are `null`.
 - There is no `children` list, `atomic`, `autocomplete`, `keyShortcuts`, `placeholder`, or `label`.
 
+### `serve` over HTTP/3
+
+`Deno.serve` has no HTTP/3. `http3: true` adds it to `Yuzuko.serve`.
+
+When a client cancels one HTTP/3 request and keeps the connection, `request.signal` is not aborted until the response is written.
+
 ## OpenTelemetry
 
 ### Enable

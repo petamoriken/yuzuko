@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::io;
-use std::net::{IpAddr, SocketAddr, TcpListener as StdListener};
+use std::net::{IpAddr, SocketAddr, TcpListener as StdListener, UdpSocket};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,8 @@ use yuzuko_core::telemetry;
 
 use crate::http::HttpBody;
 
+mod h3;
+
 const SCRIPT: &str = include_str!("serve.js");
 /// How long a TLS client has to finish its handshake.
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
@@ -35,6 +37,7 @@ const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
 const PEM: &str = "cert and key must be given together, as PEM strings.";
 const CERT: &str = "The certificate is not valid PEM.";
 const KEY: &str = "The private key does not match the certificate.";
+const HTTP3: &str = "http3 needs cert and key.";
 const GONE: &str = "The client closed the connection.";
 const CHUNK: &str = "A response body chunk must be a Uint8Array.";
 
@@ -70,6 +73,8 @@ struct Shared {
   #[cfg(feature = "socket")]
   sockets: watch::Sender<usize>,
   secure: bool,
+  /// The `alt-svc` that tells an HTTP/1.1 or HTTP/2 client about HTTP/3.
+  alt_svc: Option<hyper::header::HeaderValue>,
 }
 
 impl Shared {
@@ -253,7 +258,6 @@ async fn request(
   remote: SocketAddr,
   local: SocketAddr,
 ) -> Result<hyper::Response<Outgoing>, Infallible> {
-  let received = Instant::now();
   let upgrade =
     asks_web_socket(&request).then(|| hyper::upgrade::on(&mut request));
   let (parts, incoming) = request.into_parts();
@@ -262,14 +266,58 @@ async fn request(
     tokio::spawn(crate::http::forward_body(incoming, body.clone(), None));
     body
   });
+  let head = parts.method == hyper::Method::HEAD;
+  let exchange = Head {
+    parts,
+    body,
+    upgrade,
+    remote,
+    local,
+  };
+  // Dropped with this future when the client leaves before the answer.
+  let (mut response, mut ending) = hand_over(&shared, exchange).await;
+  // hyper does not read the body of an answer to `HEAD`, or an empty one.
+  ending.complete = head || response.body().is_end_stream();
+  response.body_mut().ending = Some(ending);
+  if let Some(alt_svc) = &shared.alt_svc
+    && !response.headers().contains_key(hyper::header::ALT_SVC)
+  {
+    response
+      .headers_mut()
+      .insert(hyper::header::ALT_SVC, alt_svc.clone());
+  }
+  Ok(response)
+}
+
+/// What a connection read of one request.
+struct Head {
+  parts: hyper::http::request::Parts,
+  body: Option<HttpBody>,
+  upgrade: Option<hyper::upgrade::OnUpgrade>,
+  remote: SocketAddr,
+  local: SocketAddr,
+}
+
+/// Queues a request for the realm and waits for the answer. The [`Ending`]
+/// goes with what writes the response.
+async fn hand_over(
+  shared: &Shared,
+  head: Head,
+) -> (hyper::Response<Outgoing>, Ending) {
+  let received = Instant::now();
+  let Head {
+    parts,
+    body,
+    upgrade,
+    remote,
+    local,
+  } = head;
   let (reply, replied) = oneshot::channel();
   let (report, ended) = oneshot::channel();
-  // Dropped with this future when the client leaves before the answer.
-  let mut ending = Ending {
+  let ending = Ending {
     report: Some(report),
     complete: false,
   };
-  let head = parts.method == hyper::Method::HEAD;
   let arrived = Arrived {
     method: parts.method.as_str().to_string(),
     path: parts
@@ -283,6 +331,7 @@ async fn request(
     version: match parts.version {
       hyper::Version::HTTP_10 => "1.0",
       hyper::Version::HTTP_2 => "2",
+      hyper::Version::HTTP_3 => "3",
       _ => "1.1",
     }
     .to_string(),
@@ -302,7 +351,7 @@ async fn request(
     ended,
   };
   shared.push(|queue| queue.arrived.push_back(arrived));
-  let mut response = replied.await.unwrap_or_else(|_| {
+  let response = replied.await.unwrap_or_else(|_| {
     let mut response = hyper::Response::new(Outgoing {
       content: Content::Full(None),
       announced: None,
@@ -311,10 +360,7 @@ async fn request(
     *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
     response
   });
-  // hyper does not read the body of an answer to `HEAD`, or an empty one.
-  ending.complete = head || response.body().is_end_stream();
-  response.body_mut().ending = Some(ending);
-  Ok(response)
+  (response, ending)
 }
 
 /// The guard `wait_for` returns must not live across another await.
@@ -425,19 +471,31 @@ fn spawn_server(
   shared: Arc<Shared>,
   listener: StdListener,
   tls: Option<Arc<ServerConfig>>,
+  quic: Option<(UdpSocket, quinn::ServerConfig)>,
 ) -> io::Result<tokio::runtime::Handle> {
   listener.set_nonblocking(true)?;
   let runtime = tokio::runtime::Builder::new_current_thread()
     .enable_all()
     .build()?;
   let handle = runtime.handle().clone();
+  let endpoint = {
+    let _entered = runtime.enter();
+    quic
+      .map(|(socket, config)| h3::endpoint(socket, config))
+      .transpose()?
+  };
   std::thread::Builder::new()
     .name(String::from("yuzuko-serve"))
     .spawn(move || {
       runtime.block_on(async {
         if let Ok(listener) = tokio::net::TcpListener::from_std(listener) {
           let tls = tls.map(tokio_rustls::TlsAcceptor::from);
-          accept(Arc::clone(&shared), listener, tls).await;
+          let quic = async {
+            if let Some(endpoint) = endpoint {
+              h3::accept(Arc::clone(&shared), endpoint).await;
+            }
+          };
+          tokio::join!(accept(Arc::clone(&shared), listener, tls), quic);
         }
       });
       shared.push(|queue| queue.over = true);
@@ -450,7 +508,9 @@ fn spawn_server(
   Ok(handle)
 }
 
-fn server_config(cert: &str, key: &str) -> Result<Arc<ServerConfig>, OpError> {
+type Credentials = (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>);
+
+fn credentials(cert: &str, key: &str) -> Result<Credentials, OpError> {
   let chain = CertificateDer::pem_slice_iter(cert.as_bytes())
     .collect::<Result<Vec<_>, _>>()
     .map_err(|_| OpError::type_(CERT))?;
@@ -459,15 +519,27 @@ fn server_config(cert: &str, key: &str) -> Result<Arc<ServerConfig>, OpError> {
   }
   let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
     .map_err(|_| OpError::type_(KEY))?;
+  Ok((chain, key))
+}
+
+/// The TLS of a listener that speaks `protocols`, in the versions `versions`.
+fn server_config(
+  (chain, key): &Credentials,
+  versions: &[&'static rustls::SupportedProtocolVersion],
+  protocols: &[&str],
+) -> Result<ServerConfig, OpError> {
   let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
   let mut config = ServerConfig::builder_with_provider(provider)
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(versions)
     .map_err(|_| OpError::type_(KEY))?
     .with_no_client_auth()
-    .with_single_cert(chain, key)
+    .with_single_cert(chain.clone(), key.clone_key())
     .map_err(|_| OpError::type_(KEY))?;
-  config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-  Ok(Arc::new(config))
+  config.alpn_protocols = protocols
+    .iter()
+    .map(|name| name.as_bytes().to_vec())
+    .collect();
+  Ok(config)
 }
 
 /// A WebSocket that `upgradeWebSocket` started.
@@ -583,7 +655,8 @@ fn start_server<'s>(
   args: &Args,
 ) -> Result<v8::Local<'s, v8::Value>, OpError> {
   let (cert, key) = (args.get(1), args.get(2));
-  let tls = if cert.is_undefined() && key.is_undefined() {
+  let http3 = args.get(3).is_true();
+  let credentials = if cert.is_undefined() && key.is_undefined() {
     None
   } else {
     if !cert.is_string() || !key.is_string() {
@@ -591,20 +664,47 @@ fn start_server<'s>(
     }
     let cert = cert.to_rust_string_lossy(scope);
     let key = key.to_rust_string_lossy(scope);
-    Some(server_config(&cert, &key)?)
+    Some(credentials(&cert, &key)?)
   };
-  let listener = yuzuko_core::bind_server(scope, args.get(0))?;
+  if http3 && credentials.is_none() {
+    return Err(OpError::type_(HTTP3));
+  }
+  let tls = credentials
+    .as_ref()
+    .map(|credentials| {
+      let config =
+        server_config(credentials, rustls::ALL_VERSIONS, &["h2", "http/1.1"])?;
+      Ok::<_, OpError>(Arc::new(config))
+    })
+    .transpose()?;
+  let quic = match &credentials {
+    Some(credentials) if http3 => Some(h3::config(credentials)?),
+    _ => None,
+  };
+  let (listener, socket) = if quic.is_some() {
+    let (listener, socket) =
+      yuzuko_core::bind_server_with_datagram(scope, args.get(0))?;
+    (listener, Some(socket))
+  } else {
+    (yuzuko_core::bind_server(scope, args.get(0))?, None)
+  };
   let bound = listener.local_addr().map_err(|_| failed())?;
   let secure = tls.is_some();
+  let alt_svc = socket.as_ref().and_then(|_| {
+    let value = format!("h3=\":{}\"; ma=86400", bound.port());
+    hyper::header::HeaderValue::from_str(&value).ok()
+  });
   let shared = Arc::new(Shared {
     queue: Mutex::default(),
     stop: watch::Sender::new(false),
     secure,
+    alt_svc,
     #[cfg(feature = "socket")]
     sockets: watch::Sender::new(0),
   });
   let runtime =
-    spawn_server(Arc::clone(&shared), listener, tls).map_err(|_| failed())?;
+    spawn_server(Arc::clone(&shared), listener, tls, socket.zip(quic))
+      .map_err(|_| failed())?;
   let id = next_id();
   SERVERS.with(|servers| {
     servers.borrow_mut().insert(

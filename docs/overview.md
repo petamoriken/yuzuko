@@ -310,7 +310,7 @@ Feature: `tcp`.
 
 Feature: `http`.
 
-`Yuzuko.serve` calls a handler with each `Request` and sends the `Response` it returns, over HTTP/1.1 or HTTP/2, and over HTTPS with `cert` and `key`. With `socket`, `Yuzuko.upgradeWebSocket` answers a WebSocket handshake with a `WebSocket`.
+`Yuzuko.serve` calls a handler with each `Request` and sends the `Response` it returns, over HTTP/1.1 or HTTP/2, and over HTTPS with `cert` and `key`. `http3: true` adds HTTP/3. With `socket`, `Yuzuko.upgradeWebSocket` answers a WebSocket handshake with a `WebSocket`.
 
 ```ts
 const server = Yuzuko.serve({ port: 8000 }, (request) =>

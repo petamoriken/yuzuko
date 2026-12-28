@@ -128,7 +128,7 @@ pub use navigator::locale::{
 };
 pub use navigator::{HostNotice, on_line, set_notice_handler};
 #[cfg(feature = "http")]
-pub use net::bind_server;
+pub use net::{bind_server, bind_server_with_datagram};
 pub use permissions::{
   PermissionRules, PermissionSpec, authorize_url, check_env, check_env_all,
   check_ffi, check_net, check_net_host, check_read, check_run, check_write,

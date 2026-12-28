@@ -5085,6 +5085,20 @@ declare namespace Yuzuko {
     onError?: (error: unknown) => Response | Promise<Response>;
     /** The handler, when it is not an argument of its own. */
     handler?: ServeHandler;
+
+    /**
+     * Also serve HTTP/3, on the UDP port with the number of the TCP port.
+     * `cert` and `key` are needed. HTTP/1.1 and HTTP/2 responses then carry
+     * an `alt-svc` header that says so, unless the handler sets one.
+     *
+     * The `signal` of an HTTP/3 request is aborted when its connection closes.
+     * A client that cancels only the request is noticed when the response is
+     * written.
+     *
+     * @defaultValue `false`
+     * @throws {@link TypeError} When `cert` and `key` are omitted.
+     */
+    http3?: boolean;
   }
 
   /** What {@link serve} knows about a request beside the `Request`. */
