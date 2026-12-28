@@ -191,7 +191,6 @@ pub(crate) fn io_exception(
 
 /// An operating-system failure whose message is fixed. The class and `code`
 /// still follow Deno's `std::io::Error` mapping.
-#[cfg_attr(not(feature = "child"), allow(dead_code))]
 pub(crate) fn io_exception_message(
   scope: &mut v8::PinScope,
   error: &std::io::Error,

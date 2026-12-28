@@ -446,10 +446,7 @@ A relative string is joined to the current directory before the read check, and 
 - An unusable URL throws `The URL is invalid.`
 - A `file:` URL that is not a path throws `The file URL is invalid.`
 - A path that contains NUL throws `The path must not contain NUL.`
-- A missing path throws `DOMException` `NotFoundError` with `The directory was not found.`
-- A path that exists and is not a directory throws `InvalidStateError` with `The path is not a directory.`
-- When the operating system denies the change, the call throws `NotAllowedError` with `The directory could not be changed.`
-- Any other failure throws `OperationError` with the same message. Those messages do not include operating-system text.
+- When the operating system refuses the change, the call throws the `Yuzuko.errors` class of the failure with its `code`, as `Deno.chdir` does. A missing path is `NotFound` and a path that is not a directory is `NotADirectory`, with a message such as `No such file or directory (os error 2): chdir '/path'`.
 
 `chdir` has length 1. File-system paths are relative to this directory. See File system.
 
@@ -916,7 +913,7 @@ On Linux a recursive `watchFs` does not watch a subdirectory that is not readabl
 
 Methods on an open `FsFile` are not checked again. The bundle guard still applies after the permission check.
 
-`chdir` requires `read` of the target after the empty-string case returns. The host denial is `NotCapable` with the read message above. When the operating system denies the change, `chdir` throws `NotAllowedError` with `The directory could not be changed.`
+`chdir` requires `read` of the target after the empty-string case returns. The host denial is `NotCapable` with the read message above.
 
 `pickFiles` with `"open"` stores a session read grant for each returned path. `"save"` and `"directory"` store a session read grant and a session write grant. A sticky deny of that path stores nothing. These grants are session grants, so `revoke` of the kind clears them. A file dropped on a window does not store a grant. Reading that `File` does not check read permission. Signals are not checked.
 
@@ -4914,7 +4911,7 @@ When the opened source and destination are the same file, including two hard lin
 
 `realPath` returns the canonical path when that path is granted. When it is not, the call throws `NotCapable` naming the requested path and does not return the other path.
 
-`FileInfo` is a frozen plain object: `isFile`, `isDirectory`, `isSymlink`, `size`, `mtime`, `atime`, `birthtime`, `mode`, `dev`, `ino`, `nlink`, `uid`, `gid`, `blksize`, `blocks`, `isBlockDevice`, `isCharDevice`, `isFifo`, and `isSocket`. Times are `Date` objects, or `null` when the time is missing or before the Unix epoch. Freezing the record does not freeze those dates, so `Date` methods still change the time. On Windows the identity fields are 0 and the device-type flags are false.
+`FileInfo` is a frozen plain object: `isFile`, `isDirectory`, `isSymlink`, `size`, `mtime`, `atime`, `birthtime`, `ctime`, `mode`, `dev`, `ino`, `nlink`, `uid`, `gid`, `rdev`, `blksize`, `blocks`, `isBlockDevice`, `isCharDevice`, `isFifo`, and `isSocket`. Times are `Date` objects, or `null` when the time is missing or before the Unix epoch. Freezing the record does not freeze those dates, so `Date` methods still change the time. On Windows `ctime` is `null`, the identity fields are 0 and the device-type flags are false.
 
 `makeTempDir` and `makeTempFile` take `{ dir, prefix, suffix }`. On Unix, creation requests mode `0700` for a temporary directory and `0600` for a temporary file, subject to the process umask. The default directory is the operating-system temporary directory. That directory is read once, before the write check, and the file or directory is created there, so a later change to `TMPDIR` does not move it.
 

@@ -102,6 +102,8 @@ pub(super) struct Info {
   pub mtime: Option<SystemTime>,
   pub atime: Option<SystemTime>,
   pub birthtime: Option<SystemTime>,
+  /// The status change. Only Unix reports it.
+  pub ctime: Option<SystemTime>,
   pub unix: UnixStat,
 }
 
@@ -118,6 +120,7 @@ pub(super) struct UnixStat {
   pub is_char_device: bool,
   pub is_fifo: bool,
   pub is_socket: bool,
+  pub rdev: u64,
 }
 
 pub(super) struct Entry {
@@ -782,6 +785,7 @@ impl Info {
       mtime: meta.modified().ok(),
       atime: meta.accessed().ok(),
       birthtime: meta.created().ok(),
+      ctime: change_time(meta),
       unix: unix_stat(meta),
     }
   }
@@ -881,6 +885,7 @@ fn unix_stat(meta: &fs::Metadata) -> UnixStat {
     is_char_device: file_type.is_char_device(),
     is_fifo: file_type.is_fifo(),
     is_socket: file_type.is_socket(),
+    rdev: meta.rdev(),
   }
 }
 
@@ -899,7 +904,21 @@ fn unix_stat(_meta: &fs::Metadata) -> UnixStat {
     is_char_device: false,
     is_fifo: false,
     is_socket: false,
+    rdev: 0,
   }
+}
+
+#[cfg(unix)]
+fn change_time(meta: &fs::Metadata) -> Option<SystemTime> {
+  use std::os::unix::fs::MetadataExt;
+  let seconds = u64::try_from(meta.ctime()).ok()?;
+  let nanos = u32::try_from(meta.ctime_nsec()).ok()?;
+  SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::new(seconds, nanos))
+}
+
+#[cfg(not(unix))]
+fn change_time(_meta: &fs::Metadata) -> Option<SystemTime> {
+  None
 }
 
 /// Seconds since the Unix epoch. Fractional seconds are kept.

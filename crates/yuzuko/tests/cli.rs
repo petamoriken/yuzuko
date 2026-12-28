@@ -782,13 +782,15 @@ fn process_info_reads_env_and_changes_directory() {
   same_directory(field(&stdout, "empty:"), &dir);
   same_directory(field(&stdout, "dot:"), &dir);
   assert_eq!(field(&stdout, "note:"), "noted");
-  assert_eq!(
-    field(&stdout, "missing:"),
-    "NotFoundError:The directory was not found."
+  let missing_error = field(&stdout, "missing:");
+  assert!(
+    missing_error.starts_with("NotFound:") && missing_error.contains("chdir '"),
+    "{missing_error}"
   );
-  assert_eq!(
-    field(&stdout, "file:"),
-    "InvalidStateError:The path is not a directory."
+  let file_error = field(&stdout, "file:");
+  assert!(
+    file_error.starts_with("NotADirectory:") && file_error.contains("chdir '"),
+    "{file_error}"
   );
   assert_eq!(
     field(&stdout, "nul:"),

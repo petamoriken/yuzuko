@@ -39,9 +39,6 @@ const PATH_URL: &str = "The URL is invalid.";
 const PATH_FILE: &str = "The file URL is invalid.";
 const PATH_NUL: &str = "The path must not contain NUL.";
 const CWD_FAILED: &str = "The current directory could not be read.";
-const DIR_MISSING: &str = "The directory was not found.";
-const DIR_KIND: &str = "The path is not a directory.";
-const DIR_DENIED: &str = "The directory could not be changed.";
 const EXEC_PATH: &str = "The executable path could not be read.";
 
 pub(crate) fn exit_code() -> Option<u8> {
@@ -924,33 +921,10 @@ fn chdir(
     return;
   }
   let guard = io_write();
-  match std::fs::metadata(&path) {
-    Ok(info) if info.is_dir() => {}
-    Ok(_) => {
-      drop(guard);
-      throw_dom(scope, "InvalidStateError", DIR_KIND);
-      return;
-    }
-    Err(error) => {
-      let (name, message) = directory_error(&error);
-      drop(guard);
-      throw_dom(scope, name, message);
-      return;
-    }
-  }
   if let Err(error) = std::env::set_current_dir(&path) {
-    let (name, message) = directory_error(&error);
     drop(guard);
-    throw_dom(scope, name, message);
-  }
-}
-
-fn directory_error(error: &std::io::Error) -> (&'static str, &'static str) {
-  match error.kind() {
-    std::io::ErrorKind::NotFound => ("NotFoundError", DIR_MISSING),
-    std::io::ErrorKind::NotADirectory => ("InvalidStateError", DIR_KIND),
-    std::io::ErrorKind::PermissionDenied => ("NotAllowedError", DIR_DENIED),
-    _ => ("OperationError", DIR_DENIED),
+    let message = format!("{error}: chdir '{}'", path.display());
+    crate::errors::io_exception_message(scope, &error, &message).throw(scope);
   }
 }
 

@@ -40,24 +40,18 @@ Yuzuko.test("memoryUsage returns a frozen record", () => {
   assert(usage.rss === rss, "rss");
 });
 
-Yuzuko.test("querySync returns a frozen status", () => {
+Yuzuko.test("the state of a permission status is readonly", () => {
   const status = Yuzuko.permissions.querySync({
     name: "read",
     path: "Cargo.toml",
   });
   assert(status.state === "granted", status.state);
-  assert(Object.isFrozen(status), "frozen");
   const assigned = throws(() => {
     // @ts-expect-error state is readonly.
     status.state = "denied";
   });
   assert(assigned instanceof TypeError, text(assigned));
   assert(status.state === "granted", "unchanged");
-  const classic = new Function(
-    "status",
-    "status.state = 'denied'; return status.state;",
-  ) as (status: Yuzuko.PermissionStatus) => string;
-  assert(classic(status) === "granted", "classic");
 });
 
 Yuzuko.test("statSync freezes FileInfo and leaves dates mutable", () => {

@@ -486,6 +486,9 @@ pub(super) fn info_value<'s>(
   define_data(scope, object, "mtime", mtime);
   define_data(scope, object, "atime", atime);
   define_data(scope, object, "birthtime", birthtime);
+  let ctime = time_value(scope, info.ctime);
+  define_data(scope, object, "ctime", ctime);
+  crate::js::define_data_number(scope, object, "rdev", info.unix.rdev as f64);
   crate::js::define_data_number(
     scope,
     object,

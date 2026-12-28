@@ -3911,18 +3911,16 @@ declare namespace Yuzuko {
    * scheme. `The URL is invalid.` when the URL cannot be read.
    * `The file URL is invalid.` when a `file:` URL is not a path.
    * `The path must not contain NUL.` when the path contains NUL.
-   * @throws {@link DOMException} `NotFoundError` with
-   * `The directory was not found.` when the path is missing.
-   * `InvalidStateError` with `The path is not a directory.` when the path
-   * exists and is not a directory. {@link errors.NotCapable} with
+   * @throws {@link errors.NotFound} When the path is missing, and
+   * {@link errors.NotADirectory} when it is not a directory. Another refusal
+   * of the operating system is its {@link errors} class.
+   * @throws {@link errors.NotCapable} with
    * ``Requires read access to "<path>", run again with the --allow-read flag``
    * when {@link permissions} does not grant read access to the target.
    * An empty string returns before that check.
-   * `NotAllowedError` with `The directory could not be changed.` when the
-   * operating system denies the change. `OperationError` with
+   * @throws {@link DOMException} `OperationError` with
    * `The current directory could not be read.` when a relative path cannot
-   * be resolved. `OperationError` with `The directory could not be changed.`
-   * for any other failure.
+   * be resolved.
    */
   function chdir(directory: string | URL): void;
 
@@ -6729,6 +6727,10 @@ declare namespace Yuzuko {
     readonly atime: Date | null;
     /** Creation time, or `null` when it is missing or before the Unix epoch. */
     readonly birthtime: Date | null;
+    /** The last status change. `null` on Windows. */
+    readonly ctime: Date | null;
+    /** The device of a special file, 0 otherwise. 0 on Windows. */
+    readonly rdev: number;
     /**
      * Unix mode bits.
      *
