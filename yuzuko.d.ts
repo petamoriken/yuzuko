@@ -6409,8 +6409,8 @@ declare namespace Yuzuko {
      * Byte stream of this file.
      *
      * Each pull reads at most 16384 bytes. The same stream is returned for
-     * the life of the file. Cancelling the stream does not close the file.
-     * Calling this getter on a value that is not an {@link FsFile} throws
+     * the life of the file. Reaching the end, cancelling the stream, or a
+     * failed read closes the file. Calling this getter on a value that is not an {@link FsFile} throws
      * {@link TypeError}.
      */
     readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
@@ -6419,8 +6419,8 @@ declare namespace Yuzuko {
      * Byte sink for this file.
      *
      * A short write is repeated. An empty chunk writes nothing. The same
-     * stream is returned for the life of the file. Closing the stream does
-     * not close the file. A chunk that is not a buffer source errors the
+     * stream is returned for the life of the file. Closing, aborting, or
+     * erroring the stream closes the file. A chunk that is not a buffer source errors the
      * stream with `Data must be a BufferSource.` A write that returns 0
      * errors it with `The write wrote no bytes.`
      */
@@ -6808,11 +6808,11 @@ declare namespace Yuzuko {
   /**
    * Options for {@link open}.
    *
-   * Omitted options read. On an object, `read` defaults to true and the other
-   * booleans default to false. `signal` is ignored.
+   * Omitted options read. On an object, every boolean defaults to false.
+   * `signal` is ignored.
    */
   interface OpenOptions {
-    /** @defaultValue true */
+    /** @defaultValue false */
     read?: boolean;
     /** @defaultValue false */
     write?: boolean;

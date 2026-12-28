@@ -391,6 +391,7 @@ const STREAMS: &str = r#"(function (isFsFile) {
   const proto = FsFile.prototype;
   const readFile = proto.read;
   const writeFile = proto.write;
+  const closeFile = proto.close;
   const readableStreams = new WeakMap();
   const writableStreams = new WeakMap();
 
@@ -440,15 +441,26 @@ const STREAMS: &str = r#"(function (isFsFile) {
     return new Uint8ArrayCtor(buffer, offset + start, to - start);
   }
 
-  function readableSource(pull) {
+  // A stream that is finished closes its file, which the caller or the
+  // other stream of that file may have closed already.
+  function release(file) {
+    try {
+      reflectApply(closeFile, file, []);
+    } catch {}
+  }
+
+  function readableSource(pull, cancel) {
     const source = objectCreate(null);
     source.pull = pull;
+    source.cancel = cancel;
     return source;
   }
 
-  function writableSource(write) {
+  function writableSource(write, close, abort) {
     const source = objectCreate(null);
     source.write = write;
+    source.close = close;
+    source.abort = abort;
     return source;
   }
 
@@ -463,8 +475,15 @@ const STREAMS: &str = r#"(function (isFsFile) {
       }
       const stream = new ReadableStreamCtor(readableSource(async function pull(controller) {
         const buffer = new Uint8ArrayCtor(16384);
-        const n = await reflectApply(readFile, self, [buffer]);
+        let n;
+        try {
+          n = await reflectApply(readFile, self, [buffer]);
+        } catch (error) {
+          release(self);
+          throw error;
+        }
         if (n === null) {
+          release(self);
           reflectApply(closeController, controller, []);
           return;
         }
@@ -472,6 +491,8 @@ const STREAMS: &str = r#"(function (isFsFile) {
           return;
         }
         reflectApply(enqueue, controller, [bytesAt(buffer, 0, n)]);
+      }, function cancel() {
+        release(self);
       }));
       reflectApply(weakSet, readableStreams, [self, stream]);
       return stream;
@@ -488,17 +509,26 @@ const STREAMS: &str = r#"(function (isFsFile) {
         return existing;
       }
       const stream = new WritableStreamCtor(writableSource(async function write(chunk) {
-        const view = bytesOf(chunk);
-        let offset = 0;
-        const length = reflectApply(typedByteLength, view, []);
-        while (offset < length) {
-          const slice = offset === 0 ? view : bytesAt(view, offset);
-          const wrote = await reflectApply(writeFile, self, [slice]);
-          if (wrote === 0) {
-            throw new TypeErrorCtor("The write wrote no bytes.");
+        try {
+          const view = bytesOf(chunk);
+          let offset = 0;
+          const length = reflectApply(typedByteLength, view, []);
+          while (offset < length) {
+            const slice = offset === 0 ? view : bytesAt(view, offset);
+            const wrote = await reflectApply(writeFile, self, [slice]);
+            if (wrote === 0) {
+              throw new TypeErrorCtor("The write wrote no bytes.");
+            }
+            offset += wrote;
           }
-          offset += wrote;
+        } catch (error) {
+          release(self);
+          throw error;
         }
+      }, function close() {
+        release(self);
+      }, function abort() {
+        release(self);
       }));
       reflectApply(weakSet, writableStreams, [self, stream]);
       return stream;

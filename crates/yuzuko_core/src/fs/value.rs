@@ -96,7 +96,7 @@ pub(super) fn open_flags(
   }
   let object = object_of(value)?;
   let flags = OpenFlags {
-    read: bool_field(scope, object, "read", true)?,
+    read: bool_field(scope, object, "read", false)?,
     write: bool_field(scope, object, "write", false)?,
     append: bool_field(scope, object, "append", false)?,
     truncate: bool_field(scope, object, "truncate", false)?,

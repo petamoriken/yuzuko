@@ -562,15 +562,30 @@ try {
   Reflect.deleteProperty(savedShared, Symbol.hasInstance);
   savedNamespace.FsFile = savedFile;
   globalThis.Yuzuko = savedNamespace;
-  brandFile.close();
 }
+let brandClosed = false;
+try {
+  brandFile.close();
+} catch (error) {
+  brandClosed = error instanceof Yuzuko.errors.BadResource;
+}
+check(brandClosed, "cancelling readable closed the file");
 
 check(locked.writable === locked.writable, "writable");
 const writer = locked.writable.getWriter();
 await writer.write(new Uint8Array([33]));
 await writer.close();
-check(locked.readable === locked.readable, "readable");
-const reader = locked.readable.getReader();
+let lockedClosed = false;
+try {
+  locked.readSync(new Uint8Array(1));
+} catch (error) {
+  lockedClosed = error instanceof Yuzuko.errors.BadResource;
+}
+check(lockedClosed, "closing writable closed the file");
+const again = Yuzuko.openSync("note.txt");
+again.seekSync(1, 0);
+check(again.readable === again.readable, "readable");
+const reader = again.readable.getReader();
 const chunk = await reader.read();
 const streamBytes = chunk.value;
 check(
@@ -584,9 +599,6 @@ check(
   "stream",
 );
 await reader.cancel();
-const tail = locked.readSync(new Uint8Array(1));
-check(tail === null, "stream left the file open");
-locked.close();
 
 let constructed = false;
 try {

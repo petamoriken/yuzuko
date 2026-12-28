@@ -4801,16 +4801,16 @@ Calling the getter on a value that is not an `FsFile` throws `TypeError` with `i
 
 `readable` is a default readable stream. A pull reads at most 16384 bytes into a new buffer.
 
-- `null` closes the stream.
+- `null` closes the stream and the file.
 - A read of 0 enqueues nothing.
 - Any other count enqueues that prefix.
-- A rejected read errors the stream.
+- A rejected read errors the stream and closes the file.
 
-Cancelling the stream does not close the file.
+Cancelling the stream closes the file.
 
-`writable` accepts a view, an `ArrayBuffer`, or a `SharedArrayBuffer`. Anything else errors the stream with `Data must be a BufferSource.` A short write is repeated until the chunk is consumed. A write that returns 0 errors the stream with `The write wrote no bytes.` An empty chunk resolves without writing. Closing or aborting the writable stream does not close the file.
+`writable` accepts a view, an `ArrayBuffer`, or a `SharedArrayBuffer`. Anything else errors the stream with `Data must be a BufferSource.` A short write is repeated until the chunk is consumed. A write that returns 0 errors the stream with `The write wrote no bytes.` An empty chunk resolves without writing. Closing, aborting, or erroring the writable stream closes the file.
 
-Both streams use the file's current position.
+Both streams use the file's current position and the file's one descriptor, so what closes the file through one stream closes it for the other. A file a stream has closed reports `BadResource` from `close`, as after any close. This matches Deno.
 
 ### File watching
 
@@ -4842,7 +4842,7 @@ An option named `signal` is ignored. Unknown option fields are ignored.
 
 ### File open options
 
-Omitted `open` options, and `null` or `undefined`, mean `{ read: true }`. On an options object, `read` defaults to true and `write`, `append`, `truncate`, `create`, and `createNew` default to false, so `{ write: true }` is read and write. A missing property keeps the default. A present property uses `ToBoolean`, so `{ read: null }` does not read.
+Omitted `open` options, and `null` or `undefined`, mean `{ read: true }`. On an options object, `read`, `write`, `append`, `truncate`, `create`, and `createNew` default to false, so `{ write: true }` does not read, as in Deno. A missing property keeps the default. A present property uses `ToBoolean`, so `{ read: null }` does not read.
 
 `truncate` without `write` or `append` throws `truncate requires write access.` `create` or `createNew` without `write` or `append` throws `create requires write or append access.` `read`, `write`, and `append` all false throws `The file must be opened for reading or writing.` `append` together with `truncate` throws `append and truncate cannot both be set.` When both `create` and `createNew` are set, `createNew` is used.
 

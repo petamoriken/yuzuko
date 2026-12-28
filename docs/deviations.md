@@ -1678,7 +1678,7 @@ The specifications set no such limit. The parsers recurse once per level, and an
 - A symbolic link's `type` is ignored on Unix.
 - Advisory locks are per process on Unix.
 - Unlocking a file that is not locked throws a plain `Error` on Windows.
-- `readable` and `writable` do not close the file, and a pull reads at most 16384 bytes.
+- A pull of `readable` reads at most 16384 bytes.
 - `readDir` returns an unsorted array, not an iterator.
 - `signal` is not observed.
 - Synchronous methods block the calling thread.
