@@ -306,7 +306,7 @@ const response = await fetch("http://127.0.0.1:{port}/", {{
   headers: {{
     "Content-Length": "0",
     "Transfer-Encoding": "identity",
-    "Connection": "keep-alive",
+    "Connection": "close",
     "Keep-Alive": "timeout=5",
     "X-Kept": "yes",
   }},
@@ -337,9 +337,11 @@ console.log("status " + response.status);
   );
   assert_eq!(head.matches("content-length:").count(), 1, "{head}");
   assert_eq!(head.matches("connection:").count(), 1, "{head}");
-  assert!(head.contains("connection: close\r\n"), "{head}");
+  // The client writes its own.
+  assert!(head.contains("connection: keep-alive\r\n"), "{head}");
   assert!(!head.contains("transfer-encoding"), "{head}");
-  assert!(!head.contains("keep-alive"), "{head}");
+  assert!(!head.contains("keep-alive:"), "{head}");
+  assert!(!head.contains("timeout=5"), "{head}");
   assert!(head.contains("x-kept: yes"), "{head}");
   let _ = fs::remove_dir_all(&dir);
 }
