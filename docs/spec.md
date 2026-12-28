@@ -712,7 +712,7 @@ On macOS a path under `/System/Volumes/Data` that the firmlinks in `/usr/share/f
 
 The check denies the call when any candidate matches a deny. It allows the call when every candidate matches an allow. A path below a regular file, such as `note.txt/child`, cannot be named, even where the operating system reports it as missing. `note.txt/..` still leaves the file.
 
-When the operating-system walk cannot name the file, the check does not throw `OperationError`. The lexical candidates still decide a deny or a prompt. A walk that fails after those candidates are all allowed is denied, so the failure cannot skip the operating-system path or reveal whether a component exists.
+When the operating-system walk cannot name the file, the check does not throw `OperationError`. The lexical candidates still decide a deny or a prompt. A walk that fails after those candidates are all allowed is denied, so the failure cannot skip the operating-system path or reveal whether a component exists. When the whole kind is granted and no path of it is denied, there is nothing to skip or reveal, so the check passes and the operation throws the error of the file system, such as `NotADirectory` or `FilesystemLoop`.
 
 A `..` that leaves through a symlink is outside a grant of the directory that contains the symlink. The denial names the requested path, not the other file. A grant of `/tmp` does not by itself cover a candidate whose canonical path is `/private/tmp`.
 

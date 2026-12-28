@@ -350,6 +350,14 @@ struct Gate {
   session_deny_names: Vec<String>,
 }
 
+impl Gate {
+  fn grants_every_path(&self) -> bool {
+    (self.session_allow_all || (self.allow_all && !self.revoked))
+      && self.deny_paths.is_empty()
+      && self.session_deny_paths.is_empty()
+  }
+}
+
 #[derive(Clone, Debug)]
 struct Sandbox {
   gates: [Gate; 6],
@@ -520,7 +528,12 @@ impl Sandbox {
     let mut state = combine(&states);
     // A failed walk must not skip the operating-system candidate, and
     // it must not surface a distinct error that reveals the file.
-    if !found.resolved && state == State::Granted {
+    // With the whole kind granted and nothing denied there is no file to
+    // hide, so the operation reports why the walk failed.
+    if !found.resolved
+      && state == State::Granted
+      && !self.gates[kind as usize].grants_every_path()
+    {
       state = State::Denied;
     }
     // A recursive delete would remove a denied descendant. One path does
@@ -4548,6 +4561,16 @@ mod tests {
     );
     assert_eq!(
       allowed
+        .classify(Kind::Read, &Detail::Path(file.join("probe")))
+        .unwrap(),
+      State::Granted
+    );
+    let mut guarded = Sandbox::allow_all(false);
+    guarded.gates[Kind::Read as usize]
+      .deny_paths
+      .push(dir.join("other"));
+    assert_eq!(
+      guarded
         .classify(Kind::Read, &Detail::Path(file.join("probe")))
         .unwrap(),
       State::Denied

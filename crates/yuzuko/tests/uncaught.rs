@@ -150,3 +150,33 @@ fn a_test_that_leaves_a_timer_fails() {
     assert!(stdout.contains(line), "{line}\n{stdout}");
   }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_that_cannot_be_walked_keeps_its_error_when_all_is_granted() {
+  let dir = scratch("walk");
+  std::fs::write(dir.join("file"), "").unwrap();
+  let _ = std::os::unix::fs::symlink("loop", dir.join("loop"));
+  std::fs::write(
+    dir.join("main.js"),
+    "for (const path of ['file/x', 'loop']) {\n\
+       try { Yuzuko.statSync(path); } catch (e) { console.log(e.name); }\n\
+     }\n",
+  )
+  .unwrap();
+  let names = |args: &[&str]| {
+    String::from_utf8_lossy(&run(&dir, args).stdout).into_owned()
+  };
+  assert_eq!(
+    names(&["run", "-A", "main.js"]),
+    "NotADirectory\nFilesystemLoop\n"
+  );
+  assert_eq!(
+    names(&["run", "--allow-read", "main.js"]),
+    "NotADirectory\nFilesystemLoop\n"
+  );
+  assert_eq!(
+    names(&["run", "--allow-read", "--deny-read=other", "main.js"]),
+    "NotCapable\nFilesystemLoop\n"
+  );
+}
