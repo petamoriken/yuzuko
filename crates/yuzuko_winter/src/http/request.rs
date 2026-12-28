@@ -91,9 +91,22 @@ pub(crate) fn server_request<'s>(
   if let Some(stream) = stream {
     host.get().cache_stream(scope, stream);
   }
-  let signal = dependent_signal(scope, &[])?;
-  *host.get().signal.borrow_mut() = Some(traced(scope, signal));
   Ok(object)
+}
+
+/// Sets the signal of a [`server_request`].
+#[cfg(feature = "serve")]
+pub(crate) fn set_request_signal(
+  scope: &mut v8::PinScope,
+  request: v8::Local<v8::Value>,
+  signal: v8::Local<v8::Object>,
+) {
+  let Ok(object) = v8::Local::<v8::Object>::try_from(request) else {
+    return;
+  };
+  if let Some(host) = unsafe { host_ref::<Request>(scope, object) } {
+    *host.get().signal.borrow_mut() = Some(traced(scope, signal));
+  }
 }
 
 struct Built {

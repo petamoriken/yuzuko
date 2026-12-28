@@ -5224,7 +5224,7 @@ The options are:
 
 A connection speaks HTTP/1.1 or HTTP/2 and is kept open between requests. TLS chooses with ALPN, and a cleartext connection that starts with the HTTP/2 preface is HTTP/2. A client has 10 seconds to finish a TLS handshake and 30 seconds to send an HTTP/1 request head.
 
-`request.url` is absolute. `request.headers` is immutable and holds every header the client sent. The body streams as it arrives and has no size limit, and an unread body is dropped when the response has been sent. `request.signal` does not abort.
+`request.url` is absolute. `request.headers` is immutable and holds every header the client sent. The body streams as it arrives and has no size limit, and an unread body is dropped when the response has been sent. `request.signal` aborts when the client leaves before the response has been sent.
 
 A response body that is a stream is read as the connection takes it. It is canceled when the client leaves. A stream that fails cuts the response off.
 
@@ -5246,7 +5246,9 @@ With `socket` as well as `http`, `Yuzuko.upgradeWebSocket(request, options)` ret
 
 The handler returns `response`, the `101` answer. `socket` is a `WebSocket` that opens once that answer is sent, and fires `error` and `close` when the handler answers something else.
 
-`options.protocol` is the subprotocol the answer names, and has to be a token. `options.idleTimeout` throws `NotSupportedError`: the server sends no ping and drops no idle connection. No extension is negotiated, and a message is at most 16 MiB.
+`options.protocol` is the subprotocol the answer names, and has to be a token. `options.idleTimeout` is a number of seconds, default 30, where 0 turns it off. A client that has sent nothing for that long is pinged, and one that stays silent as long again is dropped with `error` and `close`.
+
+No extension is negotiated, and a message is at most 16 MiB.
 
 `server.shutdown()` does not close an upgraded socket. It stays open until one side closes it.
 

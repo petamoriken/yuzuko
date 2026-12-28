@@ -50,6 +50,8 @@ struct Arrived {
   upgrade: Option<hyper::upgrade::OnUpgrade>,
   received: Instant,
   reply: oneshot::Sender<hyper::Response<Outgoing>>,
+  /// Whether the whole response was sent, once the connection is done.
+  ended: oneshot::Receiver<bool>,
 }
 
 #[derive(Default)]
@@ -98,8 +100,9 @@ struct Exchange {
   runtime: tokio::runtime::Handle,
   reply: Option<oneshot::Sender<hyper::Response<Outgoing>>>,
   chunks: Option<mpsc::Sender<io::Result<Bytes>>>,
-  /// Resolves when the connection is done with the response body.
-  sent: Option<oneshot::Receiver<()>>,
+  ended: Option<oneshot::Receiver<bool>>,
+  /// The connection is done, and no response has been given yet.
+  over: bool,
   stream: Option<v8::Global<v8::Object>>,
   span: Option<telemetry::ServerSpan>,
   #[cfg(feature = "socket")]
@@ -153,16 +156,40 @@ pub(crate) fn clear() {
 
 // ---- The server thread ----
 
+/// Reports how an exchange ended when it is dropped, with the connection's
+/// future or with the response body.
+struct Ending {
+  report: Option<oneshot::Sender<bool>>,
+  complete: bool,
+}
+
+impl Drop for Ending {
+  fn drop(&mut self) {
+    if let Some(report) = self.report.take() {
+      let _ = report.send(self.complete);
+    }
+  }
+}
+
 /// The response body a connection writes.
 struct Outgoing {
   content: Content,
-  /// Dropped with the body, which tells the realm the response is over.
-  _sent: Option<oneshot::Sender<()>>,
+  /// The bytes a `content-length` of a streamed body still announces.
+  announced: Option<u64>,
+  ending: Option<Ending>,
 }
 
 enum Content {
   Full(Option<Bytes>),
   Chunks(mpsc::Receiver<io::Result<Bytes>>),
+}
+
+impl Outgoing {
+  fn complete(&mut self) {
+    if let Some(ending) = self.ending.as_mut() {
+      ending.complete = true;
+    }
+  }
 }
 
 impl Body for Outgoing {
@@ -173,14 +200,22 @@ impl Body for Outgoing {
     mut self: Pin<&mut Self>,
     cx: &mut Context<'_>,
   ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-    match &mut self.content {
+    let chunk = match &mut self.content {
       Content::Full(bytes) => {
-        Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes))))
+        let bytes = bytes.take();
+        self.complete();
+        return Poll::Ready(bytes.map(|bytes| Ok(Frame::data(bytes))));
       }
-      Content::Chunks(chunks) => chunks
-        .poll_recv(cx)
-        .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data))),
+      Content::Chunks(chunks) => std::task::ready!(chunks.poll_recv(cx)),
+    };
+    // hyper stops asking once it has written the length announced.
+    if let (Some(announced), Some(Ok(bytes))) = (self.announced, &chunk) {
+      self.announced = Some(announced.saturating_sub(bytes.len() as u64));
     }
+    if chunk.as_ref().is_none_or(Result::is_err) || self.announced == Some(0) {
+      self.complete();
+    }
+    Poll::Ready(chunk.map(|chunk| chunk.map(Frame::data)))
   }
 
   fn is_end_stream(&self) -> bool {
@@ -228,6 +263,13 @@ async fn request(
     body
   });
   let (reply, replied) = oneshot::channel();
+  let (report, ended) = oneshot::channel();
+  // Dropped with this future when the client leaves before the answer.
+  let mut ending = Ending {
+    report: Some(report),
+    complete: false,
+  };
+  let head = parts.method == hyper::Method::HEAD;
   let arrived = Arrived {
     method: parts.method.as_str().to_string(),
     path: parts
@@ -257,16 +299,22 @@ async fn request(
     upgrade,
     received,
     reply,
+    ended,
   };
   shared.push(|queue| queue.arrived.push_back(arrived));
-  Ok(replied.await.unwrap_or_else(|_| {
+  let mut response = replied.await.unwrap_or_else(|_| {
     let mut response = hyper::Response::new(Outgoing {
       content: Content::Full(None),
-      _sent: None,
+      announced: None,
+      ending: None,
     });
     *response.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
     response
-  }))
+  });
+  // hyper does not read the body of an answer to `HEAD`, or an empty one.
+  ending.complete = head || response.body().is_end_stream();
+  response.body_mut().ending = Some(ending);
+  Ok(response)
 }
 
 /// The guard `wait_for` returns must not live across another await.
@@ -437,6 +485,7 @@ pub fn upgrade_web_socket<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   request: v8::Local<v8::Value>,
   protocol: Option<String>,
+  idle: Option<Duration>,
 ) -> Result<UpgradedSocket<'s>, OpError> {
   const NOT: &str = "The request is not a WebSocket handshake that serve received, or it has been upgraded.";
   if let Some(protocol) = &protocol
@@ -474,6 +523,7 @@ pub fn upgrade_web_socket<'s>(
     upgradable.upgrade,
     &runtime,
     protocol.unwrap_or_default(),
+    idle,
     move || shared.sockets.send_modify(|open| *open -= 1),
   );
   Ok(UpgradedSocket {
@@ -718,7 +768,8 @@ fn item<'s>(
         runtime: server.runtime.clone(),
         reply: Some(arrived.reply),
         chunks: None,
-        sent: None,
+        ended: Some(arrived.ended),
+        over: false,
         stream,
         span,
         #[cfg(feature = "socket")]
@@ -736,13 +787,17 @@ fn item<'s>(
   Ok(v8::Array::new_with_elements(scope, &fields).into())
 }
 
-/// Makes the request's trace context current for the handler.
+/// Gives the request its signal, and makes its trace context current for the
+/// handler.
 fn enter(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   _ret: v8::ReturnValue,
 ) {
   let rid = id_of(scope, &args);
+  if let Ok(signal) = v8::Local::<v8::Object>::try_from(args.get(2)) {
+    crate::http::set_request_signal(scope, args.get(1), signal);
+  }
   let context = EXCHANGES.with(|exchanges| {
     let exchanges = exchanges.borrow();
     Some(exchanges.get(&rid)?.span.as_ref()?.context.clone())
@@ -782,7 +837,11 @@ fn send_head<'s>(
   {
     head = head.extension(reason);
   }
-  let (done, sent) = oneshot::channel();
+  let announced = response
+    .headers
+    .iter()
+    .find(|(name, _)| name == "content-length")
+    .and_then(|(_, value)| value.parse().ok());
   let pumped = response.body.is_none();
   let (content, chunks, length) = match response.body {
     Some(bytes) => {
@@ -798,7 +857,8 @@ fn send_head<'s>(
   let head = head
     .body(Outgoing {
       content,
-      _sent: Some(done),
+      announced,
+      ending: None,
     })
     .map_err(|_| OpError::type_("A response header is invalid."))?;
   let status = response.status;
@@ -807,12 +867,14 @@ fn send_head<'s>(
     let exchange = exchanges.get_mut(&rid).ok_or_else(failed)?;
     let reply = exchange.reply.take().ok_or_else(failed)?;
     exchange.chunks = chunks;
-    exchange.sent = Some(sent);
     if let Some(span) = exchange.span.take() {
       end_span(span, Some(status), length, None);
     }
-    // A client that left has dropped the receiver, and `done` resolves.
+    // A client that left has dropped the receiver.
     let _ = reply.send(head);
+    if exchange.over {
+      exchanges.remove(&rid);
+    }
     Ok::<_, OpError>(())
   })?;
   Ok(v8::Boolean::new(scope, pumped).into())
@@ -902,9 +964,9 @@ fn finish(
   }
 }
 
-/// Resolves when the connection is done with the response, whether it sent
-/// all of it or the client left.
-fn done(
+/// Resolves when the connection is done with the exchange: `true` when the
+/// whole response was sent, and `false` when the client left first.
+fn watch(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
@@ -913,27 +975,45 @@ fn done(
   let waiting = EXCHANGES.with(|exchanges| {
     let mut exchanges = exchanges.borrow_mut();
     let exchange = exchanges.get_mut(&rid)?;
-    Some((exchange.sent.take()?, exchange.runtime.clone()))
+    Some((exchange.ended.take()?, exchange.runtime.clone()))
   });
-  let Some((sent, runtime)) = waiting else {
+  let Some((ended, runtime)) = waiting else {
     return;
   };
-  let work = async move {
-    // The sender is only ever dropped.
-    let _ = sent.await;
-    true
-  };
-  let promise = on_server(scope, &runtime, work, move |scope| {
-    let exchange =
-      EXCHANGES.with(|exchanges| exchanges.borrow_mut().remove(&rid));
-    // A request body the handler never read would hold the connection.
-    if let Some(exchange) = exchange
-      && let Some(stream) = &exchange.stream
-    {
-      crate::http::fetch::cancel_unread(scope, stream);
-    }
+  let resolver = yuzuko_core::op::resolver(scope);
+  ret.set(resolver.get_promise(scope).into());
+  let resolver = v8::Global::new(scope, resolver);
+  let complete = Arc::new(AtomicBool::new(false));
+  let result = Arc::clone(&complete);
+  let listen = yuzuko_core::listen(move |scope| {
+    finished(scope, rid);
+    let resolver = v8::Local::new(scope, &resolver);
+    let value = v8::Boolean::new(scope, result.load(Ordering::Acquire));
+    let _ = resolver.resolve(scope, value.into());
   });
-  ret.set(promise);
+  runtime.spawn(async move {
+    complete.store(ended.await.unwrap_or(false), Ordering::Release);
+    listen.notify();
+  });
+}
+
+fn finished(scope: &mut v8::PinScope, rid: u32) {
+  let stream = EXCHANGES.with(|exchanges| {
+    let mut exchanges = exchanges.borrow_mut();
+    let exchange = exchanges.get_mut(&rid)?;
+    let stream = exchange.stream.take();
+    if exchange.reply.is_some() {
+      // The handler is still to answer.
+      exchange.over = true;
+    } else {
+      exchanges.remove(&rid);
+    }
+    stream
+  });
+  // A request body the handler never read would hold the connection.
+  if let Some(stream) = stream {
+    crate::http::fetch::cancel_unread(scope, &stream);
+  }
 }
 
 fn shutdown(
@@ -974,7 +1054,7 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
     yuzuko_core::op::function(scope, respond).into(),
     yuzuko_core::op::function(scope, write).into(),
     yuzuko_core::op::function(scope, finish).into(),
-    yuzuko_core::op::function(scope, done).into(),
+    yuzuko_core::op::function(scope, watch).into(),
     yuzuko_core::op::function(scope, shutdown).into(),
     yuzuko_core::op::function(scope, set_referenced).into(),
     response,

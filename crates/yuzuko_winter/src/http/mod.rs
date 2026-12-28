@@ -32,7 +32,7 @@ pub(crate) mod serve;
 #[cfg(feature = "serve")]
 pub(crate) use client::forward_body;
 #[cfg(feature = "serve")]
-pub(crate) use request::server_request;
+pub(crate) use request::{server_request, set_request_signal};
 pub(crate) mod form;
 #[cfg(feature = "fetch")]
 pub(crate) mod sse;

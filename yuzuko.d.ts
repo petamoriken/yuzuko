@@ -5136,6 +5136,13 @@ declare namespace Yuzuko {
   interface UpgradeWebSocketOptions {
     /** The subprotocol the response names. */
     protocol?: string;
+    /**
+     * Seconds without anything from the client before it is pinged, and again
+     * before it is dropped. `0` turns this off.
+     *
+     * @defaultValue `30`
+     */
+    idleTimeout?: number;
   }
 
   /**
@@ -5144,8 +5151,8 @@ declare namespace Yuzuko {
    * `http` and `socket` features.
    *
    * @throws {@link TypeError} When `request` is not such a handshake, has been
-   * upgraded, or `options.protocol` is not a token.
-   * @throws {@link DOMException} `NotSupportedError` for `idleTimeout`.
+   * upgraded, `options.protocol` is not a token, or `options.idleTimeout`
+   * is not a number of seconds.
    */
   function upgradeWebSocket(
     request: Request,

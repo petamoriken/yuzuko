@@ -279,6 +279,7 @@ pub(crate) fn accept(
   upgrade: hyper::upgrade::OnUpgrade,
   runtime: &tokio::runtime::Handle,
   protocol: String,
+  idle: Option<Duration>,
   ended: impl FnOnce() + Send + 'static,
 ) -> Connection {
   let notes = NoteQueue::new();
@@ -291,7 +292,8 @@ pub(crate) fn accept(
         queued.push(Note::Open { protocol });
         let stream = hyper_util::rt::TokioIo::new(upgraded);
         let driven =
-          drive(Role::Server, stream, Vec::new(), &mut inbox, &queued).await;
+          drive(Role::Server, idle, stream, Vec::new(), &mut inbox, &queued)
+            .await;
         if driven.is_err() {
           fail(&queued);
         }
@@ -405,7 +407,7 @@ async fn session(
       .await
       .is_err()
   } else {
-    drive(Role::Client, stream, rest, &mut inbox, &notes)
+    drive(Role::Client, None, stream, rest, &mut inbox, &notes)
       .await
       .is_err()
   };
@@ -693,6 +695,7 @@ impl Role {
 
 async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
   role: Role,
+  idle: Option<Duration>,
   mut stream: S,
   rest: Vec<u8>,
   inbox: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
@@ -702,6 +705,11 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
   let mut message = Partial::default();
   let mut sent_close = false;
   let mut buf = [0u8; 8192];
+  // After `idle` with nothing from the peer it is pinged, and after `idle`
+  // more it is gone.
+  let mut pinged = false;
+  let quiet = tokio::time::sleep(idle.unwrap_or_default());
+  tokio::pin!(quiet);
   loop {
     tokio::select! {
       biased;
@@ -735,6 +743,10 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
           return Err(());
         }
         incoming.extend(&buf[..read]);
+        pinged = false;
+        if let Some(idle) = idle {
+          quiet.as_mut().reset(tokio::time::Instant::now() + idle);
+        }
         while let Some((frame, size)) = take_frame(&incoming, role)? {
           incoming.drain(..size);
           if frame.opcode >= 0x8 {
@@ -759,6 +771,16 @@ async fn drive<S: AsyncRead + AsyncWrite + Unpin>(
               _ => return Err(()),
             }
           }
+        }
+      }
+      _ = quiet.as_mut(), if idle.is_some() && !sent_close => {
+        if pinged {
+          return Err(());
+        }
+        write_frame(role, &mut stream, 0x9, &[], true).await?;
+        pinged = true;
+        if let Some(idle) = idle {
+          quiet.as_mut().reset(tokio::time::Instant::now() + idle);
         }
       }
     }

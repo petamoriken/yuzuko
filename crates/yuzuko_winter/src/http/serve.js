@@ -6,7 +6,7 @@
   respond,
   write,
   finish,
-  done,
+  watch,
   shutdown,
   setReferenced,
   ResponseCtor,
@@ -24,6 +24,9 @@
   const read = Reader.prototype.read;
   const cancelReader = Reader.prototype.cancel;
   const addEventListener = EventTarget.prototype.addEventListener;
+  const AbortControllerCtor = AbortController;
+  const signalOf = getDescriptor(AbortController.prototype, "signal").get;
+  const abort = AbortController.prototype.abort;
   const log = console.log;
   const logError = console.error;
 
@@ -44,7 +47,7 @@
     reflectApply(then, promise, [undefined, () => {}]);
   }
 
-  async function pump(rid, response, completed) {
+  async function pump(rid, response, ended) {
     const reader = reflectApply(
       getReader,
       reflectApply(responseBody, response, []),
@@ -52,7 +55,7 @@
     );
     let over = false;
     // The client may leave while the body waits for its next chunk.
-    reflectApply(then, completed, [() => {
+    reflectApply(then, ended, [() => {
       if (!over) {
         swallow(reflectApply(cancelReader, reader, []));
       }
@@ -81,7 +84,15 @@
       remoteAddr: { transport: "tcp", hostname: item[2], port: item[3] },
       completed: completed.promise,
     };
-    enter(rid);
+    const controller = new AbortControllerCtor();
+    enter(rid, item[1], reflectApply(signalOf, controller, []));
+    const ended = watch(rid);
+    reflectApply(then, ended, [(complete) => {
+      if (!complete) {
+        reflectApply(abort, controller, []);
+      }
+      completed.resolve();
+    }]);
     let response;
     let stream;
     try {
@@ -96,10 +107,8 @@
         stream = respond(rid, response);
       }
     }
-    const sent = done(rid);
-    reflectApply(then, sent, [() => completed.resolve()]);
     if (stream) {
-      await pump(rid, response, sent);
+      await pump(rid, response, ended);
     }
   }
 

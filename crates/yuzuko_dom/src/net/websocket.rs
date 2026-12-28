@@ -320,16 +320,22 @@ fn upgrade<'s>(
   args: &v8::FunctionCallbackArguments,
 ) -> Result<v8::Local<'s, v8::Object>, OpError> {
   let mut protocol = None;
+  // Seconds, as `Deno.upgradeWebSocket` counts them.
+  let mut idle = 30.0;
   if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(1)) {
     let failed = || OpError::type_("The options could not be read.");
-    let idle = options
+    let value = options
       .get(scope, key(scope, "idleTimeout").into())
       .ok_or_else(failed)?;
-    if !idle.is_undefined() {
-      return Err(OpError::dom(
-        "NotSupportedError",
-        "upgradeWebSocket does not support idleTimeout.",
-      ));
+    if !value.is_undefined() {
+      idle = value
+        .is_number()
+        .then(|| value.number_value(scope))
+        .flatten()
+        .filter(|seconds| (0.0..=f64::from(u32::MAX)).contains(seconds))
+        .ok_or_else(|| {
+          OpError::type_("idleTimeout must be a number of seconds.")
+        })?;
     }
     let value = options
       .get(scope, key(scope, "protocol").into())
@@ -338,8 +344,9 @@ fn upgrade<'s>(
       protocol = Some(yuzuko_core::rust_string(scope, value));
     }
   }
+  let idle = (idle > 0.0).then(|| std::time::Duration::from_secs_f64(idle));
   let upgraded =
-    yuzuko_winter::upgrade_web_socket(scope, args.get(0), protocol)?;
+    yuzuko_winter::upgrade_web_socket(scope, args.get(0), protocol, idle)?;
   let socket = WebSocket {
     base: EventTarget::new(),
     id: NEXT.fetch_add(1, Ordering::Relaxed),

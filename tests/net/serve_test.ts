@@ -316,3 +316,81 @@ Yuzuko.test("upgradeWebSocket refuses what is not a handshake", async () => {
   equals(names, ["TypeError", "TypeError"]);
   await server.shutdown();
 });
+
+Yuzuko.test("serve aborts request.signal when the client leaves", async () => {
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<string>();
+  let completed = false;
+  const server = Yuzuko.serve(quiet, async (request, info) => {
+    info.completed.then(() => completed = true);
+    request.signal.onabort = () => aborted.resolve(request.signal.reason.name);
+    entered.resolve();
+    await aborted.promise;
+    return new Response("nobody reads this");
+  });
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  await conn.write(
+    new TextEncoder().encode("GET / HTTP/1.1\r\nhost: a\r\n\r\n"),
+  );
+  await entered.promise;
+  conn.close();
+  equals(await aborted.promise, "AbortError");
+  await server.shutdown();
+  assert(completed);
+});
+
+Yuzuko.test("serve leaves request.signal alone when the response is sent", async () => {
+  const seen: AbortSignal[] = [];
+  const finished: Promise<void>[] = [];
+  const server = Yuzuko.serve(quiet, (request, info) => {
+    seen.push(request.signal);
+    finished.push(info.completed);
+    const path = new URL(request.url).pathname;
+    if (path === "/stream") {
+      return new Response(new Blob(["streamed"]).stream());
+    }
+    if (path === "/length") {
+      return new Response(new Blob(["12345"]).stream(), {
+        headers: { "content-length": "5" },
+      });
+    }
+    return new Response(path === "/empty" ? null : "full");
+  });
+  for (const path of ["/", "/empty", "/stream", "/length"]) {
+    await (await fetch(url(server, path))).text();
+  }
+  await (await fetch(url(server), { method: "HEAD" })).text();
+  await server.shutdown();
+  await Promise.all(finished);
+  equals(seen.map((signal) => signal.aborted), [
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
+});
+
+Yuzuko.test("upgradeWebSocket pings a quiet client and then drops it", async () => {
+  const closed = Promise.withResolvers<number>();
+  const server = Yuzuko.serve(quiet, (request) => {
+    const { socket, response } = Yuzuko.upgradeWebSocket(request, {
+      idleTimeout: 0.2,
+    });
+    socket.onclose = (event) => closed.resolve(event.code);
+    return response;
+  });
+  const conn = await Yuzuko.connect({ port: server.addr.port });
+  await conn.write(
+    new TextEncoder().encode(
+      "GET / HTTP/1.1\r\nhost: a\r\nupgrade: websocket\r\n"
+        + "connection: upgrade\r\nsec-websocket-version: 13\r\n"
+        + "sec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+    ),
+  );
+  // An unmasked, empty ping. The decoder is windows-1252, where 0x89 is "‰".
+  await readUntil(conn, "‰\x00");
+  equals(await closed.promise, 1006);
+  conn.close();
+  await server.shutdown();
+});
