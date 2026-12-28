@@ -17,7 +17,9 @@ use flate2::write::GzEncoder;
 use flate2::write::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use yuzuko_core::op::{Js, OpError};
-use yuzuko_macros::op;
+use yuzuko_macros::{Handles, op};
+
+use self::gc::{Handles, Parkable};
 
 use crate::js_buffers;
 
@@ -47,11 +49,13 @@ enum Phase {
   Erroring,
 }
 
+#[derive(Handles)]
 struct Chunk {
   value: gc::CachedValue,
   size: f64,
 }
 
+#[derive(Handles)]
 struct ReadableState {
   queue: VecDeque<Chunk>,
   queued: f64,
@@ -64,13 +68,17 @@ struct ReadableState {
   pulling: bool,
   pull_again: bool,
   started: bool,
+  #[handle(slot)]
   pull_fn: Option<v8::Global<v8::Function>>,
+  #[handle(slot)]
   cancel_fn: Option<v8::Global<v8::Function>>,
+  #[handle(slot)]
   size_fn: Option<v8::Global<v8::Function>>,
   /// Writable side when this readable is the readable side of a transform.
   paired: Option<u64>,
 }
 
+#[derive(Handles)]
 struct ReaderState {
   stream: u64,
   released: bool,
@@ -168,6 +176,7 @@ fn brotli_decoder() -> Box<brotli::DecompressorWriter<BrotliCap>> {
   Box::new(brotli::DecompressorWriter::new(BrotliCap::new(), 4096))
 }
 
+#[derive(Handles)]
 struct WritableState {
   high_water: f64,
   queued: f64,
@@ -177,21 +186,28 @@ struct WritableState {
   started: bool,
   closing: bool,
   close_started: bool,
+  #[handle(slot)]
   sink: Sink,
   in_flight: u32,
+  #[handle(slot)]
   size_fn: Option<v8::Global<v8::Function>>,
   queue: VecDeque<QueuedWrite>,
   close_resolver: Option<gc::CachedPromise>,
   /// Rejected with the stored error once an `erroring` stream finishes.
+  #[handle(strong)]
   abort_wait: Option<v8::Global<v8::PromiseResolver>>,
   /// The promise returned by `abort`, shared by repeat calls.
+  #[handle(strong)]
   abort_promise: Option<v8::Global<v8::Promise>>,
   /// Present when sink `abort` must run after in-flight writes finish.
+  #[handle(strong)]
   abort_reason: Option<v8::Global<v8::Value>>,
   /// Internal `AbortController` for `WritableStreamDefaultController.signal`.
+  #[handle(slot)]
   abort_controller: Option<v8::Global<v8::Object>>,
 }
 
+#[derive(Handles)]
 struct WriterState {
   stream: u64,
   closed: gc::CachedPromise,
@@ -201,6 +217,7 @@ struct WriterState {
   released: bool,
 }
 
+#[derive(Handles)]
 struct Inflight {
   stream: u64,
   resolver: gc::CachedPromise,
@@ -212,6 +229,7 @@ struct AbortFlight {
   resolver: v8::Global<v8::PromiseResolver>,
 }
 
+#[derive(Handles)]
 struct QueuedWrite {
   chunk: gc::CachedValue,
   resolver: gc::CachedPromise,
@@ -220,18 +238,25 @@ struct QueuedWrite {
 
 /// Backpressure shared by the two sides of one transform stream.
 /// Keyed by the writable id.
+#[derive(Handles)]
 struct TransformLink {
   readable: u64,
   backpressure: Option<bool>,
   /// The promise of the next backpressure change.
   change: Option<gc::CachedPromise>,
+  #[handle(slot)]
   transform: Option<v8::Global<v8::Function>>,
+  #[handle(slot)]
   flush: Option<v8::Global<v8::Function>>,
+  #[handle(slot)]
   cancel: Option<v8::Global<v8::Function>>,
   cleared: bool,
+  #[handle(strong)]
   finish_resolver: Option<v8::Global<v8::PromiseResolver>>,
+  #[handle(strong)]
   finish_promise: Option<v8::Global<v8::Promise>>,
   /// Reason passed to a cancel or abort that owns `finish_promise`.
+  #[handle(strong)]
   finish_reason: Option<v8::Global<v8::Value>>,
   finish_kind: TransformFinish,
   /// The cancel algorithm errored the writable before it returned.
@@ -246,12 +271,14 @@ enum TransformFinish {
   SinkAbort,
 }
 
+#[derive(Handles)]
 struct TransformWait {
   writable: u64,
   chunk: gc::CachedValue,
   resolver: gc::CachedPromise,
 }
 
+#[derive(Handles)]
 struct TransformForward {
   writable: u64,
   resolver: gc::CachedPromise,
@@ -270,6 +297,7 @@ struct Tee {
   cancel_promise: v8::Global<v8::Promise>,
 }
 
+#[derive(Handles)]
 struct Pipe {
   readable: u64,
   writable: u64,
@@ -282,6 +310,7 @@ struct Pipe {
   settled: bool,
   shutting_down: bool,
   plan_started: bool,
+  #[handle(strong)]
   plan: PipePlan,
   latest_write: Option<gc::Cached<v8::Promise>>,
   /// Real `AbortSignal`. Absent when `pipeTo` was called without one.
@@ -289,6 +318,7 @@ struct Pipe {
   abort_listener: Option<gc::Cached<v8::Function>>,
   /// Outstanding abort and cancel actions for `PipePlan::Signal`.
   signal_left: u8,
+  #[handle(strong)]
   signal_error: Option<v8::Global<v8::Value>>,
   /// `PipePlan::Signal` already waited one microtask for an idle writable.
   signal_drained: bool,
@@ -413,36 +443,55 @@ impl Token {
   }
 }
 
+/// Declares the state tables whose entries hold handles for JavaScript, so
+/// that the collector visits every one of them.
+macro_rules! handle_tables {
+  ($($(#[$doc:meta])* static $name:ident: $state:ty;)*) => {
+    thread_local! {
+      $(
+        $(#[$doc])*
+        static $name: RefCell<IdMap<$state>> =
+          RefCell::new(IdMap::default());
+      )*
+    }
+
+    /// Calls `visit` with each handle that the state of `id` holds.
+    fn visit_handles(id: u64, visit: &mut dyn FnMut(&mut dyn Parkable)) {
+      $(
+        $name.with(|slot| {
+          if let Some(state) = slot.borrow_mut().get_mut(&id) {
+            state.visit(visit);
+          }
+        });
+      )*
+    }
+  };
+}
+
+handle_tables! {
+  static READS: ReadableState;
+  static WRITES: WritableState;
+  static READERS: ReaderState;
+  static WRITERS: WriterState;
+  static INFLIGHT: Inflight;
+  static TRANSFORMS: TransformLink;
+  /// Writable id to the text stream's readable backpressure gate.
+  static TEXT_GATES: TextGate;
+  static TRANSFORM_FORWARDS: TransformForward;
+  static TRANSFORM_WAITS: TransformWait;
+  static PIPES: Pipe;
+}
+
 thread_local! {
-  static READS: RefCell<IdMap< ReadableState>> =
-    RefCell::new(IdMap::default());
-  static READERS: RefCell<IdMap< ReaderState>> =
-    RefCell::new(IdMap::default());
-  static WRITES: RefCell<IdMap< WritableState>> =
-    RefCell::new(IdMap::default());
-  static WRITERS: RefCell<IdMap< WriterState>> =
-    RefCell::new(IdMap::default());
   static REACTIONS: RefCell<IdMap< Token>> =
     RefCell::new(IdMap::default());
-  static INFLIGHT: RefCell<IdMap< Inflight>> =
-    RefCell::new(IdMap::default());
   static TEES: RefCell<IdMap< Tee>> = RefCell::new(IdMap::default());
-  static TRANSFORMS: RefCell<IdMap< TransformLink>> =
-    RefCell::new(IdMap::default());
-  /// Writable id to the text stream's readable backpressure gate.
-  static TEXT_GATES: RefCell<IdMap< TextGate>> =
-    RefCell::new(IdMap::default());
   /// Readable id to the text stream's writable id.
   static TEXT_READABLE: RefCell<IdMap< u64>> =
-    RefCell::new(IdMap::default());
-  static TRANSFORM_WAITS: RefCell<IdMap< TransformWait>> =
-    RefCell::new(IdMap::default());
-  static TRANSFORM_FORWARDS: RefCell<IdMap< TransformForward>> =
     RefCell::new(IdMap::default());
   /// `None` means the transformer start promise fulfilled.
   static TRANSFORM_STARTS: RefCell<IdMap< Option<v8::Global<v8::Value>>>> =
     RefCell::new(IdMap::default());
-  static PIPES: RefCell<IdMap< Pipe>> = RefCell::new(IdMap::default());
   static ABORTS: RefCell<IdMap< AbortFlight>> =
     RefCell::new(IdMap::default());
   static BODY_READS: RefCell<IdMap< BodyRead>> =
@@ -5129,6 +5178,7 @@ fn transform_pull(scope: &mut v8::PinScope, readable: u64) {
   let _ = watch_promise(scope, promise, Token::Pull(readable));
 }
 
+#[derive(Handles)]
 struct TextGate {
   readable: u64,
   backpressure: bool,

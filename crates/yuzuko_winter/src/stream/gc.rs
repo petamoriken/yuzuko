@@ -13,6 +13,7 @@
 //! and everything else that can keep a stream alive starts in such a method.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::*;
@@ -181,7 +182,7 @@ enum Slot {
   TransformCancel,
   Controller,
   ByobRequest,
-  /// One of the [`handles`], which restoring finds again.
+  /// One of the [`Handles`], which restoring finds again.
   Stored,
 }
 
@@ -311,7 +312,7 @@ fn park(scope: &mut v8::PinScope, ids: Vec<u64>) {
         controller.set_strong(scope, false);
       }
     });
-    handles(id, &mut |handle| handle.park(scope, &mut values, id));
+    super::visit_handles(id, &mut |handle| handle.park(scope, &mut values, id));
     let mut request = byte_stream::take_byob_request(id);
     take_value(scope, &mut values, id, Slot::ByobRequest, &mut request);
   }
@@ -379,7 +380,7 @@ pub(super) fn revive(scope: &mut v8::PinScope, id: u64) {
     restore(scope, id, slot, value);
   }
   for &id in &parked.ids {
-    handles(id, &mut |handle| handle.unpark(scope));
+    super::visit_handles(id, &mut |handle| handle.unpark(scope));
   }
 }
 
@@ -563,7 +564,7 @@ impl CachedPromise {
 }
 
 /// A handle that moves to the objects holding its id while the id is parked.
-trait Parkable {
+pub(super) trait Parkable {
   fn park<'s>(
     &mut self,
     scope: &mut v8::PinScope<'s, '_>,
@@ -599,84 +600,58 @@ where
   }
 }
 
-/// Calls `visit` with each value and promise that the state of `id` holds for
+/// A part of a stream's state, which visits the handles it holds for
 /// JavaScript. Any of them can refer back to the stream.
-fn handles(id: u64, visit: &mut dyn FnMut(&mut dyn Parkable)) {
-  fn each<T: Parkable>(
-    value: &mut Option<T>,
-    visit: &mut dyn FnMut(&mut dyn Parkable),
-  ) {
-    if let Some(value) = value {
-      visit(value);
+///
+/// Derive it for a struct: a new field then has to say what it is. There is no
+/// implementation for `v8::Global`, which is a strong root.
+pub(super) trait Handles {
+  fn visit(&mut self, visit: &mut dyn FnMut(&mut dyn Parkable));
+}
+
+impl<T> Handles for Cached<T>
+where
+  Cached<T>: Parkable,
+{
+  fn visit(&mut self, visit: &mut dyn FnMut(&mut dyn Parkable)) {
+    visit(self);
+  }
+}
+
+impl<H: Handles> Handles for Option<H> {
+  fn visit(&mut self, visit: &mut dyn FnMut(&mut dyn Parkable)) {
+    if let Some(value) = self {
+      value.visit(visit);
     }
   }
-  READS.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&id) {
-      for chunk in &mut state.queue {
-        visit(&mut chunk.value);
-      }
-      each(&mut state.error, visit);
-    }
-  });
-  WRITES.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&id) {
-      for write in &mut state.queue {
-        visit(&mut write.chunk);
-        visit(&mut write.resolver);
-      }
-      each(&mut state.error, visit);
-      each(&mut state.close_resolver, visit);
-    }
-  });
-  READERS.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&id) {
-      for request in state.requests.iter_mut().chain(&mut state.into_requests) {
-        visit(request);
-      }
-      visit(&mut state.closed);
-    }
-  });
-  WRITERS.with(|slot| {
-    if let Some(state) = slot.borrow_mut().get_mut(&id) {
-      visit(&mut state.closed);
-      visit(&mut state.ready);
-    }
-  });
-  INFLIGHT.with(|slot| {
-    if let Some(item) = slot.borrow_mut().get_mut(&id) {
-      visit(&mut item.resolver);
-    }
-  });
-  TRANSFORMS.with(|slot| {
-    if let Some(link) = slot.borrow_mut().get_mut(&id) {
-      each(&mut link.change, visit);
-    }
-  });
-  TEXT_GATES.with(|slot| {
-    if let Some(gate) = slot.borrow_mut().get_mut(&id) {
-      each(&mut gate.change, visit);
-    }
-  });
-  TRANSFORM_FORWARDS.with(|slot| {
-    if let Some(forward) = slot.borrow_mut().get_mut(&id) {
-      visit(&mut forward.resolver);
-    }
-  });
-  TRANSFORM_WAITS.with(|slot| {
-    if let Some(wait) = slot.borrow_mut().get_mut(&id) {
-      visit(&mut wait.chunk);
-      visit(&mut wait.resolver);
-    }
-  });
-  PIPES.with(|slot| {
-    if let Some(pipe) = slot.borrow_mut().get_mut(&id) {
-      visit(&mut pipe.resolver);
-      each(&mut pipe.latest_write, visit);
-      each(&mut pipe.signal, visit);
-      each(&mut pipe.abort_listener, visit);
-    }
-  });
 }
+
+impl<H: Handles> Handles for VecDeque<H> {
+  fn visit(&mut self, visit: &mut dyn FnMut(&mut dyn Parkable)) {
+    for value in self {
+      value.visit(visit);
+    }
+  }
+}
+
+/// Types that hold no handle.
+macro_rules! no_handles {
+  ($($type:ty),*) => {$(
+    impl Handles for $type {
+      fn visit(&mut self, _visit: &mut dyn FnMut(&mut dyn Parkable)) {}
+    }
+  )*};
+}
+
+no_handles!(
+  bool,
+  u8,
+  u32,
+  u64,
+  f64,
+  super::Phase,
+  super::TransformFinish
+);
 
 fn run(
   scope: &mut v8::PinScope,

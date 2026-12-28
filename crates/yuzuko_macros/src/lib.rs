@@ -19,6 +19,7 @@ use syn::ReturnType;
 use syn::Type;
 
 mod class;
+mod handles;
 mod trace;
 
 /// Implements `yuzuko_core::trace::Trace` over every field.
@@ -26,6 +27,17 @@ mod trace;
 pub fn trace_derive(input: TokenStream) -> TokenStream {
   let input = syn::parse_macro_input!(input as syn::DeriveInput);
   trace::derive_trace(&input)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Implements the stream collector's `Handles` over every field. `Handles` and
+/// `Parkable` must be in scope. A `v8::Global` has no `Handles`, so its field
+/// says `#[handle(slot)]` or `#[handle(strong)]`.
+#[proc_macro_derive(Handles, attributes(handle))]
+pub fn handles_derive(input: TokenStream) -> TokenStream {
+  let input = syn::parse_macro_input!(input as syn::DeriveInput);
+  handles::derive(&input)
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
 }
