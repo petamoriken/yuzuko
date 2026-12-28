@@ -1,4 +1,4 @@
-//! `connectTls`, `startTls`, and `TlsConn`.
+//! `connectTls`, `startTls`, `listenTls`, `TlsConn`, and `TlsListener`.
 //!
 //! The handshake finishes before the promise resolves. Certificate
 //! verification uses the web PKI roots plus any `caCerts` PEM the caller
@@ -14,12 +14,14 @@ use std::time::Duration;
 use rustls::client::ClientConnection;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, RootCertStore, StreamOwned};
+use rustls::{
+  ClientConfig, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+};
 use yuzuko_macros::op;
 
 use crate::event_loop::jobs::{Pace, Step, Waits};
 use crate::net::endpoint::Target;
-use crate::op::{FromV8, Js, OpError, OpException, ToV8, wrap_instance};
+use crate::op::{FromV8, Js, New, OpError, OpException, ToV8, wrap_instance};
 
 const IO_WAIT: Duration = Duration::from_millis(50);
 const HANDSHAKE_ROUNDS: u8 = 64;
@@ -46,8 +48,80 @@ thread_local! {
   static OPEN: RefCell<Vec<Weak<Shared>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// The TLS stream of either side.
+enum Stream {
+  Client(Box<StreamOwned<ClientConnection, TcpStream>>),
+  Server(Box<StreamOwned<ServerConnection, TcpStream>>),
+}
+
+impl Stream {
+  fn sock(&self) -> &TcpStream {
+    match self {
+      Self::Client(stream) => &stream.sock,
+      Self::Server(stream) => &stream.sock,
+    }
+  }
+
+  /// Advances the handshake. A connection from a listener starts it here, so
+  /// a client that says nothing does not hold up the next `accept`.
+  fn drive_handshake(&mut self) -> io::Result<()> {
+    let Self::Server(stream) = self else {
+      return Ok(());
+    };
+    while stream.conn.is_handshaking() {
+      if stream.conn.complete_io(&mut stream.sock)? == (0, 0) {
+        return Err(ErrorKind::UnexpectedEof.into());
+      }
+    }
+    Ok(())
+  }
+
+  fn alpn(&self) -> Option<String> {
+    let name = match self {
+      Self::Client(stream) => stream.conn.alpn_protocol(),
+      Self::Server(stream) => stream.conn.alpn_protocol(),
+    };
+    name.map(|name| String::from_utf8_lossy(name).into_owned())
+  }
+
+  fn send_close_notify(&mut self) {
+    match self {
+      Self::Client(stream) => stream.conn.send_close_notify(),
+      Self::Server(stream) => stream.conn.send_close_notify(),
+    }
+  }
+}
+
+impl Read for Stream {
+  fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    self.drive_handshake()?;
+    match self {
+      Self::Client(stream) => stream.read(buf),
+      Self::Server(stream) => stream.read(buf),
+    }
+  }
+}
+
+impl Write for Stream {
+  fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+    self.drive_handshake()?;
+    match self {
+      Self::Client(stream) => stream.write(buf),
+      Self::Server(stream) => stream.write(buf),
+    }
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    self.drive_handshake()?;
+    match self {
+      Self::Client(stream) => stream.flush(),
+      Self::Server(stream) => stream.flush(),
+    }
+  }
+}
+
 struct Shared {
-  stream: Mutex<Option<StreamOwned<ClientConnection, TcpStream>>>,
+  stream: Mutex<Option<Stream>>,
   local: SocketAddr,
   remote: SocketAddr,
   closed: AtomicBool,
@@ -55,8 +129,6 @@ struct Shared {
   writing: AtomicBool,
   write_closed: AtomicBool,
   waits: Arc<Waits>,
-  /// The protocol ALPN chose during the handshake.
-  alpn: Option<String>,
 }
 
 impl Shared {
@@ -73,7 +145,7 @@ impl Shared {
         slot.take()
       };
       if let Some(stream) = stream {
-        let _ = stream.sock.shutdown(Shutdown::Both);
+        let _ = stream.sock().shutdown(Shutdown::Both);
       }
     }
     already
@@ -188,7 +260,7 @@ fn alpn_protocols(
 }
 
 struct Parts {
-  stream: StreamOwned<ClientConnection, TcpStream>,
+  stream: Stream,
   local: SocketAddr,
   remote: SocketAddr,
 }
@@ -320,26 +392,40 @@ impl TlsConn {
     self.shared.waits.set_referenced(false);
   }
 
-  /// The handshake ended before the connection existed, so this only
-  /// reports what it chose.
+  /// Waits for the handshake and reports what it chose. `connectTls` and
+  /// `startTls` finish it before they resolve.
   fn handshake(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    let failed = || OpError::type_(NO_PROMISE);
-    let info = v8::Object::new(scope);
-    let value = match &self.shared.alpn {
-      Some(name) => v8::String::new(scope, name).ok_or_else(failed)?.into(),
-      None => v8::Local::<v8::Value>::from(v8::null(scope)),
-    };
-    let key = v8::String::new(scope, "alpnProtocol").ok_or_else(failed)?;
-    let _ = info.create_data_property(scope, key.into(), value);
-    let resolver = crate::op::resolver(scope);
     if self.shared.is_closed() {
-      let error = crate::errors::construct(scope, "BadResource", CLOSED);
-      let _ = resolver.reject(scope, error);
-    } else {
-      let _ = resolver.resolve(scope, info.into());
+      return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
     }
-    let promise: v8::Local<v8::Value> = resolver.get_promise(scope).into();
-    Ok(Js(v8::Global::new(scope, promise)))
+    let shared = Arc::clone(&self.shared);
+    let step: Step<Result<Deliver, crate::net::tcp::Fail>> =
+      Arc::new(move || {
+        let driven = attempt(&shared, |stream| {
+          stream.drive_handshake().map(|()| stream.alpn())
+        });
+        Pace::Ready(match driven {
+          Ok(Ok(alpn)) => Ok(Deliver::Handshake(alpn)),
+          Ok(Err(error))
+            if crate::net::endpoint::is_io_retry(error.kind())
+              && !shared.is_closed() =>
+          {
+            return Pace::Later;
+          }
+          Ok(Err(_)) if shared.is_closed() => {
+            Err(crate::net::tcp::Fail::Closed)
+          }
+          Ok(Err(error)) => Err(handshake_fail(error)),
+          Err(fail) => Err(fail),
+        })
+      });
+    pace(
+      scope,
+      &self.shared.waits,
+      crate::net::tcp::Fail::Handshake,
+      step,
+      Finish::Handshake,
+    )
   }
 
   /// Sends `close_notify` and shuts the write side down.
@@ -350,10 +436,10 @@ impl TlsConn {
     if !self.shared.write_closed.swap(true, Ordering::AcqRel)
       && let Some(stream) = lock(&self.shared.stream).as_mut()
     {
-      stream.conn.send_close_notify();
+      stream.send_close_notify();
       // Best effort: the socket is non-blocking, and the record is small.
       let _ = stream.flush();
-      let _ = stream.sock.shutdown(Shutdown::Write);
+      let _ = stream.sock().shutdown(Shutdown::Write);
     }
     crate::net::tcp::resolved_undefined(scope)
   }
@@ -395,10 +481,13 @@ impl TlsConn {
 
 pub(crate) fn install(scope: &mut v8::PinScope) {
   TlsConn::install(scope);
+  TlsListener::install(scope);
   move_constructor(scope, "TlsConn");
+  move_constructor(scope, "TlsListener");
   let yuzuko = crate::namespace(scope, "Yuzuko");
   define_fn(scope, yuzuko, "connectTls", 1, connect_tls);
   define_fn(scope, yuzuko, "startTls", 2, start_tls);
+  define_fn(scope, yuzuko, "listenTls", 1, listen_tls);
 }
 
 pub(crate) fn clear() {
@@ -546,7 +635,7 @@ fn start_op(
   crate::event_loop::jobs::spawn(
     move || {
       handshake(stream, name, settings).map(|stream| Parts {
-        stream,
+        stream: Stream::Client(Box::new(stream)),
         local,
         remote,
       })
@@ -633,7 +722,7 @@ fn open_tls(
   let parts = crate::net::tcp::connect_target(target)?;
   let stream = handshake(parts.stream, name, settings)?;
   Ok(Parts {
-    stream,
+    stream: Stream::Client(Box::new(stream)),
     local: parts.local,
     remote: parts.remote,
   })
@@ -717,7 +806,7 @@ fn install_provider() {
 /// A write on another thread runs before the next read attempt.
 fn attempt<R>(
   shared: &Shared,
-  body: impl FnOnce(&mut StreamOwned<ClientConnection, TcpStream>) -> R,
+  body: impl FnOnce(&mut Stream) -> R,
 ) -> Result<R, crate::net::tcp::Fail> {
   let mut slot = lock(&shared.stream);
   if shared.is_closed() {
@@ -831,6 +920,137 @@ fn write_tls_once(
   }
 }
 
+fn handshake_value<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  alpn: Option<String>,
+) -> Result<v8::Local<'s, v8::Value>, crate::net::tcp::Fail> {
+  let failed = || crate::net::tcp::Fail::Handshake;
+  let info = v8::Object::new(scope);
+  let value: v8::Local<v8::Value> = match alpn {
+    Some(name) => v8::String::new(scope, &name).ok_or_else(failed)?.into(),
+    None => v8::null(scope).into(),
+  };
+  let key = v8::String::new(scope, "alpnProtocol").ok_or_else(failed)?;
+  let _ = info.create_data_property(scope, key.into(), value);
+  Ok(info.into())
+}
+
+/// The `TlsConn` of a connection a `TlsListener` accepted.
+pub(crate) fn server_conn_value<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  parts: crate::net::tcp::ConnParts,
+  config: Arc<ServerConfig>,
+) -> Result<v8::Local<'s, v8::Value>, crate::net::tcp::Fail> {
+  let conn = ServerConnection::new(config)
+    .map_err(|_| crate::net::tcp::Fail::Handshake)?;
+  let stream = Stream::Server(Box::new(StreamOwned::new(conn, parts.stream)));
+  conn_value(
+    scope,
+    Parts {
+      stream,
+      local: parts.local,
+      remote: parts.remote,
+    },
+  )
+}
+
+#[derive(yuzuko_macros::Collected)]
+pub struct TlsListener {
+  #[trace(skip)]
+  shared: Arc<crate::net::tcp::ListenerShared>,
+  #[trace(skip)]
+  config: Arc<ServerConfig>,
+}
+
+impl Drop for TlsListener {
+  fn drop(&mut self) {
+    let _ = self.shared.mark_closed();
+  }
+}
+
+#[op(name = "TlsListener")]
+impl TlsListener {
+  #[rename("ref")]
+  fn ref_(&self) {
+    self.shared.waits.set_referenced(true);
+  }
+
+  fn unref(&self) {
+    self.shared.waits.set_referenced(false);
+  }
+
+  #[getter]
+  fn addr(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    crate::net::tcp::address_value(scope, self.shared.bound)
+  }
+
+  fn accept(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
+    let config = Arc::clone(&self.config);
+    crate::net::tcp::rejecting(scope, |scope| {
+      crate::net::tcp::accept_tls(scope, &self.shared, config)
+    })
+  }
+
+  fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
+    if self.shared.mark_closed() {
+      Err(crate::errors::exception(scope, "BadResource", CLOSED))
+    } else {
+      Ok(())
+    }
+  }
+}
+
+fn listen_tls(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  match listen_op(scope, args.get(0)) {
+    Ok(value) => value.to_v8(scope, &mut ret),
+    Err(error) => OpException::throw(error, scope),
+  }
+}
+
+fn listen_op(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<New<TlsListener>, OpError> {
+  let Ok(options) = v8::Local::<v8::Object>::try_from(value) else {
+    return Err(OpError::type_(OPTIONS));
+  };
+  // The certificate is checked before the net check, so a bad PEM does not
+  // prompt.
+  let alpn = alpn_protocols(scope, options)?;
+  let cert = string_option(scope, options, "cert")?;
+  let key = string_option(scope, options, "key")?;
+  let (Some(cert), Some(key)) = (cert, key) else {
+    return Err(OpError::type_(PAIR));
+  };
+  let config = server_config(&cert, &key, alpn)?;
+  let shared = crate::net::tcp::bind_listener(scope, value)?;
+  Ok(New(TlsListener { shared, config }))
+}
+
+fn server_config(
+  cert: &str,
+  key: &str,
+  alpn: Vec<Vec<u8>>,
+) -> Result<Arc<ServerConfig>, OpError> {
+  install_provider();
+  let chain = parse_pem(cert)?;
+  let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
+    .map_err(|_| OpError::type_(KEY))?;
+  let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+  let mut config = ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()
+    .map_err(|_| OpError::type_(KEY))?
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .map_err(|_| OpError::type_(KEY))?;
+  config.alpn_protocols = alpn;
+  Ok(Arc::new(config))
+}
+
 fn track(shared: &Arc<Shared>) {
   OPEN.with(|open| {
     let mut open = open.borrow_mut();
@@ -844,12 +1064,14 @@ enum Deliver {
   Eof,
   Bytes(Vec<u8>),
   Conn(Box<Parts>),
+  Handshake(Option<String>),
 }
 
 enum Finish {
   Count,
   Read(crate::net::tcp::Destination),
   Conn,
+  Handshake,
 }
 
 fn apply<'s>(
@@ -867,6 +1089,9 @@ fn apply<'s>(
       Ok(v8::Number::new(scope, count as f64).into())
     }
     (Finish::Conn, Deliver::Conn(parts)) => conn_value(scope, *parts),
+    (Finish::Handshake, Deliver::Handshake(alpn)) => {
+      handshake_value(scope, alpn)
+    }
     _ => Err(crate::net::tcp::Fail::Read),
   }
 }
@@ -875,11 +1100,6 @@ fn conn_value<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   parts: Parts,
 ) -> Result<v8::Local<'s, v8::Value>, crate::net::tcp::Fail> {
-  let alpn = parts
-    .stream
-    .conn
-    .alpn_protocol()
-    .map(|name| String::from_utf8_lossy(name).into_owned());
   let shared = Arc::new(Shared {
     stream: Mutex::new(Some(parts.stream)),
     local: parts.local,
@@ -889,7 +1109,6 @@ fn conn_value<'s>(
     writing: AtomicBool::new(false),
     write_closed: AtomicBool::new(false),
     waits: Arc::default(),
-    alpn,
   });
   track(&shared);
   // Safety: `TlsConn::install` cached this realm's template.

@@ -740,7 +740,7 @@ const skipped: Record<string, string> = {
     + "GamepadHapticActuator GamepadPose GamepadTouch PerformanceEntry "
     + "PerformanceEventTiming PerformanceNavigationTiming "
     + "PerformanceResourceTiming PerformanceServerTiming Yuzuko.Library "
-    + "Yuzuko.TlsConn Yuzuko.Tray",
+    + "Yuzuko.TlsConn Yuzuko.TlsListener Yuzuko.Tray",
 };
 
 // Rows that are still kept alive. Remove a name once it is fixed.

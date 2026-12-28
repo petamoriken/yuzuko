@@ -173,7 +173,7 @@ These names are compiled into every build. They are not Cargo features.
 | `fs` | The `Yuzuko` file system, including `Yuzuko.stdin`, `Yuzuko.stdout`, and `Yuzuko.stderr` | |
 | `socket` | `WebSocket`, `WebSocketStream`, `WebTransport` | |
 | `udp` | `Yuzuko.listenDatagram` and `Yuzuko.Datagram` | |
-| `tcp` | `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.TcpListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
+| `tcp` | `Yuzuko.listen`, `Yuzuko.connect`, `Yuzuko.connectTls`, `Yuzuko.startTls`, `Yuzuko.listenTls`, `Yuzuko.TcpListener`, `Yuzuko.TlsListener`, `Yuzuko.TcpConn`, and `Yuzuko.TlsConn` | |
 | `http` | `Yuzuko.listenHttp`, `Yuzuko.HttpServer`, and `Yuzuko.HttpRequest` | |
 | `signal` | `Yuzuko.addSignalListener` and `Yuzuko.removeSignalListener` | |
 | `child` | `Yuzuko.Command` and `Yuzuko.ChildProcess` | |
@@ -5165,9 +5165,15 @@ The handshake runs before the promise resolves. The promise resolves a `TlsConn`
 
 `TlsConn` has `read`, `write`, `close`, `closeWrite`, `ref`, `unref`, `readable`, `writable`, `localAddr`, `remoteAddr`, and `[Symbol.dispose]`. They follow `TcpConn`, including the socket error classes, and `closeWrite` sends `close_notify` first. `handshake()` resolves `{ alpnProtocol }`, the protocol ALPN chose or `null`. A `write` runs while a `read` is waiting for data, so the connection is full duplex. A waiting read polls about every 50 ms and does not hold a pool thread, so `close` can finish. That wait is not `TimedOut`. `close` shuts the socket down. When a read holds the stream, `close` marks the connection closed and that read drops the stream instead of putting it back.
 
+### listenTls
+
+`listenTls(options)` returns a `TlsListener`, as `Deno.listenTls`. `options` takes `hostname`, `port`, `reusePort`, and `alpnProtocols` as `listen` and `connectTls` do, and needs `cert` and `key` as PEM strings. The certificate is checked before the net check.
+
+`TlsListener` has the members of `TcpListener`, and `accept` resolves a `TlsConn`. The TLS handshake starts with that connection's first `read`, `write`, or `handshake()`, so a client that sends nothing does not hold up the next `accept`. A handshake that fails rejects that call. No client certificate is requested.
+
 ## Socket errors
 
-`listenDatagram`, `listen`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connect`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write`, and `listenHttp` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
+`listenDatagram`, `listen`, `listenTls`, `TlsListener.accept`, `Datagram.send`, `Datagram.receive`, `Datagram.connect`, `TcpListener.accept`, `connect`, `TcpConn.read`, `TcpConn.write`, `connectTls`, `startTls`, `TlsConn` `read` and `write`, and `listenHttp` map an operating-system failure that is not a poll retry onto `Yuzuko.errors`. The classes are installed in every build. The thrown value is the constructor captured when the realm started. Replacing the property later does not change it. `instanceof` that class and `instanceof Error` are both true. `name` is the class name.
 
 | Kind | Class | Message |
 | --- | --- | --- |

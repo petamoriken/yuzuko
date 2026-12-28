@@ -5006,6 +5006,58 @@ declare namespace Yuzuko {
    */
   function startTls(conn: TcpConn, options: StartTlsOptions): Promise<TlsConn>;
 
+  /** Options for {@link listenTls}. */
+  interface ListenTlsOptions {
+    /** @defaultValue `"0.0.0.0"` */
+    hostname?: string;
+    /** @defaultValue `0` */
+    port?: number;
+    /** Shares the port with other listeners that set it. */
+    reusePort?: boolean;
+    /** The certificate chain, in PEM. */
+    cert: string;
+    /** The private key of the certificate, in PEM. */
+    key: string;
+    /** The protocols ALPN accepts, most preferred first. */
+    alpnProtocols?: string[];
+  }
+
+  /**
+   * A listener whose connections are TLS. The handshake of an accepted
+   * {@link TlsConn} starts with its first read, write, or
+   * {@link TlsConn.handshake}.
+   */
+  class TlsListener {
+    private constructor();
+
+    /** The bound address. */
+    readonly addr: TcpAddr;
+
+    accept(): Promise<TlsConn>;
+    next(): Promise<IteratorResult<TlsConn, undefined>>;
+    return(value?: undefined): Promise<IteratorResult<TlsConn, undefined>>;
+    [Symbol.asyncIterator](): TlsListener;
+    [Symbol.dispose](): void;
+
+    /** Keeps the process alive while an accept waits. */
+    ref(): void;
+
+    /** Lets the process exit while an accept waits. */
+    unref(): void;
+
+    close(): void;
+  }
+
+  /**
+   * Binds a TLS listener.
+   *
+   * @throws {@link TypeError} When `options`, the certificate, or the key is
+   * invalid.
+   * @throws {@link errors.NotCapable} when {@link permissions} does not grant
+   * the address.
+   */
+  function listenTls(options: ListenTlsOptions): TlsListener;
+
   /**
    * Bound HTTP server address.
    *

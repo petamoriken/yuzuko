@@ -60,12 +60,12 @@ enum Live {
   Conn(Weak<ConnShared>),
 }
 
-struct ListenerShared {
+pub(crate) struct ListenerShared {
   listener: Mutex<Option<StdListener>>,
-  bound: SocketAddr,
+  pub(crate) bound: SocketAddr,
   closed: AtomicBool,
   accepting: AtomicBool,
-  waits: Arc<Waits>,
+  pub(crate) waits: Arc<Waits>,
 }
 
 struct ConnShared {
@@ -85,7 +85,7 @@ impl ListenerShared {
   }
 
   /// Returns whether the listener was already closed.
-  fn mark_closed(&self) -> bool {
+  pub(crate) fn mark_closed(&self) -> bool {
     let already = self.closed.swap(true, Ordering::AcqRel);
     if !already {
       let mut slot = lock(&self.listener);
@@ -254,6 +254,7 @@ enum Finish {
   Count,
   Read(Destination),
   Conn,
+  TlsConn(Arc<rustls::ServerConfig>),
 }
 
 fn track(live: Live) {
@@ -660,37 +661,45 @@ impl TcpConn {
   }
 }
 
-impl Listener {
-  fn accept_now(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    if self.shared.is_closed() {
-      return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
-    }
-    if self
-      .shared
-      .accepting
-      .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-      .is_err()
-    {
-      return rejected(scope, BUSY_ACCEPT);
-    }
-    let shared = Arc::clone(&self.shared);
-    let hold = HoldAccept(Arc::clone(&shared));
-    let io = Mutex::new(AcceptIo { listener: None });
-    let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
-      let _busy = &hold;
-      let mut io = lock(&io);
-      match accept_once(&shared, &mut io) {
-        Pace::Ready(result) => Pace::Ready(result.map(Deliver::Conn)),
-        Pace::Later => Pace::Later,
-      }
-    });
-    let settled =
-      pace(scope, &self.shared.waits, Fail::Accept, step, Finish::Conn);
-    if settled.is_err() {
-      self.shared.accepting.store(false, Ordering::Release);
-    }
-    settled
+fn accept_now(
+  scope: &mut v8::PinScope,
+  listener: &Arc<ListenerShared>,
+  finish: Finish,
+) -> Result<Js, OpError> {
+  if listener.is_closed() {
+    return crate::errors::reject(scope, "BadResource", CLOSED, NO_PROMISE);
   }
+  if listener
+    .accepting
+    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+    .is_err()
+  {
+    return rejected(scope, BUSY_ACCEPT);
+  }
+  let shared = Arc::clone(listener);
+  let hold = HoldAccept(Arc::clone(&shared));
+  let io = Mutex::new(AcceptIo { listener: None });
+  let step: Step<Result<Deliver, Fail>> = Arc::new(move || {
+    let _busy = &hold;
+    let mut io = lock(&io);
+    match accept_once(&shared, &mut io) {
+      Pace::Ready(result) => Pace::Ready(result.map(Deliver::Conn)),
+      Pace::Later => Pace::Later,
+    }
+  });
+  let settled = pace(scope, &listener.waits, Fail::Accept, step, finish);
+  if settled.is_err() {
+    listener.accepting.store(false, Ordering::Release);
+  }
+  settled
+}
+
+pub(crate) fn accept_tls(
+  scope: &mut v8::PinScope,
+  listener: &Arc<ListenerShared>,
+  config: Arc<rustls::ServerConfig>,
+) -> Result<Js, OpError> {
+  accept_now(scope, listener, Finish::TlsConn(config))
 }
 
 #[op(name = "TcpListener")]
@@ -710,7 +719,7 @@ impl Listener {
   }
 
   fn accept(&self, scope: &mut v8::PinScope) -> Result<Js, OpError> {
-    rejecting(scope, |scope| self.accept_now(scope))
+    rejecting(scope, |scope| accept_now(scope, &self.shared, Finish::Conn))
   }
 
   fn close(&self, scope: &mut v8::PinScope) -> Result<(), OpError> {
@@ -995,10 +1004,11 @@ fn check_transport(
   }
 }
 
-fn listen_op(
+/// Checks the address in `options` and binds it.
+pub(crate) fn bind_listener(
   scope: &mut v8::PinScope,
   options: v8::Local<v8::Value>,
-) -> Result<New<Listener>, OpError> {
+) -> Result<Arc<ListenerShared>, OpError> {
   check_transport(scope, options)?;
   let addr = crate::net::endpoint::read_endpoint(
     scope,
@@ -1010,16 +1020,21 @@ fn listen_op(
     OPTIONS_READ,
   )?;
   let reuse = crate::net::endpoint::reuse_flag(scope, options, OPTIONS_READ)?;
-  let shared = match if reuse {
+  match if reuse {
     bind_tcp_reuse(addr)
   } else {
     bind_tcp(addr)
   } {
-    Ok(shared) => shared,
-    Err(error) => {
-      return Err(crate::errors::io_exception(scope, &error, BIND));
-    }
-  };
+    Ok(shared) => Ok(shared),
+    Err(error) => Err(crate::errors::io_exception(scope, &error, BIND)),
+  }
+}
+
+fn listen_op(
+  scope: &mut v8::PinScope,
+  options: v8::Local<v8::Value>,
+) -> Result<New<Listener>, OpError> {
+  let shared = bind_listener(scope, options)?;
   Ok(New(Listener { shared }))
 }
 
@@ -1380,6 +1395,9 @@ fn apply<'s>(
       Ok(v8::Number::new(scope, count as f64).into())
     }
     (Finish::Conn, Deliver::Conn(parts)) => conn_value(scope, parts),
+    (Finish::TlsConn(config), Deliver::Conn(parts)) => {
+      crate::net::tls::server_conn_value(scope, parts, config)
+    }
     _ => Err(Fail::Read),
   }
 }
@@ -1482,7 +1500,7 @@ use crate::js::define_function as define_fn;
 
 /// The members of `TcpConn` and `TcpListener` that are written in script, as
 /// `Deno.Conn` and `Deno.Listener` have them.
-const SCRIPT: &str = r#"(function (yuzuko, TcpCtor, ListenerCtor, TlsCtor) {
+const SCRIPT: &str = r#"(function (yuzuko, TcpCtor, ListenerCtor, TlsCtor, TlsListenerCtor) {
   "use strict";
   const reflectApply = Reflect.apply;
   const defineProperty = Object.defineProperty;
@@ -1496,9 +1514,6 @@ const SCRIPT: &str = r#"(function (yuzuko, TcpCtor, ListenerCtor, TlsCtor) {
   const weakSet = WeakMap.prototype.set;
   const badResource = yuzuko.errors.BadResource.prototype;
   const interrupted = yuzuko.errors.Interrupted.prototype;
-  const listener = ListenerCtor.prototype;
-  const closeListener = listener.close;
-  const accept = listener.accept;
   const hasDispose = typeof Symbol.dispose === "symbol";
   function closed(error) {
     const prototype = getPrototype(error);
@@ -1629,34 +1644,43 @@ const SCRIPT: &str = r#"(function (yuzuko, TcpCtor, ListenerCtor, TlsCtor) {
   if (TlsCtor !== undefined) {
     extend(TlsCtor.prototype);
   }
-  if (hasDispose) {
-    method(listener, Symbol.dispose, function () {
-      quietly(closeListener, this);
-    });
-  }
+  // The members `TcpListener` and `TlsListener` share.
+  function listening(listener) {
+    const closeListener = listener.close;
+    const accept = listener.accept;
+    if (hasDispose) {
+      method(listener, Symbol.dispose, function () {
+        quietly(closeListener, this);
+      });
+    }
 
-  const iterator = {
-    async next() {
-      try {
-        return { value: await reflectApply(accept, this, []), done: false };
-      } catch (error) {
-        if (!closed(error)) {
-          throw error;
+    const iterator = {
+      async next() {
+        try {
+          return { value: await reflectApply(accept, this, []), done: false };
+        } catch (error) {
+          if (!closed(error)) {
+            throw error;
+          }
+          return { value: undefined, done: true };
         }
-        return { value: undefined, done: true };
-      }
-    },
-    async return(value) {
-      quietly(closeListener, this);
-      return { value, done: true };
-    },
-    [Symbol.asyncIterator]() {
-      return this;
-    },
-  };
-  method(listener, "next", iterator.next);
-  method(listener, "return", iterator.return);
-  method(listener, Symbol.asyncIterator, iterator[Symbol.asyncIterator]);
+      },
+      async return(value) {
+        quietly(closeListener, this);
+        return { value, done: true };
+      },
+      [Symbol.asyncIterator]() {
+        return this;
+      },
+    };
+    method(listener, "next", iterator.next);
+    method(listener, "return", iterator.return);
+    method(listener, Symbol.asyncIterator, iterator[Symbol.asyncIterator]);
+  }
+  listening(ListenerCtor.prototype);
+  if (TlsListenerCtor !== undefined) {
+    listening(TlsListenerCtor.prototype);
+  }
 })"#;
 
 /// Runs [`SCRIPT`]. It reads `Yuzuko.errors`, so it follows their install.
@@ -1664,7 +1688,7 @@ pub(crate) fn install_script(scope: &mut v8::PinScope) {
   let yuzuko = crate::namespace(scope, "Yuzuko");
   let global = scope.get_current_context().global(scope);
   let constructors: Vec<v8::Local<v8::Value>> =
-    ["TcpConn", "TcpListener", "TlsConn"]
+    ["TcpConn", "TcpListener", "TlsConn", "TlsListener"]
       .iter()
       .map(|name| {
         let key = v8::String::new(scope, name).unwrap();
@@ -1691,6 +1715,7 @@ pub(crate) fn install_script(scope: &mut v8::PinScope) {
         constructors[0],
         constructors[1],
         constructors[2],
+        constructors[3],
       ],
     )
     .expect("socket script");

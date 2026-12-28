@@ -836,3 +836,82 @@ console.log(lines.join("\n"));
     text(&output.stderr)
   );
 }
+
+#[test]
+fn listen_tls_accepts_connect_tls() {
+  let material = material();
+  let dir = scratch("listen-tls");
+  let script = r#"const enc = new TextEncoder();
+const dec = new TextDecoder();
+const listener = Yuzuko.listenTls({
+  hostname: "127.0.0.1",
+  port: 0,
+  cert: __CERT__,
+  key: __KEY__,
+  alpnProtocols: ["yz"],
+});
+// A client that never speaks does not hold up the next accept.
+const silent = await Yuzuko.connect({ port: listener.addr.port });
+const held = await listener.accept();
+const connecting = Yuzuko.connectTls({
+  hostname: "localhost",
+  port: listener.addr.port,
+  caCerts: [__CA__],
+  alpnProtocols: ["yz"],
+});
+const served = await listener.accept();
+const [client, info] = await Promise.all([connecting, served.handshake()]);
+const buffer = new Uint8Array(16);
+await client.write(enc.encode("ping"));
+const got = dec.decode(buffer.subarray(0, await served.read(buffer)));
+await served.write(enc.encode("pong"));
+const back = dec.decode(buffer.subarray(0, await client.read(buffer)));
+silent.close();
+const broken = await held.handshake()
+  .then(() => "done", (error) => error.name);
+let missing = "";
+try {
+  Yuzuko.listenTls({ port: 0 });
+} catch (error) {
+  missing = error.name;
+}
+for (const conn of [client, served, held]) conn.close();
+const rest = [];
+setTimeout(() => listener.close(), 10);
+for await (const conn of listener) rest.push(conn);
+Yuzuko.stdout.writeSync(enc.encode(JSON.stringify(
+  [info.alpnProtocol, got, back, broken, missing, rest.length],
+)));
+"#;
+  let chain: String = material
+    .chain
+    .iter()
+    .map(|der| pem("CERTIFICATE", der))
+    .collect();
+  let key = pem("PRIVATE KEY", material.key.secret_der());
+  let json = |text: &str| serde_json::to_string(text).unwrap();
+  let script = script
+    .replace("__CERT__", &json(&chain))
+    .replace("__KEY__", &json(&key))
+    .replace("__CA__", &json(&material.ca_pem));
+  fs::write(dir.join("main.ts"), script).unwrap();
+  let output = run(&dir, &["run", "--allow-net", "--no-prompt", "main.ts"]);
+  assert_eq!(
+    stdout_of(&output).trim(),
+    r#"["yz","ping","pong","UnexpectedEof","TypeError",0]"#
+  );
+}
+
+fn pem(label: &str, der: &[u8]) -> String {
+  use base64::Engine;
+  let body = base64::engine::general_purpose::STANDARD.encode(der);
+  let lines: Vec<_> = body
+    .as_bytes()
+    .chunks(64)
+    .map(|line| std::str::from_utf8(line).unwrap())
+    .collect();
+  format!(
+    "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+    lines.join("\n")
+  )
+}
