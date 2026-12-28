@@ -130,10 +130,11 @@ pub use navigator::{HostNotice, on_line, set_notice_handler};
 #[cfg(feature = "http")]
 pub use net::{bind_server, bind_server_with_datagram};
 pub use permissions::{
-  PermissionRules, PermissionSpec, authorize_url, check_env, check_env_all,
-  check_ffi, check_net, check_net_host, check_read, check_run, check_write,
-  check_write_all, grant_read, grant_write, install_permissions, numeric_ipv4,
-  open_fetch_file, retain_resolved_addresses, validate_permissions,
+  PermissionQuery, PermissionRules, PermissionSpec, PermissionStatusHooks,
+  authorize_url, check_env, check_env_all, check_ffi, check_net,
+  check_net_host, check_read, check_run, check_write, check_write_all,
+  grant_read, grant_write, install_permissions, numeric_ipv4, open_fetch_file,
+  retain_resolved_addresses, set_permission_status_hooks, validate_permissions,
 };
 pub use repl::run_repl;
 pub use runtime::{

@@ -14,6 +14,7 @@ mod idle;
 mod message;
 mod net;
 mod performance;
+mod permission_status;
 mod stream_transfer;
 mod timing;
 mod util;
@@ -109,6 +110,7 @@ fn install(scope: &mut v8::PinScope) {
   event::target::install(scope);
   geom::install(scope);
   performance::install(scope);
+  permission_status::install(scope);
   abort::install(scope);
   message::install(scope);
   file_reader::install(scope);
@@ -166,6 +168,7 @@ fn clear() {
   event::target::clear();
   message::clear();
   performance::clear();
+  permission_status::clear();
   event::report::clear();
   event::clear_is_trusted();
   worker::clear();

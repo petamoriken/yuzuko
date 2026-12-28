@@ -351,6 +351,15 @@ struct Gate {
 }
 
 impl Gate {
+  fn denies_something(&self) -> bool {
+    !(self.deny_paths.is_empty()
+      && self.session_deny_paths.is_empty()
+      && self.deny_nets.is_empty()
+      && self.session_deny_nets.is_empty()
+      && self.deny_names.is_empty()
+      && self.session_deny_names.is_empty())
+  }
+
   fn grants_every_path(&self) -> bool {
     (self.session_allow_all || (self.allow_all && !self.revoked))
       && self.deny_paths.is_empty()
@@ -3038,16 +3047,92 @@ struct PermissionDescriptor {
   detail: Detail,
 }
 
+/// What one `PermissionStatus` reports on.
+pub struct PermissionQuery(PermissionDescriptor);
+
+impl PermissionQuery {
+  /// The permission name of the descriptor.
+  pub fn name(&self) -> &'static str {
+    self.0.kind.name()
+  }
+
+  /// The state now, without asking, and whether a part of what a grant covers
+  /// is denied.
+  pub fn read(&self) -> (&'static str, bool) {
+    let PermissionDescriptor { kind, detail } = &self.0;
+    let state = match interact(*kind, detail, false) {
+      Ok(state) => state,
+      // The path can no longer be resolved.
+      Err(_) => return (State::Denied.as_str(), false),
+    };
+    (
+      state.as_str(),
+      state == State::Granted && partly_denied(*kind, detail),
+    )
+  }
+}
+
+fn partly_denied(kind: Kind, detail: &Detail) -> bool {
+  let guard = lock();
+  let Mode::Sandbox(sandbox) = &*guard else {
+    return false;
+  };
+  match detail {
+    Detail::Any => sandbox.gates[kind as usize].denies_something(),
+    Detail::Path(path) | Detail::Entry(path) | Detail::Tree(path) => {
+      path_candidates(path, PathLink::Follow)
+        .is_ok_and(|found| sandbox.descendant_denied(kind, &found.paths))
+    }
+    Detail::Net { .. } | Detail::Name(_) => false,
+  }
+}
+
+/// How `yuzuko_dom`, which has `EventTarget`, makes and updates the objects.
+#[derive(Clone, Copy)]
+pub struct PermissionStatusHooks {
+  pub create: for<'s> fn(
+    &mut v8::PinScope<'s, '_>,
+    PermissionQuery,
+    // What the call that made the object answered.
+    &'static str,
+  ) -> v8::Local<'s, v8::Object>,
+  /// A permission may have changed.
+  pub changed: fn(&mut v8::PinScope),
+}
+
+static STATUS_HOOKS: std::sync::OnceLock<PermissionStatusHooks> =
+  std::sync::OnceLock::new();
+
+pub fn set_permission_status_hooks(hooks: PermissionStatusHooks) {
+  let _ = STATUS_HOOKS.set(hooks);
+}
+
+fn status_object<'s>(
+  scope: &mut v8::PinScope<'s, '_>,
+  (desc, state): (PermissionDescriptor, State),
+) -> v8::Local<'s, v8::Object> {
+  let hooks = STATUS_HOOKS.get().expect("permission status hooks");
+  (hooks.create)(scope, PermissionQuery(desc), state.as_str())
+}
+
+fn changed(scope: &mut v8::PinScope) {
+  if let Some(hooks) = STATUS_HOOKS.get() {
+    (hooks.changed)(scope);
+  }
+}
+
 fn query(
   scope: &mut v8::PinScope,
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let Ok(state) = permission_state(scope, args.get(0), false) else {
-    return;
-  };
-  let object = state_object(scope, state);
-  ret.set(resolved(scope, object.into()));
+  match query_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(resolved(scope, object));
+    }
+    Err(error) => error.throw(scope),
+  }
 }
 
 fn query_sync(
@@ -3055,10 +3140,13 @@ fn query_sync(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let Ok(state) = permission_state(scope, args.get(0), false) else {
-    return;
-  };
-  ret.set(state_object(scope, state).into());
+  match query_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(object);
+    }
+    Err(error) => error.throw(scope),
+  }
 }
 
 fn request(
@@ -3066,11 +3154,13 @@ fn request(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let Ok(state) = permission_state(scope, args.get(0), true) else {
-    return;
-  };
-  let object = state_object(scope, state);
-  ret.set(resolved(scope, object.into()));
+  match request_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(resolved(scope, object));
+    }
+    Err(error) => error.throw(scope),
+  }
 }
 
 fn request_sync(
@@ -3078,30 +3168,12 @@ fn request_sync(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  let Ok(state) = permission_state(scope, args.get(0), true) else {
-    return;
-  };
-  ret.set(state_object(scope, state).into());
-}
-
-fn permission_state(
-  scope: &mut v8::PinScope,
-  value: v8::Local<v8::Value>,
-  prompt_now: bool,
-) -> Result<State, ()> {
-  let desc = match descriptor(scope, value) {
-    Ok(desc) => desc,
-    Err(error) => {
-      error.throw(scope);
-      return Err(());
+  match request_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(object);
     }
-  };
-  match interact(desc.kind, &desc.detail, prompt_now) {
-    Ok(state) => Ok(state),
-    Err(error) => {
-      error.throw(scope);
-      Err(())
-    }
+    Err(error) => error.throw(scope),
   }
 }
 
@@ -3110,12 +3182,10 @@ fn revoke(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match descriptor(scope, args.get(0))
-    .and_then(|desc| revoke_detail(desc.kind, &desc.detail))
-  {
-    Ok(state) => {
-      let object = state_object(scope, state);
-      ret.set(resolved(scope, object.into()));
+  match revoke_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(resolved(scope, object));
     }
     Err(error) => error.throw(scope),
   }
@@ -3126,12 +3196,43 @@ fn revoke_sync(
   args: v8::FunctionCallbackArguments,
   mut ret: v8::ReturnValue,
 ) {
-  match descriptor(scope, args.get(0))
-    .and_then(|desc| revoke_detail(desc.kind, &desc.detail))
-  {
-    Ok(state) => ret.set(state_object(scope, state).into()),
+  match revoke_descriptor(scope, args.get(0)) {
+    Ok(answer) => {
+      let object = status_object(scope, answer).into();
+      ret.set(object);
+    }
     Err(error) => error.throw(scope),
   }
+}
+
+fn query_descriptor(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<(PermissionDescriptor, State), OpError> {
+  let desc = descriptor(scope, value)?;
+  // A path that cannot be resolved throws here rather than reading denied.
+  let state = interact(desc.kind, &desc.detail, false)?;
+  Ok((desc, state))
+}
+
+fn request_descriptor(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<(PermissionDescriptor, State), OpError> {
+  let desc = descriptor(scope, value)?;
+  let state = interact(desc.kind, &desc.detail, true)?;
+  changed(scope);
+  Ok((desc, state))
+}
+
+fn revoke_descriptor(
+  scope: &mut v8::PinScope,
+  value: v8::Local<v8::Value>,
+) -> Result<(PermissionDescriptor, State), OpError> {
+  let desc = descriptor(scope, value)?;
+  let state = revoke_detail(desc.kind, &desc.detail)?;
+  changed(scope);
+  Ok((desc, state))
 }
 
 fn descriptor(
@@ -3233,18 +3334,6 @@ fn optional_string(
     OpError::type_("The permission descriptor could not be read.")
   })?;
   Ok(Some(text.to_rust_string_lossy(scope)))
-}
-
-fn state_object<'s>(
-  scope: &mut v8::PinScope<'s, '_>,
-  state: State,
-) -> v8::Local<'s, v8::Object> {
-  let object = v8::Object::new(scope);
-  let text = v8::String::new(scope, state.as_str()).unwrap();
-  let key = v8::String::new(scope, "state").unwrap();
-  let _ = object.create_data_property(scope, key.into(), text.into());
-  crate::js::freeze(scope, object);
-  object
 }
 
 fn resolved<'s>(

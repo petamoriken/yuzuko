@@ -217,6 +217,7 @@ const rows: Record<string, Create> = {
   OscillatorNode: () => audio().createOscillator(),
   PannerNode: () => audio().createPanner(),
   Path2D: () => new Path2D(),
+  PermissionStatus: async () => await Yuzuko.permissions.query({ name: "env" }),
   PerformanceObserver: () => new PerformanceObserver(() => {}),
   PeriodicWave: () =>
     audio().createPeriodicWave(

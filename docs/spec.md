@@ -611,9 +611,16 @@ When the current directory cannot be read while a path is resolved, the call thr
 
 ### Permission query and request methods
 
-`query(descriptor)` and `request(descriptor)` return a promise of `{ state }`. `querySync` and `requestSync` return that object. `state` is `"granted"`, `"denied"`, or `"prompt"`.
+`query(descriptor)` and `request(descriptor)` return a promise of a `PermissionStatus`. `querySync` and `requestSync` return that object. `PermissionStatus` is an `EventTarget` on `globalThis`, and its constructor throws `TypeError`.
 
-The returned object is frozen. Assigning `state` leaves the value unchanged. In strict mode that assignment throws `TypeError`. A classic script continues with the field unchanged.
+Its members are:
+
+- `name`, the permission name of the descriptor.
+- `state`, which is `"granted"`, `"denied"`, or `"prompt"`.
+- `partial`, which is `true` when the state is `"granted"` and a part of what the descriptor covers is denied.
+- `onchange`.
+
+Each call returns a new object, and `state` follows later changes. A `change` event is dispatched when `request` or `revoke` changes what an object reports. An object that nothing refers to is collected together with its listeners.
 
 `revoke(descriptor)` returns a promise of the state after the revoke. `revokeSync(descriptor)` returns that state. Each function has length 1. Calling one with `new` throws.
 

@@ -3936,3 +3936,39 @@ Yuzuko.test({
   assert!(stderr.contains("Can't escalate"), "{stderr}");
   assert!(stderr.contains("Test timed out after 10ms."), "{stderr}");
 }
+
+#[test]
+fn a_permission_status_follows_the_permission() {
+  let dir = scratch("status");
+  std::fs::write(
+    dir.join("main.js"),
+    r#"const read = await Yuzuko.permissions.query({ name: "read" });
+let changes = 0;
+read.onchange = () => changes++;
+console.log(read instanceof PermissionStatus, read instanceof EventTarget);
+console.log(read.name, read.state, read.partial, changes);
+Yuzuko.permissions.revokeSync({ name: "read" });
+console.log(read.state, read.partial, changes);
+// Without a prompt the request is denied, and nothing has changed.
+const env = Yuzuko.permissions.requestSync({ name: "env" });
+console.log(env.state, Yuzuko.permissions.querySync({ name: "env" }).state);
+"#,
+  )
+  .unwrap();
+  let output = run(
+    &dir,
+    &[
+      "run",
+      "--no-prompt",
+      "--allow-read",
+      "--deny-read=other",
+      "main.js",
+    ],
+  );
+  let stderr = String::from_utf8_lossy(&output.stderr);
+  assert_eq!(
+    String::from_utf8_lossy(&output.stdout),
+    "true true\nread granted true 0\nprompt false 1\ndenied prompt\n",
+    "{stderr}"
+  );
+}

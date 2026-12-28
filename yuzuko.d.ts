@@ -1016,6 +1016,7 @@ interface OnErrorEventHandlerNonNull {
     error?: Error,
   ): any;
 }
+type PermissionState = "denied" | "granted" | "prompt";
 type OscillatorType = "custom" | "sawtooth" | "sine" | "square" | "triangle";
 /**
  * The **`PeriodicWave`** interface defines a periodic waveform that can be used
@@ -4038,18 +4039,8 @@ declare namespace Yuzuko {
     command?: string;
   }
 
-  /**
-   * The result of {@link Permissions.query} or {@link Permissions.request}.
-   *
-   * This is a frozen plain object. `state` is `"granted"`, `"denied"`, or
-   * `"prompt"`. Assigning `state` leaves the value unchanged. In strict mode
-   * that assignment throws {@link TypeError}. A classic script continues
-   * with the field unchanged.
-   */
-  interface PermissionStatus {
-    /** Whether the descriptor is granted, denied, or still promptable. */
-    readonly state: PermissionState;
-  }
+  /** The result of {@link Permissions.query} or {@link Permissions.request}. */
+  type PermissionStatus = globalThis.PermissionStatus;
 
   /**
    * Process permissions for file, network, environment, subprocess, and
@@ -8068,6 +8059,62 @@ interface PerformanceObserverInit {
 interface PerformanceObserverCallback {
   (entries: PerformanceObserverEntryList, observer: PerformanceObserver): void;
 }
+
+interface PermissionStatusEventMap {
+  "change": Event;
+}
+
+/**
+ * The **`PermissionStatus`** interface of the Permissions API provides the state of an object and an event handler for monitoring changes to said state.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PermissionStatus)
+ */
+interface PermissionStatus extends EventTarget {
+  /**
+   * Whether the permission is granted while a part of what it covers is
+   * denied.
+   */
+  readonly partial: boolean;
+  /**
+   * The **`name`** read-only property of the PermissionStatus interface returns the name of a requested permission.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PermissionStatus/name)
+   */
+  readonly name: string;
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/PermissionStatus/change_event) */
+  onchange: ((this: PermissionStatus, ev: Event) => any) | null;
+  /**
+   * The **`state`** read-only property of the PermissionStatus interface returns the state of a requested permission. This property returns one of 'granted', 'denied', or 'prompt'.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/PermissionStatus/state)
+   */
+  readonly state: PermissionState;
+  addEventListener<K extends keyof PermissionStatusEventMap>(
+    type: K,
+    listener: (this: PermissionStatus, ev: PermissionStatusEventMap[K]) => any,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener<K extends keyof PermissionStatusEventMap>(
+    type: K,
+    listener: (this: PermissionStatus, ev: PermissionStatusEventMap[K]) => any,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ): void;
+}
+
+declare var PermissionStatus: {
+  prototype: PermissionStatus;
+  new(): PermissionStatus;
+};
 
 /**
  * The **`PerformanceEntry`** object encapsulates a single performance metric that is part of the browser's performance timeline.
