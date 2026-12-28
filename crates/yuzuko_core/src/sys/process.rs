@@ -14,6 +14,10 @@ use std::sync::{
 use crate::op::{OpException, throw_dom};
 
 static EXIT: AtomicI32 = AtomicI32::new(-1);
+/// `Yuzuko.exitCode`, the status of a process that ends without `exit`.
+static STATUS: AtomicI32 = AtomicI32::new(0);
+/// The entry module's URL, for `Yuzuko.mainModule`.
+static MAIN_MODULE: Mutex<Option<String>> = Mutex::new(None);
 static ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// `NO_COLOR` from process start. A later environment change does not refresh it.
 static NO_COLOR: OnceLock<bool> = OnceLock::new();
@@ -44,7 +48,16 @@ pub(crate) fn exit_code() -> Option<u8> {
   u8::try_from(EXIT.load(Ordering::SeqCst)).ok()
 }
 
+pub(crate) fn pending_status() -> u8 {
+  u8::try_from(STATUS.load(Ordering::SeqCst)).unwrap_or(0)
+}
+
+pub(crate) fn set_main_module(url: String) {
+  *lock(&MAIN_MODULE) = Some(url);
+}
+
 pub(crate) fn clear_exit() {
+  STATUS.store(0, Ordering::SeqCst);
   EXIT.store(-1, Ordering::SeqCst);
 }
 
@@ -132,6 +145,228 @@ pub(crate) fn install(scope: &mut v8::PinScope, yuzuko: v8::Local<v8::Object>) {
   yuzuko.set(scope, no_color_key.into(), no_color.into());
   define_fn(scope, yuzuko, "refTimer", 1, ref_timer);
   define_fn(scope, yuzuko, "unrefTimer", 1, unref_timer);
+  define_fn(scope, yuzuko, "inspect", 1, inspect);
+  define_fn(scope, yuzuko, "consoleSize", 0, console_size);
+  define_fn(scope, yuzuko, "cpuUsage", 0, cpu_usage);
+  let get = crate::op::function(scope, get_exit_code);
+  let set = crate::op::function(scope, set_exit_code);
+  define_accessor(scope, yuzuko, "exitCode", get, set.into());
+  let get = crate::op::function(scope, main_module);
+  let set = v8::undefined(scope);
+  define_accessor(scope, yuzuko, "mainModule", get, set.into());
+}
+
+fn define_accessor(
+  scope: &mut v8::PinScope,
+  target: v8::Local<v8::Object>,
+  name: &str,
+  get: v8::Local<v8::Function>,
+  set: v8::Local<v8::Value>,
+) {
+  let key = v8::String::new(scope, name).expect("accessor name");
+  let mut descriptor =
+    v8::PropertyDescriptor::new_from_get_set(get.into(), set);
+  descriptor.set_enumerable(true);
+  descriptor.set_configurable(true);
+  let _ = target.define_property(scope, key.into(), &descriptor);
+}
+
+fn get_exit_code(
+  scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  ret.set(v8::Integer::new(scope, i32::from(pending_status())).into());
+}
+
+fn set_exit_code(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  let value = args.get(0);
+  if !value.is_number() {
+    crate::js::throw_type(scope, EXIT_CODE);
+    return;
+  }
+  match exit_byte(scope, value) {
+    Ok(code) => STATUS.store(i32::from(code), Ordering::SeqCst),
+    Err(_) => {
+      if let Some(message) = v8::String::new(scope, EXIT_CODE) {
+        let error = v8::Exception::range_error(scope, message);
+        scope.throw_exception(error);
+      }
+    }
+  }
+}
+
+fn main_module(
+  scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let url = lock(&MAIN_MODULE).clone();
+  if let Some(url) = url.and_then(|url| v8::String::new(scope, &url)) {
+    ret.set(url.into());
+  }
+}
+
+/// `Deno.inspect` options that this formatter does not have.
+const UNSUPPORTED_OPTIONS: [&str; 11] = [
+  "breakLength",
+  "compact",
+  "depth",
+  "escapeSequences",
+  "getters",
+  "iterableLimit",
+  "showHidden",
+  "showProxy",
+  "sorted",
+  "strAbbreviateSize",
+  "trailingComma",
+];
+
+fn inspect(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let mut colors = false;
+  if let Ok(options) = v8::Local::<v8::Object>::try_from(args.get(1)) {
+    for name in UNSUPPORTED_OPTIONS {
+      let Some(key) = v8::String::new(scope, name) else {
+        return;
+      };
+      let Some(value) = options.get(scope, key.into()) else {
+        return;
+      };
+      if !value.is_undefined() {
+        let message = format!("Yuzuko.inspect does not support {name}.");
+        let error = crate::errors::construct(scope, "NotSupported", &message);
+        scope.throw_exception(error);
+        return;
+      }
+    }
+    let Some(key) = v8::String::new(scope, "colors") else {
+      return;
+    };
+    let Some(value) = options.get(scope, key.into()) else {
+      return;
+    };
+    colors = value.boolean_value(scope);
+  }
+  let Ok(text) =
+    crate::inspect::format_value_colored(scope, args.get(0), colors)
+  else {
+    return;
+  };
+  if let Some(text) = v8::String::new(scope, &text) {
+    ret.set(text.into());
+  }
+}
+
+/// The columns and rows of the first standard stream that is a terminal.
+fn terminal_size() -> Option<(u16, u16)> {
+  #[cfg(unix)]
+  {
+    for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO, libc::STDIN_FILENO] {
+      let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+      if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &raw mut size) } == 0 {
+        return Some((size.ws_col, size.ws_row));
+      }
+    }
+    None
+  }
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::System::Console::{
+      CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle,
+      STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for stream in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+      let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+      let handle = unsafe { GetStdHandle(stream) };
+      if unsafe { GetConsoleScreenBufferInfo(handle, &raw mut info) } != 0 {
+        let window = info.srWindow;
+        return Some((
+          u16::try_from(window.Right - window.Left + 1).unwrap_or(0),
+          u16::try_from(window.Bottom - window.Top + 1).unwrap_or(0),
+        ));
+      }
+    }
+    None
+  }
+  #[cfg(not(any(unix, windows)))]
+  None
+}
+
+fn console_size(
+  scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let Some((columns, rows)) = terminal_size() else {
+    let message = "Could not get console size: stdin, stdout, and stderr are not connected to a terminal";
+    if let Some(message) = v8::String::new(scope, message) {
+      let error = v8::Exception::error(scope, message);
+      scope.throw_exception(error);
+    }
+    return;
+  };
+  let size = v8::Object::new(scope);
+  set_bytes(scope, size, "columns", u64::from(columns));
+  set_bytes(scope, size, "rows", u64::from(rows));
+  ret.set(size.into());
+}
+
+/// The user and system time of this process, in microseconds.
+fn process_times() -> Option<(u64, u64)> {
+  #[cfg(unix)]
+  {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) } != 0 {
+      return None;
+    }
+    let micros = |time: libc::timeval| {
+      time.tv_sec as u64 * 1_000_000 + time.tv_usec as u64
+    };
+    Some((micros(usage.ru_utime), micros(usage.ru_stime)))
+  }
+  #[cfg(windows)]
+  {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{
+      GetCurrentProcess, GetProcessTimes,
+    };
+    let mut times: [FILETIME; 4] = unsafe { std::mem::zeroed() };
+    let [created, exited, kernel, user] = &mut times;
+    if unsafe {
+      GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user)
+    } == 0
+    {
+      return None;
+    }
+    // A `FILETIME` counts 100 nanoseconds.
+    let micros = |time: &FILETIME| {
+      (u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime))
+        / 10
+    };
+    Some((micros(user), micros(kernel)))
+  }
+  #[cfg(not(any(unix, windows)))]
+  None
+}
+
+fn cpu_usage(
+  scope: &mut v8::PinScope,
+  _args: v8::FunctionCallbackArguments,
+  mut ret: v8::ReturnValue,
+) {
+  let (user, system) = process_times().unwrap_or_default();
+  let usage = v8::Object::new(scope);
+  set_bytes(scope, usage, "user", user);
+  set_bytes(scope, usage, "system", system);
+  ret.set(usage.into());
 }
 
 fn install_args(scope: &mut v8::PinScope, yuzuko: v8::Local<v8::Object>) {
@@ -171,7 +406,11 @@ fn exit(
   args: v8::FunctionCallbackArguments,
   mut _ret: v8::ReturnValue,
 ) {
-  let Ok(code) = exit_byte(scope, args.get(0)) else {
+  let code = if args.get(0).is_undefined() {
+    pending_status()
+  } else if let Ok(code) = exit_byte(scope, args.get(0)) {
+    code
+  } else {
     crate::js::throw_type(scope, EXIT_CODE);
     return;
   };

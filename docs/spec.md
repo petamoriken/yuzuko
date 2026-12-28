@@ -230,7 +230,7 @@ A name from a feature that was not enabled is absent on the main realm and in a 
 - `AccessibleNode`, `ComputedAccessibleNode`, `WindowSurface.attachAccessibleRoot`, `WindowSurface.accessibleRoot`, and `Window.getComputedAccessibleNode` require `accessibility`. They are installed on the main realm only, are absent in a dedicated worker, and are not on `globalThis`.
 - `appVersion` and `autoUpdate` are on the main global only. See Build features.
 
-`Yuzuko.build`, `Yuzuko.args`, `Yuzuko.env`, `Yuzuko.cwd`, `Yuzuko.chdir`, `Yuzuko.exit`, `Yuzuko.execPath`, `Yuzuko.pid`, `Yuzuko.ppid`, `Yuzuko.version`, `Yuzuko.memoryUsage`, `Yuzuko.noColor`, `Yuzuko.refTimer`, `Yuzuko.unrefTimer`, and `Yuzuko.errors` are installed with the `Yuzuko` object in every build, including a build with no Cargo features. A dedicated worker has them. An AudioWorklet processor context does not receive the `Yuzuko` object.
+`Yuzuko.build`, `Yuzuko.args`, `Yuzuko.env`, `Yuzuko.cwd`, `Yuzuko.chdir`, `Yuzuko.exit`, `Yuzuko.execPath`, `Yuzuko.pid`, `Yuzuko.ppid`, `Yuzuko.version`, `Yuzuko.memoryUsage`, `Yuzuko.noColor`, `Yuzuko.refTimer`, `Yuzuko.unrefTimer`, `Yuzuko.inspect`, `Yuzuko.consoleSize`, `Yuzuko.cpuUsage`, `Yuzuko.exitCode`, `Yuzuko.mainModule`, and `Yuzuko.errors` are installed with the `Yuzuko` object in every build, including a build with no Cargo features. A dedicated worker has them. An AudioWorklet processor context does not receive the `Yuzuko` object.
 
 ### Error classes
 
@@ -529,6 +529,19 @@ Reading it does not require a permission, including env access.
 
 The REPL color policy in CLI still reads the live environment. It is a separate choice.
 
+### Process information
+
+These follow the Deno members of the same names.
+
+- `Yuzuko.mainModule` is the `file:` URL of the entry module, or `undefined` in the REPL.
+- `Yuzuko.inspect(value, options)` returns the text `console.log` would print for `value`. `options.colors` adds terminal colors, and any other option `Deno.inspect` has throws `NotSupported`.
+- `Yuzuko.consoleSize()` returns `{ columns, rows }` of the terminal on standard output, error, or input, and throws `Error` when none is a terminal.
+- `Yuzuko.cpuUsage()` returns `{ user, system }`, the processor time of the process in microseconds.
+
+With `child`, `Yuzuko.kill(pid, signo)` sends a signal, `"SIGTERM"` by default, to any process. It needs `run` granted as a whole. A process that does not exist throws `NotFound`, an unknown signal throws `TypeError`, and Windows has only `SIGKILL` and `SIGTERM`.
+
+`hostname`, `uid`, `gid`, `networkInterfaces`, `osRelease`, `osUptime`, `loadavg`, and `systemMemoryInfo` are absent. Deno guards them with a `sys` permission, which this runtime does not have.
+
 ### Timer referencing
 
 `Yuzuko.refTimer(id)` and `Yuzuko.unrefTimer(id)` take the number returned by `setTimeout` or `setInterval`. Both have length 1. Extra arguments are ignored. Calling either with `new` throws.
@@ -549,7 +562,9 @@ The timer of `AbortSignal.timeout(ms)` keeps the process alive only while the si
 
 ### Process exit
 
-`Yuzuko.exit(code)` ends the process with status `code` and does not return. An omitted or `undefined` code is 0. `-0` is 0.
+`Yuzuko.exit(code)` ends the process with status `code` and does not return. An omitted or `undefined` code is `Yuzuko.exitCode`. `-0` is 0.
+
+`Yuzuko.exitCode` is 0 until it is set, and is the status of a `yuzuko run` whose script ends by itself. It takes the numbers `exit` takes: another number throws `RangeError`, and another type throws `TypeError`, with the same message. `yuzuko test` does not use it.
 
 The code is a number primitive from 0 through 255 whose fractional part is 0. A boolean, a string, `null`, a `Number` object, `NaN`, a non-integer, or a number outside that range throws `TypeError` with `The exit code must be an integer from 0 through 255.` and the process stays alive. The function does not apply `ToNumber`.
 

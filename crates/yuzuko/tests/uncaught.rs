@@ -180,3 +180,42 @@ fn a_path_that_cannot_be_walked_keeps_its_error_when_all_is_granted() {
     "NotCapable\nFilesystemLoop\n"
   );
 }
+
+#[test]
+fn process_members_follow_deno() {
+  let dir = scratch("process");
+  std::fs::write(
+    dir.join("main.js"),
+    r#"const check = (ok, what) => { if (!ok) throw new Error(what); };
+const fails = (run, name) => {
+  try { run(); } catch (error) { check(error.name === name, error.name); return; }
+  throw new Error("expected " + name);
+};
+check(Yuzuko.mainModule === import.meta.url, Yuzuko.mainModule);
+check(Yuzuko.inspect("a") !== "" && Yuzuko.inspect({ b: 1 }).includes("b: 1"), "inspect");
+check(Yuzuko.inspect(1, { colors: true }).includes("\x1b["), "colors");
+fails(() => Yuzuko.inspect({}, { depth: 0 }), "NotSupported");
+const { user, system } = Yuzuko.cpuUsage();
+check(user > 0 && system >= 0, "cpu");
+fails(() => Yuzuko.consoleSize(), "Error");
+fails(() => Yuzuko.kill(999999999), "NotFound");
+fails(() => Yuzuko.kill(1, "SIGFOO"), "TypeError");
+fails(() => { Yuzuko.exitCode = 256; }, "RangeError");
+fails(() => { Yuzuko.exitCode = "1"; }, "TypeError");
+check(Yuzuko.exitCode === 0, "initial");
+Yuzuko.exitCode = 3;
+check(Yuzuko.exitCode === 3, "set");
+setTimeout(() => console.log("end"), 1);
+if (Yuzuko.args[0] === "exit") Yuzuko.exit();
+"#,
+  )
+  .unwrap();
+  for (args, printed) in [(&[][..], "end\n"), (&["exit"][..], "")] {
+    let mut command = vec!["run", "--allow-run", "main.js"];
+    command.extend_from_slice(args);
+    let output = run(&dir, &command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), printed, "{stderr}");
+  }
+}

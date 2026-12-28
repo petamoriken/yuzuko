@@ -256,7 +256,11 @@ pub fn run_file_sandboxed(
       })();
       match host::with_mut(|state| state.fatal_rejection.take()) {
         Some(message) => Err(RuntimeError::message(message)),
-        None => outcome,
+        // A script that ends by itself takes `Yuzuko.exitCode`.
+        None => match (outcome, crate::sys::process::pending_status()) {
+          (Ok(()), code) if code != 0 => Err(RuntimeError::exit(code)),
+          (outcome, _) => outcome,
+        },
       }
     },
   )

@@ -3666,6 +3666,57 @@ declare namespace Yuzuko {
    */
   function memoryUsage(): MemoryUsage;
 
+  /** The `file:` URL of the entry module. */
+  const mainModule: string;
+
+  /**
+   * The status of a `yuzuko run` whose script ends by itself, and of
+   * {@link exit} without a code.
+   *
+   * @defaultValue 0
+   * @throws {@link RangeError} When set to a number that is not an integer
+   * from 0 through 255.
+   * @throws {@link TypeError} When set to a value that is not a number.
+   */
+  let exitCode: number;
+
+  /** Options for {@link inspect}. */
+  interface InspectOptions {
+    /** Adds terminal colors. */
+    colors?: boolean;
+  }
+
+  /**
+   * The text `console.log` would print for `value`.
+   *
+   * @throws {@link errors.NotSupported} For another option `Deno.inspect` has.
+   */
+  function inspect(value: unknown, options?: InspectOptions): string;
+
+  /**
+   * The size of the terminal on standard output, error, or input.
+   *
+   * @throws {@link Error} When none of them is a terminal.
+   */
+  function consoleSize(): { columns: number; rows: number };
+
+  /** The processor time of this process, in microseconds. */
+  function cpuUsage(): { user: number; system: number };
+
+  /**
+   * Sends a signal to a process. Installed with {@link Command} when the
+   * runtime is built with `child`.
+   *
+   * @param signo - A signal name or number. Windows has `SIGKILL` and
+   * `SIGTERM`.
+   * @defaultValue `"SIGTERM"`
+   * @throws {@link TypeError} When `pid` is not an integer or the signal is
+   * unknown.
+   * @throws {@link errors.NotCapable} Without `run` granted as a whole.
+   * @throws {@link errors.NotFound} When no process has that `pid`.
+   */
+  function kill(pid: number, signo?: string | number): void;
+
   /**
    * Whether `NO_COLOR` was a non-empty value when the process started.
    *

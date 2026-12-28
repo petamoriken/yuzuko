@@ -300,6 +300,8 @@ pub(crate) fn install(scope: &mut v8::PinScope) {
   ChildProcess::install(scope);
   move_constructor(scope, "ChildProcess");
   install_script(scope);
+  let yuzuko = crate::namespace(scope, "Yuzuko");
+  crate::js::define_function(scope, yuzuko, "kill", 1, kill_process);
 }
 
 /// Lets go of the children of a realm that is ending. They keep running, as in
@@ -1089,6 +1091,31 @@ fn kill_child(
   if shared.done.load(Ordering::SeqCst) {
     return Err(OpError::type_(TERMINATED));
   }
+  let signal = signal_argument(scope, signo)?;
+  let pid = *lock(&shared.live);
+  let Some(pid) = pid else {
+    return Ok(());
+  };
+  #[cfg(unix)]
+  signal_pid_with(pid, signal);
+  #[cfg(not(unix))]
+  {
+    let () = signal;
+    signal_pid(pid);
+  }
+  Ok(())
+}
+
+#[cfg(unix)]
+type Signal = libc::c_int;
+#[cfg(not(unix))]
+type Signal = ();
+
+/// The signal a `kill` names. It defaults to `SIGTERM`.
+fn signal_argument(
+  scope: &mut v8::PinScope,
+  signo: Option<v8::Local<v8::Value>>,
+) -> Result<Signal, OpError> {
   let value = signo.filter(|value| !value.is_undefined());
   let (name, number) = match value {
     None => (Some("SIGTERM".to_string()), None),
@@ -1124,14 +1151,56 @@ fn kill_child(
       WINDOWS_CHILD,
     ));
   }
-  let pid = *lock(&shared.live);
-  let Some(pid) = pid else {
-    return Ok(());
-  };
-  #[cfg(unix)]
-  signal_pid_with(pid, signal);
   #[cfg(not(unix))]
-  signal_pid(pid);
+  let signal = ();
+  Ok(signal)
+}
+
+/// `Yuzuko.kill(pid, signo)`. It can reach any process, so it needs `run` as
+/// a whole, as in Deno.
+fn kill_process(
+  scope: &mut v8::PinScope,
+  args: v8::FunctionCallbackArguments,
+  _ret: v8::ReturnValue,
+) {
+  if let Err(error) = kill_pid(scope, &args) {
+    crate::op::OpException::throw(error, scope);
+  }
+}
+
+fn kill_pid(
+  scope: &mut v8::PinScope,
+  args: &v8::FunctionCallbackArguments,
+) -> Result<(), OpError> {
+  let pid = args.get(0);
+  let pid = pid
+    .is_int32()
+    .then(|| pid.int32_value(scope))
+    .flatten()
+    .ok_or_else(|| OpError::type_("The pid must be an integer."))?;
+  let signal = signal_argument(scope, Some(args.get(1)))?;
+  crate::permissions::check_run_all()?;
+  #[cfg(unix)]
+  if unsafe { libc::kill(pid, signal) } != 0 {
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+      return Err(crate::errors::exception(
+        scope,
+        "NotFound",
+        "The process was not found.",
+      ));
+    }
+    return Err(crate::errors::io_exception(
+      scope,
+      &error,
+      "The process could not be signalled.",
+    ));
+  }
+  #[cfg(not(unix))]
+  {
+    let () = signal;
+    signal_pid(pid.unsigned_abs());
+  }
   Ok(())
 }
 

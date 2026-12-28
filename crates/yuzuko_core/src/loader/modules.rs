@@ -2242,6 +2242,9 @@ fn graph_lock() -> std::sync::MutexGuard<'static, Option<GraphAllow>> {
 /// recorded. The walk matches [`module_graph`] and keeps files it could
 /// resolve when another edge cannot.
 pub(crate) fn note_program_entry(path: &Path) {
+  if let Ok(url) = file_url(path) {
+    crate::sys::process::set_main_module(url);
+  }
   if crate::permissions::permissions_are_open() {
     *graph_lock() = Some(GraphAllow::empty());
     return;

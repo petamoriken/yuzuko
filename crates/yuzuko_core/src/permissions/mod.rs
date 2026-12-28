@@ -1155,6 +1155,16 @@ pub fn check_env_all() -> Result<(), OpError> {
   Ok(())
 }
 
+/// `run` with no command names, as signalling another process needs.
+#[cfg(feature = "child")]
+pub(crate) fn check_run_all() -> Result<(), OpError> {
+  require(Kind::Run, &Detail::Any)?;
+  if !run_is_whole() {
+    return Err(denied(Kind::Run, &Detail::Any)?);
+  }
+  Ok(())
+}
+
 pub fn check_run(command: &str) -> Result<(), OpError> {
   require(Kind::Run, &Detail::Name(command.to_string()))
 }
