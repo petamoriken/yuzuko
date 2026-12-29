@@ -4,6 +4,7 @@
 pub(crate) mod idle;
 pub(crate) mod jobs;
 pub(crate) mod platform;
+pub mod scheduler;
 pub(crate) mod timers;
 
 /// The shorter of two waits. `None` waits without a limit.

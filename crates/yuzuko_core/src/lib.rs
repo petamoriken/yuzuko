@@ -5,6 +5,7 @@ extern crate self as yuzuko_core;
 pub mod base64;
 pub mod brand;
 mod clone;
+pub mod continuation;
 mod demux_file;
 mod errors;
 mod event_loop;
@@ -82,6 +83,7 @@ pub use event_loop::jobs::{
   Listen, enqueue, enqueue_preferred, listen, offload, pending as jobs_pending,
   set_listen_referenced, spawn,
 };
+pub use event_loop::scheduler;
 pub use event_loop::timers::{
   cancel_host, ref_host_timer, referenced_timeouts,
   schedule_animation_callback, schedule_callback, schedule_host,

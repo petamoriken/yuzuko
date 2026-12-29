@@ -33,7 +33,7 @@ A name from a feature that was not enabled is absent. An unimplemented method th
 
 These names are in every build.
 
-Events and tasks: `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`, `AbortController`, `AbortSignal`, `queueMicrotask`, `reportError`, and `structuredClone`.
+Events and tasks: `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`, `AbortController`, `AbortSignal`, `queueMicrotask`, `reportError`, and `structuredClone`. `scheduler.postTask`, `scheduler.yield`, `TaskController`, and `TaskSignal` schedule tasks by priority.
 
 Geometry: `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `DOMRectList`, `DOMMatrix`, and `DOMMatrixReadOnly`.
 

@@ -8,6 +8,7 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
+use yuzuko_core::continuation;
 use yuzuko_core::op::OpError;
 use yuzuko_core::{
   is_dedicated_worker, next_host_delay, note_test_error, performance_now_ms,
@@ -270,7 +271,15 @@ fn invoke(
   let global = yuzuko_core::global(scope);
   let receiver: v8::Local<v8::Value> = global.into();
   let arg: v8::Local<v8::Value> = deadline.into();
-  if function.call(scope, receiver, &[arg]).is_some() {
+  // `scheduler.yield()` in an idle callback continues at background priority.
+  let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
+  let background = v8::String::new(scope, "background")
+    .map_or(undefined, v8::Local::<v8::Value>::from);
+  let state = v8::Array::new_with_elements(scope, &[undefined, background]);
+  let previous = continuation::set_scheduling_state(scope, state.into());
+  let returned = function.call(scope, receiver, &[arg]).is_some();
+  continuation::restore(scope, previous);
+  if returned {
     return;
   }
   let Some(thrown) = scope.exception() else {

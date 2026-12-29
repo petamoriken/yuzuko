@@ -124,6 +124,7 @@ const ENROLLED: &[(&str, &[&str])] = &[
   ("workers", &["workers"]),
   ("webaudio", &["webaudio"]),
   ("requestidlecallback", &["requestidlecallback"]),
+  ("scheduler", &["scheduler"]),
   ("eventsource", &["eventsource"]),
   ("websockets", &["websockets"]),
   ("webtransport", &["webtransport"]),

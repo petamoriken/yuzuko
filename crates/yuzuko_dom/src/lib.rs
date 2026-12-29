@@ -1,5 +1,5 @@
 //! `EventTarget`, events, `DOMException`, DOM geometry, `AbortController`,
-//! `MessageChannel`, worker globals, `performance`, `FileReader`, idle and
+//! `scheduler`, `MessageChannel`, worker globals, `performance`, `FileReader`, idle and
 //! animation-frame callbacks, and the WebSocket, `EventSource`, XHR, and
 //! WebTransport classes.
 
@@ -15,6 +15,7 @@ mod message;
 mod net;
 mod performance;
 mod permission_status;
+mod scheduler;
 mod stream_transfer;
 mod timing;
 mod util;
@@ -113,6 +114,7 @@ fn install(scope: &mut v8::PinScope) {
   performance::install(scope);
   permission_status::install(scope);
   abort::install(scope);
+  scheduler::install(scope);
   message::install(scope);
   file_reader::install(scope);
   event::report::install(scope);
@@ -174,6 +176,7 @@ fn clear() {
   event::clear_is_trusted();
   worker::clear();
   idle::clear();
+  scheduler::clear();
   #[cfg(feature = "fetch")]
   net::event_source::clear();
   #[cfg(feature = "socket")]

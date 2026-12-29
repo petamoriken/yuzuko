@@ -96,6 +96,15 @@ const event = (name: string): Create => () => new scope[name]("leak");
 const rows: Record<string, Create> = {
   AbortController: () => new AbortController(),
   AbortSignal: () => AbortSignal.any([new AbortController().signal]),
+  TaskController: () => new scope.TaskController(),
+  TaskPriorityChangeEvent: () =>
+    new scope.TaskPriorityChangeEvent("leak", {
+      previousPriority: "background",
+    }),
+  TaskSignal: () =>
+    scope.TaskSignal.any([], {
+      priority: new scope.TaskController().signal,
+    }),
   AnalyserNode: () => audio().createAnalyser(),
   AudioBuffer: () => audio().createBuffer(1, 16, 8000),
   AudioBufferSourceNode: () => audio().createBufferSource(),
@@ -719,7 +728,8 @@ const skipped: Record<string, string> = {
   "only the host makes one": "MediaQueryListEvent",
   "one per realm, which keeps it":
     "CacheStorage Clipboard Crypto EventCounts FontFaceSet GPU Keyboard "
-    + "Navigator Performance Screen SubtleCrypto WakeLock WGSLLanguageFeatures",
+    + "Navigator Performance Scheduler Screen SubtleCrypto WakeLock "
+    + "WGSLLanguageFeatures",
   "never constructed on its own":
     "AudioNode AudioScheduledSourceNode BaseAudioContext GPUError "
     + "WebGLObject DedicatedWorkerGlobalScope WorkerGlobalScope",

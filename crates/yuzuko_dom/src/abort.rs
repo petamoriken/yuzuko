@@ -69,7 +69,30 @@ pub struct AbortSignal {
 }
 
 impl AbortSignal {
-  fn fresh() -> Self {
+  pub(crate) fn set_wrapper(
+    &self,
+    scope: &mut v8::PinScope,
+    object: v8::Local<v8::Object>,
+  ) {
+    *self.wrapper.borrow_mut() = Some(traced(scope, object));
+  }
+
+  pub(crate) fn wrapper<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::Object>> {
+    self
+      .wrapper
+      .borrow()
+      .as_ref()
+      .and_then(|reference| traced_local(scope, reference))
+  }
+
+  pub(crate) fn listens_for(&self, type_name: &str) -> bool {
+    self.base.listens_for(type_name)
+  }
+
+  pub(crate) fn fresh() -> Self {
     Self {
       base: EventTarget::new(),
       aborted: Cell::new(false),
@@ -177,6 +200,28 @@ impl AbortSignal {
 #[derive(yuzuko_macros::Collected)]
 pub struct AbortController {
   signal: RefCell<Option<v8::TracedReference<v8::Object>>>,
+}
+
+impl AbortController {
+  pub(crate) fn with_signal(
+    scope: &mut v8::PinScope,
+    signal: v8::Local<v8::Object>,
+  ) -> Self {
+    Self {
+      signal: RefCell::new(Some(traced(scope, signal))),
+    }
+  }
+
+  pub(crate) fn signal_object<'s>(
+    &self,
+    scope: &mut v8::PinScope<'s, '_>,
+  ) -> Option<v8::Local<'s, v8::Object>> {
+    self
+      .signal
+      .borrow()
+      .as_ref()
+      .and_then(|reference| traced_local(scope, reference))
+  }
 }
 
 #[op(inspect = ["signal"])]
@@ -508,7 +553,7 @@ fn start_timeout(
     milliseconds / 1000.0
   });
   let weak = v8::Weak::new(scope, signal);
-  let captured = scope.get_continuation_preserved_embedder_data();
+  let captured = yuzuko_core::continuation::without_scheduling(scope);
   let captured = v8::Global::new(scope, captured);
   let timer = yuzuko_core::schedule_host(delay, move |scope| {
     let Some(signal) = weak.to_local(scope) else {
@@ -587,7 +632,7 @@ fn adopt<'s>(
   object
 }
 
-fn follow_signals(
+pub(crate) fn follow_signals(
   scope: &mut v8::PinScope,
   signal: v8::Local<v8::Object>,
   signals: v8::Local<v8::Value>,
@@ -911,7 +956,7 @@ fn dispatch_abort(scope: &mut v8::PinScope, signal: v8::Local<v8::Object>) {
   let _ = target::dispatch(scope, signal, event);
 }
 
-fn signal_reason<'s>(
+pub(crate) fn signal_reason<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   source: v8::Local<v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {

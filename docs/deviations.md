@@ -45,6 +45,12 @@ There is no `document`, DOM tree, or `HTMLCanvasElement`. Drawing uses `Offscree
 - There is no document, so a hidden window does not throttle idle periods.
 - An idle period waits while the next timer, host task, or window frame is under 5ms away.
 
+### Scheduled task order
+
+- The specification leaves the choice between task sources to the implementation. A `user-blocking` task and a `user-visible` continuation run before due timers.
+- After 32 such tasks in a row, one timer, host task, or job runs before the next one. A higher priority therefore does not strictly run first.
+- A due window frame runs before the next queued task, whatever its priority.
+
 ### `navigator.userAgent`
 
 `Yuzuko/<version>`

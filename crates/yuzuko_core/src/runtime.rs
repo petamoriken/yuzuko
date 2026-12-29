@@ -565,6 +565,7 @@ fn quiesce_for_reload(scope: &mut v8::PinScope) {
   #[cfg(feature = "ffi")]
   crate::sys::ffi::clear();
   crate::event_loop::jobs::clear();
+  crate::event_loop::scheduler::clear();
   host::with_mut(|state| {
     state.unhandled.clear();
     state.deferred_rejections.clear();
@@ -1744,6 +1745,9 @@ fn pump_until(
     if crate::event_loop::idle::poll_idle_timeout(scope) {
       continue;
     }
+    if crate::event_loop::scheduler::run_before_timers(scope) {
+      continue;
+    }
     if let Some(timer) = crate::event_loop::timers::poll_due() {
       crate::event_loop::timers::fire(scope, timer);
       continue;
@@ -1789,6 +1793,9 @@ fn pump_until(
     if !host::is_dedicated_worker() && drive_loop(scope) {
       continue;
     }
+    if crate::event_loop::scheduler::run_next(scope) {
+      continue;
+    }
     if crate::event_loop::idle::poll_idle_period(scope) {
       continue;
     }
@@ -1802,6 +1809,7 @@ fn pump_until(
       && !interest.keep_alive
       && !workers
       && !crate::event_loop::idle::idle_has_pending()
+      && !crate::event_loop::scheduler::has_pending()
     {
       // The worker pushes this inbox before it stores `alive = false`.
       // `keeps_alive` already observed that store, so the push is visible.
@@ -1885,6 +1893,7 @@ pub(crate) fn poll_repl(
   }
   let _ = crate::worker::drain_inbound(scope);
   let _ = crate::event_loop::idle::poll_idle_timeout(scope);
+  let _ = crate::event_loop::scheduler::run_before_timers(scope);
   if let Some(timer) = crate::event_loop::timers::poll_due() {
     crate::event_loop::timers::fire(scope, timer);
   }
@@ -1916,6 +1925,10 @@ pub(crate) fn poll_repl(
   if exiting() {
     return Some(std::time::Duration::ZERO);
   }
+  let _ = crate::event_loop::scheduler::run_next(scope);
+  if exiting() {
+    return Some(std::time::Duration::ZERO);
+  }
   let _ = crate::event_loop::idle::poll_idle_period(scope);
   scope.perform_microtask_checkpoint();
   if exiting() {
@@ -1929,7 +1942,7 @@ fn repl_wait() -> Option<std::time::Duration> {
   // One playback quantum is one host job. The 16 ms cap is for a live loop
   // that has nothing ready yet, such as a listen the device has not fired.
   // Sleeping while a job is already queued lets the ring play out as silence.
-  if queue.job_ready() {
+  if queue.job_ready() || crate::event_loop::scheduler::has_pending() {
     return Some(std::time::Duration::ZERO);
   }
   let interest = if host::is_dedicated_worker() {
@@ -2002,6 +2015,7 @@ fn due_timers_should_run(keep_alive: bool, workers: bool) -> bool {
     || keep_alive
     || workers
     || crate::event_loop::idle::idle_has_pending()
+    || crate::event_loop::scheduler::has_pending()
     || crate::worker::inbound_ready()
 }
 
@@ -2043,6 +2057,12 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
   } else {
     loop_interest()
   };
+  // A due window frame is not held back by scheduled tasks.
+  if firing.next_wait != Some(std::time::Duration::ZERO)
+    && crate::event_loop::scheduler::run_before_timers(scope)
+  {
+    return true;
+  }
   if due_timers_should_run(
     firing.keep_alive,
     crate::worker::keeps_alive(host::agent_id()),
@@ -2076,6 +2096,9 @@ pub(crate) fn pump_once(scope: &mut v8::PinScope<'_, '_>) -> bool {
     return false;
   }
   if !host::is_dedicated_worker() && drive_loop(scope) {
+    return true;
+  }
+  if crate::event_loop::scheduler::run_next(scope) {
     return true;
   }
   if crate::event_loop::idle::poll_idle_period(scope) {
@@ -2383,6 +2406,7 @@ fn teardown_realm() {
   #[cfg(feature = "ffi")]
   crate::sys::ffi::clear();
   crate::event_loop::jobs::clear();
+  crate::event_loop::scheduler::clear();
   crate::extensions::cleanup();
 }
 

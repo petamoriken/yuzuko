@@ -275,7 +275,7 @@ pub fn flush_scope(scope: &mut v8::PinScope) {
 
 /// Reads `traceId` and `spanId` from the continuation, skipping interceptors.
 pub fn read_context(scope: &mut v8::PinScope) -> Option<TraceLink> {
-  let value = scope.get_continuation_preserved_embedder_data();
+  let value = crate::continuation::context(scope);
   let Ok(object) = v8::Local::<v8::Object>::try_from(value) else {
     return None;
   };
@@ -304,7 +304,7 @@ pub fn publish_context(scope: &mut v8::PinScope, link: &TraceLink) {
   define_data_bool(scope, object, "sampled", link.sampled);
   define_data_bool(scope, object, "recording", link.recording);
   define_data_string(scope, object, "tracestate", &link.tracestate);
-  scope.set_continuation_preserved_embedder_data(object.into());
+  crate::continuation::set_context(scope, object.into());
 }
 
 fn string_field(

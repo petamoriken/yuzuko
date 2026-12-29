@@ -155,6 +155,7 @@ These names are compiled into every build. They are not Cargo features.
 
 - `Event`, `EventTarget`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `DOMException`
 - `AbortController`, `AbortSignal`
+- `scheduler`, `Scheduler`, `TaskController`, `TaskSignal`, `TaskPriorityChangeEvent`
 - `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `DOMRectList`, `DOMMatrix`, and `DOMMatrixReadOnly`
 - `atob`, `btoa`, `setTimeout`, `clearTimeout`, `setInterval`, `clearInterval`, `setImmediate`, `clearImmediate`, `queueMicrotask`, `reportError`, `structuredClone`, `postMessage`, `performance`, `console`, `crossOriginIsolated`, `navigator.userAgent`, `navigator.language`, `navigator.languages`, `navigator.hardwareConcurrency`
 - `TextEncoder`, `TextDecoder`, `URL`, `URLSearchParams`, `URLPattern`, `Blob`, `File`
@@ -1102,6 +1103,20 @@ An idle period is at most 50ms. It also ends at the next timer or the next windo
 When a positive `timeout` expires, the callback runs even without an idle period: `didTimeout` is true and `timeRemaining()` is 0. A callback scheduled during an idle period runs in a later period, and that later period does not start until the current deadline.
 
 Dedicated workers do not have these functions. A thrown callback is reported on `globalThis`.
+
+### Prioritized task scheduling
+
+The main global and a dedicated worker have `scheduler.postTask()`, `scheduler.yield()`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent`, as [Prioritized Task Scheduling](https://wicg.github.io/scheduling-apis/) defines them. Each realm has its own queue. An `AudioWorklet` processor realm does not have these names.
+
+The event loop picks a queued task by its priority:
+
+- A `user-blocking` task and a `user-visible` continuation run before due timers and other tasks.
+- A `user-visible` task and the due timers run in the order they became ready, and the task takes turns with completed host work.
+- A `background` task runs when nothing else is ready, and before an idle callback.
+
+A window frame that is due runs before the next queued task. After 32 urgent tasks in a row, one turn goes to the rest of the loop, so a task that keeps yielding does not stop timers or host work.
+
+`yield()` inherits the priority and the abort signal of the `postTask` callback it was reached from, including across `await`. In an idle callback it continues at `background` priority. A timer callback inherits neither.
 
 ### Dialog labels
 

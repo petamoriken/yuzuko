@@ -137,6 +137,19 @@ pub fn due_ids() -> Vec<i32> {
   })
 }
 
+/// When the longest-waiting due timer became due.
+pub(crate) fn oldest_due() -> Option<Instant> {
+  let now = Instant::now();
+  host::with(|state| {
+    state
+      .timers
+      .iter()
+      .map(|timer| timer.when)
+      .filter(|when| *when <= now)
+      .min()
+  })
+}
+
 /// Removes one due timer whose id is in `allow`.
 pub fn poll_due_in(allow: &[i32]) -> Option<Timer> {
   take_due(|id| allow.contains(&id))
@@ -502,10 +515,8 @@ pub fn schedule_animation_callback(
 fn capture_continuation(
   scope: &mut v8::PinScope,
 ) -> Option<v8::Global<v8::Value>> {
-  Some(v8::Global::new(
-    scope,
-    scope.get_continuation_preserved_embedder_data(),
-  ))
+  let value = crate::continuation::without_scheduling(scope);
+  Some(v8::Global::new(scope, value))
 }
 
 fn enqueue_function(

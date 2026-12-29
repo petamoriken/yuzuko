@@ -1601,7 +1601,7 @@ fn active_context<'s>(
   if !ENABLED.with(Cell::get) {
     return root_context(scope).ok_or(Pending);
   }
-  let raw = scope.get_continuation_preserved_embedder_data();
+  let raw = yuzuko_core::continuation::context(scope);
   if raw.is_null_or_undefined() {
     return root_context(scope).ok_or(Pending);
   }
@@ -1818,7 +1818,7 @@ fn root_context<'s>(
 }
 
 fn enter<'s>(
-  scope: &v8::PinScope<'s, '_>,
+  scope: &mut v8::PinScope<'s, '_>,
   context: v8::Local<v8::Value>,
   function: v8::Local<v8::Function>,
   this_arg: v8::Local<v8::Value>,
@@ -1831,14 +1831,14 @@ fn enter<'s>(
     Ok(truthy) => truthy,
     Err(Pending) => return None,
   };
-  let previous = scope.get_continuation_preserved_embedder_data();
-  if truthy {
-    scope.set_continuation_preserved_embedder_data(context);
+  let next = if truthy {
+    context
   } else {
-    scope.set_continuation_preserved_embedder_data(v8::undefined(scope).into());
-  }
+    v8::undefined(scope).into()
+  };
+  let previous = yuzuko_core::continuation::set_context(scope, next);
   let result = function.call(scope, this_arg, call_args);
-  scope.set_continuation_preserved_embedder_data(previous);
+  yuzuko_core::continuation::restore(scope, previous);
   result
 }
 

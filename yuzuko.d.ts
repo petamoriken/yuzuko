@@ -11397,6 +11397,159 @@ declare var AbortController: {
   new(): AbortController;
 };
 
+type TaskPriority = "background" | "user-blocking" | "user-visible";
+
+interface SchedulerPostTaskCallback<T = any> {
+  (): T | PromiseLike<T>;
+}
+
+interface SchedulerPostTaskOptions {
+  delay?: number;
+  priority?: TaskPriority;
+  signal?: AbortSignal;
+}
+
+/**
+ * The **`Scheduler`** interface of the Prioritized Task Scheduling API provides methods for scheduling prioritized tasks.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Scheduler)
+ */
+interface Scheduler {
+  /**
+   * The **`postTask()`** method of the Scheduler interface is used for adding tasks to be scheduled according to their priority.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Scheduler/postTask)
+   *
+   * A `"user-blocking"` task runs before due timers, and a `"background"` task
+   * runs when nothing else is ready. A `"user-visible"` task and the due timers
+   * run in the order they became ready.
+   */
+  postTask<T = any>(
+    callback: SchedulerPostTaskCallback<T>,
+    options?: SchedulerPostTaskOptions,
+  ): Promise<T>;
+  /**
+   * The **`yield()`** method of the Scheduler interface is used for yielding to the main thread during a task and continuing execution later, with the continuation scheduled as a prioritized task (see the Prioritized Task Scheduling API for more information). This allows long-running work to be broken up so the browser stays responsive.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/Scheduler/yield)
+   */
+  yield(): Promise<void>;
+}
+
+declare var Scheduler: {
+  prototype: Scheduler;
+  new(): Scheduler;
+};
+
+/** [MDN Reference](https://developer.mozilla.org/docs/Web/API/Window/scheduler) */
+declare var scheduler: Scheduler;
+
+interface TaskControllerInit {
+  priority?: TaskPriority;
+}
+
+/**
+ * The **`TaskController`** interface of the Prioritized Task Scheduling API represents a controller object that can be used to both abort and change the priority of one or more prioritized tasks. If there is no need to change task priorities, then AbortController can be used instead.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskController)
+ */
+interface TaskController extends AbortController {
+  /**
+   * The **`setPriority()`** method of the TaskController interface can be called to set a new priority for this controller's signal. If a prioritized task is configured to use the signal, this will also change the task priority.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskController/setPriority)
+   */
+  setPriority(priority: TaskPriority): void;
+}
+
+declare var TaskController: {
+  prototype: TaskController;
+  new(init?: TaskControllerInit): TaskController;
+};
+
+interface TaskPriorityChangeEventInit extends EventInit {
+  previousPriority: TaskPriority;
+}
+
+/**
+ * The **`TaskPriorityChangeEvent`** is the interface for the prioritychange event.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskPriorityChangeEvent)
+ */
+interface TaskPriorityChangeEvent extends Event {
+  /**
+   * The **`previousPriority`** read-only property of the TaskPriorityChangeEvent interface returns the priority of the corresponding TaskSignal before it was changed and this prioritychange event was emitted.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskPriorityChangeEvent/previousPriority)
+   */
+  readonly previousPriority: TaskPriority;
+}
+
+declare var TaskPriorityChangeEvent: {
+  prototype: TaskPriorityChangeEvent;
+  new(
+    type: string,
+    priorityChangeEventInitDict: TaskPriorityChangeEventInit,
+  ): TaskPriorityChangeEvent;
+};
+
+interface TaskSignalAnyInit {
+  priority?: TaskPriority | TaskSignal;
+}
+
+interface TaskSignalEventMap extends AbortSignalEventMap {
+  "prioritychange": TaskPriorityChangeEvent;
+}
+
+/**
+ * The **`TaskSignal`** interface of the Prioritized Task Scheduling API represents a signal object that allows you to communicate with a prioritized task, and abort it or change the priority (if required) via a TaskController object.
+ *
+ * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskSignal)
+ */
+interface TaskSignal extends AbortSignal {
+  /** [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskSignal/prioritychange_event) */
+  onprioritychange:
+    | ((this: TaskSignal, ev: TaskPriorityChangeEvent) => any)
+    | null;
+  /**
+   * The read-only **`priority`** property of the TaskSignal interface indicates the signal priority.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskSignal/priority)
+   */
+  readonly priority: TaskPriority;
+  addEventListener<K extends keyof TaskSignalEventMap>(
+    type: K,
+    listener: (this: TaskSignal, ev: TaskSignalEventMap[K]) => any,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener<K extends keyof TaskSignalEventMap>(
+    type: K,
+    listener: (this: TaskSignal, ev: TaskSignalEventMap[K]) => any,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ): void;
+}
+
+declare var TaskSignal: {
+  prototype: TaskSignal;
+  new(): TaskSignal;
+  /**
+   * The **`TaskSignal.any()`** static method takes an iterable of AbortSignal objects and returns a TaskSignal. The returned task signal is aborted when any of the abort signals is aborted.
+   *
+   * [MDN Reference](https://developer.mozilla.org/docs/Web/API/TaskSignal/any_static)
+   */
+  any(signals: AbortSignal[], init?: TaskSignalAnyInit): TaskSignal;
+};
+
 /**
  * [MDN Reference](https://developer.mozilla.org/docs/Web/API/MessageEvent/MessageEvent)
  */

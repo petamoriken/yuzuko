@@ -350,6 +350,16 @@ fn abort_memory() {
 }
 
 #[test]
+fn scheduler() {
+  run(Suite {
+    file: "scheduler/post_task_test.ts",
+    flags: &["-A", "--expose-gc"],
+    env: &[],
+    passed: 7,
+  });
+}
+
+#[test]
 #[cfg(feature = "audio")]
 fn audio_running_context() {
   run(Suite {

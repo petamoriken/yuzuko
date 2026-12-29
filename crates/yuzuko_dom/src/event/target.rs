@@ -348,6 +348,9 @@ fn write_event_handler(
   if type_name == "abort" {
     abort::sync_observers(scope, object);
   }
+  if type_name == "prioritychange" {
+    crate::scheduler::sync_observers(scope, object);
+  }
   crate::message::note_message_handler(scope, object, &type_name);
 }
 
@@ -481,6 +484,9 @@ pub(crate) fn remove_listener(
       .remove_callback(scope, type_name, callback, capture);
     if type_name == "abort" {
       abort::sync_observers(scope, target);
+    }
+    if type_name == "prioritychange" {
+      crate::scheduler::sync_observers(scope, target);
     }
     if type_name == "message" || type_name == "messageerror" {
       crate::message::note_port_listeners(scope, target);
@@ -642,6 +648,9 @@ fn attach(
     }
     if type_name == "abort" {
       abort::sync_observers(scope, target);
+    }
+    if type_name == "prioritychange" {
+      crate::scheduler::sync_observers(scope, target);
     }
     if type_name == "message" || type_name == "messageerror" {
       crate::message::note_port_listeners(scope, target);
@@ -896,6 +905,9 @@ pub(crate) fn remove_listener_id(
     };
     match removed.as_deref() {
       Some("abort") => abort::sync_observers(scope, target),
+      Some("prioritychange") => {
+        crate::scheduler::sync_observers(scope, target);
+      }
       Some("message" | "messageerror") => {
         crate::message::note_port_listeners(scope, target);
       }

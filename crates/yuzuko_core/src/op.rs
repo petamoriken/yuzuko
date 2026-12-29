@@ -743,7 +743,11 @@ where
   let raw =
     unsafe { marker.as_ref() } as *const HostObject<Marker> as *const u8;
   let id = unsafe { raw.cast::<std::any::TypeId>().read() };
-  if id != std::any::TypeId::of::<T>() {
+  // A subclass whose `base` field is `T` has the layout of a `T` up to the
+  // end of that field, and cppgc traces the object by its own type.
+  if id != std::any::TypeId::of::<T>()
+    && base_offset(id, std::any::TypeId::of::<T>()) != Some(0)
+  {
     return None;
   }
   unsafe { v8::Object::unwrap::<HOST_TAG, HostObject<T>>(scope, object) }
