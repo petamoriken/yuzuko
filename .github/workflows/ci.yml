@@ -304,6 +304,9 @@ jobs:
       - name: WPT
         if: matrix.suite == 'wpt'
         shell: bash
+        env:
+          # Names each file before it runs, so a crash of the process shows it.
+          YUZUKO_WPT_PROGRESS: '1'
         run: |
           set -euo pipefail
           cargo test -p yuzuko --test wpt --no-run

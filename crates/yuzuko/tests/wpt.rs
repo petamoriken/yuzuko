@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -272,6 +273,10 @@ fn wpt_expectations_match() {
           .get(&case.key)
           .is_some_and(|expect| noted_on(&expect.flaky, host));
       let attempts = if flaky { FLAKY_ATTEMPTS } else { 1 };
+      if env_flag("YUZUKO_WPT_PROGRESS") {
+        // libtest captures `eprintln!`, and an abort loses the capture.
+        let _ = writeln!(std::io::stderr(), "running {}", case.key);
+      }
       let mut outcome = execute(&suite, case, &mut session, &shared);
       if env_flag("YUZUKO_WPT_VERBOSE") {
         eprintln!("{} {}", case.key, summarize(&outcome));
