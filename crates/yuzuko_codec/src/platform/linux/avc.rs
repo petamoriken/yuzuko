@@ -95,7 +95,7 @@ pub fn open_avc(
     sets,
   })
   .map(|session| Session {
-    kind: Kind::Avc(session),
+    kind: Kind::Avc(Box::new(session)),
   })
 }
 

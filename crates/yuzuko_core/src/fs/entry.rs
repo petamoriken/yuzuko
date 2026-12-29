@@ -9,7 +9,9 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use super::error::FsError;
 use super::io::{host_denial, host_error};
@@ -17,18 +19,20 @@ use super::io::{host_denial, host_error};
 /// An opened parent directory whose real path joined with `name` passed the
 /// write check.
 pub(super) struct Parent {
-  /// On Windows the open handle keeps the directory from being renamed.
-  #[cfg_attr(windows, allow(dead_code))]
+  #[cfg(not(windows))]
   dir: File,
-  /// Windows names the entry by this final path while `dir` is open.
-  #[cfg_attr(not(windows), allow(dead_code))]
+  /// The open handle keeps the directory from being renamed.
+  #[cfg(windows)]
+  _dir: File,
+  /// Windows names the entry by this final path while `_dir` is open.
+  #[cfg(windows)]
   real: PathBuf,
   name: OsString,
 }
 
 impl Parent {
+  #[cfg(windows)]
   /// The checked path of the entry.
-  #[cfg_attr(not(windows), allow(dead_code))]
   pub(super) fn real_path(&self) -> PathBuf {
     self.real.join(&self.name)
   }
@@ -98,7 +102,11 @@ pub(super) fn open_parent(
     .map_err(|_| host_denial(true, requested))?;
   permit_entry(requested, &real.join(name), need)?;
   Ok(Parent {
+    #[cfg(not(windows))]
     dir,
+    #[cfg(windows)]
+    _dir: dir,
+    #[cfg(windows)]
     real,
     name: name.to_os_string(),
   })

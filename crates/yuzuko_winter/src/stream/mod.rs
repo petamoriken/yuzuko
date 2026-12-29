@@ -376,7 +376,7 @@ enum Token {
   PipeAction(u64),
   PipeSignal(u64),
   BodyRead(u64),
-  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+  #[cfg(feature = "fetch")]
   BodyWait(u64),
   CodecError(u64),
 }
@@ -405,7 +405,6 @@ impl Hasher for IdHasher {
 type IdMap<V> = HashMap<u64, V, BuildHasherDefault<IdHasher>>;
 type IdSet = HashSet<u64, BuildHasherDefault<IdHasher>>;
 
-#[cfg_attr(not(feature = "fetch"), allow(unused_imports))]
 pub(crate) use gc::Pin;
 
 impl Token {
@@ -437,8 +436,9 @@ impl Token {
       | Token::PipeAction(id)
       | Token::PipeSignal(id)
       | Token::BodyRead(id)
-      | Token::BodyWait(id)
       | Token::CodecError(id) => id,
+      #[cfg(feature = "fetch")]
+      Token::BodyWait(id) => id,
     }
   }
 }
@@ -856,9 +856,9 @@ pub fn stream_from_source(
   stream_from_bytes(scope, bytes)
 }
 
+#[cfg(feature = "fetch")]
 /// The source of a file stream that nothing has read, for a caller that
 /// reads it itself. The stream is left disturbed and closed.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn take_file_source(
   scope: &mut v8::PinScope,
   id: u64,
@@ -903,13 +903,14 @@ pub(crate) fn text_stream_from_file(
   object
 }
 
+#[cfg(feature = "fetch")]
 /// Releases the producer of a push byte stream.
 pub(crate) type StopProducer = Box<dyn FnOnce()>;
 
+#[cfg(feature = "fetch")]
 /// A push byte stream the host fills. `start` starts the producer of the
 /// stream it is given, and returns what releases that producer. The release
 /// runs once, when the stream is canceled or errored.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn open_byte_stream(
   scope: &mut v8::PinScope,
   start: impl FnOnce(u64) -> StopProducer,
@@ -921,8 +922,8 @@ pub(crate) fn open_byte_stream(
   object
 }
 
+#[cfg(feature = "fetch")]
 /// A byte stream with no bytes and no producer, already closed.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn closed_byte_stream(
   scope: &mut v8::PinScope,
 ) -> v8::Global<v8::Object> {
@@ -933,7 +934,7 @@ pub(crate) fn closed_byte_stream(
   object
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn byte_stream_id(
   scope: &mut v8::PinScope,
   object: &v8::Global<v8::Object>,
@@ -941,7 +942,6 @@ pub(crate) fn byte_stream_id(
   stream_id_of(scope, object).unwrap_or(0)
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn byte_stream_open(id: u64) -> bool {
   READS.with(|slot| {
     slot.borrow().get(&id).is_some_and(|state| {
@@ -950,7 +950,7 @@ pub(crate) fn byte_stream_open(id: u64) -> bool {
   })
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn push_byte_chunk(
   scope: &mut v8::PinScope,
   id: u64,
@@ -966,26 +966,26 @@ pub(crate) fn push_byte_chunk(
   enqueue_chunk(scope, id, view.into(), Some(1.0)).is_ok()
 }
 
+#[cfg(feature = "fetch")]
 /// Bytes queued in a push byte stream and not read yet.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn byte_stream_queued(id: u64) -> usize {
   byte_stream::queued_bytes(id)
 }
 
+#[cfg(feature = "fetch")]
 /// Runs `resume` once, when a reader wants more bytes from the push byte
 /// stream `id` or the stream is canceled. Replaces an earlier registration.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn resume_byte_stream(id: u64, resume: impl FnOnce() + 'static) {
   byte_stream::resume_on_pull(id, Box::new(resume));
 }
 
+#[cfg(feature = "fetch")]
 /// Replaces the release of a producer that was started again.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn stop_byte_stream(id: u64, stop: StopProducer) {
   byte_stream::stop_on_cancel(id, stop);
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn finish_byte_stream(scope: &mut v8::PinScope, id: u64) {
   if byte_stream::is_byte(id) {
     byte_stream::finish(scope, id);
@@ -994,7 +994,7 @@ pub(crate) fn finish_byte_stream(scope: &mut v8::PinScope, id: u64) {
   let _ = close_stream(scope, id);
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn error_byte_stream(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1011,7 +1011,7 @@ pub(crate) fn error_byte_stream(
   let _ = error_stream(scope, id, error);
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn stream_error(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1025,7 +1025,7 @@ pub(crate) fn stream_error(
   })
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn cancel_stream_object(
   scope: &mut v8::PinScope,
   object: &v8::Global<v8::Object>,
@@ -1090,9 +1090,9 @@ pub(crate) fn tee_pair(
   Ok((branch_a, branch_b))
 }
 
+#[cfg(feature = "fetch")]
 /// UTF-8 text stream for `textStream()`. Buffered bodies become one string
 /// chunk. An open body is decoded when its bytes arrive.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn text_stream_from_body(
   scope: &mut v8::PinScope,
   body: v8::Local<v8::Object>,
@@ -1143,7 +1143,6 @@ pub(crate) fn stream_from_text(
   object
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 fn open_value_stream(
   scope: &mut v8::PinScope,
 ) -> (u64, v8::Global<v8::Object>) {
@@ -1197,7 +1196,7 @@ fn wrap_stream(scope: &mut v8::PinScope, id: u64) -> v8::Global<v8::Object> {
   v8::Global::new(scope, object)
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub fn stream_id_of(
   scope: &mut v8::PinScope,
   object: &v8::Global<v8::Object>,
@@ -1205,7 +1204,7 @@ pub fn stream_id_of(
   readable_object_id(scope, object).ok()
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub fn is_disturbed(id: u64) -> bool {
   if id == 0 {
     return false;
@@ -1213,7 +1212,6 @@ pub fn is_disturbed(id: u64) -> bool {
   READS.with(|slot| slot.borrow().get(&id).is_some_and(|state| state.disturbed))
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn is_locked(id: u64) -> bool {
   if id == 0 {
     return false;
@@ -1226,15 +1224,15 @@ pub fn is_locked(id: u64) -> bool {
   })
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub enum StreamBody {
   Ready(Vec<u8>),
   Pending(v8::Global<v8::Promise>),
 }
 
+#[cfg(feature = "fetch")]
 /// Copies a body that is already complete. An open stream is read until it
 /// closes so later chunks are not discarded.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn read_stream_bytes(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1274,7 +1272,7 @@ pub fn read_stream_bytes(
   Ok(StreamBody::Pending(start_body_read(scope, id)?))
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 fn start_body_read(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1382,7 +1380,7 @@ fn finish_body(
   let _ = release_reader(scope, reader);
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub fn when_stream_bytes(
   scope: &mut v8::PinScope,
   promise: v8::Global<v8::Promise>,
@@ -1395,6 +1393,7 @@ pub fn when_stream_bytes(
   let _ = watch_promise(scope, local.into(), Token::BodyWait(id));
 }
 
+#[cfg(feature = "fetch")]
 fn body_on_wait(
   scope: &mut v8::PinScope,
   id: u64,
@@ -1420,7 +1419,7 @@ fn body_on_wait(
   }
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub fn consume_buffered(
   scope: &mut v8::PinScope,
   id: u64,
@@ -6792,6 +6791,7 @@ fn resume(
     Token::PipeAction(id) => pipe_on_action(scope, id, result),
     Token::PipeSignal(id) => pipe_on_signal(scope, id, result),
     Token::BodyRead(id) => body_on_read(scope, id, result),
+    #[cfg(feature = "fetch")]
     Token::BodyWait(id) => body_on_wait(scope, id, result),
     Token::CodecError(id) => {
       let error = type_error(scope, "The compressed data is not valid");

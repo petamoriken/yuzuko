@@ -612,7 +612,7 @@ pub(super) fn open_window(id: u64) -> Option<u64> {
   window_of(&lock(), id, false)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn connected_window(id: u64) -> Option<u64> {
   window_of(&lock(), id, true)
 }

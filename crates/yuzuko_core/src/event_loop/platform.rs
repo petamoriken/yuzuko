@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +35,7 @@ pub struct TaskQueue {
   ready: Mutex<ReadyQueue>,
   delayed: Mutex<Vec<Delayed>>,
   cvar: Condvar,
+  #[cfg(test)]
   waits: AtomicUsize,
   /// Wakes a host event loop that is blocked outside this condvar.
   waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -65,6 +67,7 @@ impl TaskQueue {
       }),
       delayed: Mutex::new(Vec::new()),
       cvar: Condvar::new(),
+      #[cfg(test)]
       waits: AtomicUsize::new(0),
       waker: Mutex::new(None),
       io_waker: Mutex::new(None),
@@ -258,8 +261,8 @@ impl TaskQueue {
     Some(delayed.swap_remove(pos).task)
   }
 
+  #[cfg(test)]
   /// Times the event loop blocked in [`Self::wait`] waiting for a task.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub fn wait_count(&self) -> usize {
     self.waits.load(Ordering::SeqCst)
   }
@@ -327,6 +330,7 @@ impl TaskQueue {
       ready.poked = false;
       return;
     }
+    #[cfg(test)]
     self.waits.fetch_add(1, Ordering::SeqCst);
     let mut ready = match timeout {
       Some(duration) => {

@@ -121,7 +121,7 @@ pub fn open_av1(
   setup.context = context;
   setup.release = false;
   Ok(Session {
-    kind: Kind::Av1(Av1Session {
+    kind: Kind::Av1(Box::new(Av1Session {
       display,
       config,
       context,
@@ -132,7 +132,7 @@ pub fn open_av1(
       coded_height: height,
       refs: [None; 8],
       ten_bit: depth == 10,
-    }),
+    })),
   })
 }
 

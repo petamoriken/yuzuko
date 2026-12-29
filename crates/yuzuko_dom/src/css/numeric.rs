@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 #![allow(clippy::wrong_self_convention)]
 
 //! CSS math functions and the numeric types they resolve.
@@ -10,7 +9,6 @@
 
 use std::fmt;
 use std::ops;
-use std::rc::Rc;
 
 use cssparser::BasicParseErrorKind;
 use cssparser::ParseErrorKind;
@@ -393,61 +391,6 @@ impl LengthUnit {
       _ => return None,
     })
   }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Cm => "cm",
-      Self::Mm => "mm",
-      Self::Q => "q",
-      Self::In => "in",
-      Self::Pc => "pc",
-      Self::Pt => "pt",
-      Self::Px => "px",
-      Self::Em => "em",
-      Self::Cap => "cap",
-      Self::Ch => "ch",
-      Self::Ex => "ex",
-      Self::Ic => "ic",
-      Self::Lh => "lh",
-      Self::Rem => "rem",
-      Self::Rcap => "rcap",
-      Self::Rch => "rch",
-      Self::Rex => "rex",
-      Self::Ric => "ric",
-      Self::Rlh => "rlh",
-      Self::Vw => "vw",
-      Self::Vh => "vh",
-      Self::Vi => "vi",
-      Self::Vb => "vb",
-      Self::Vmin => "vmin",
-      Self::Vmax => "vmax",
-      Self::Svw => "svw",
-      Self::Svh => "svh",
-      Self::Svi => "svi",
-      Self::Svb => "svb",
-      Self::Svmin => "svmin",
-      Self::Svmax => "svmax",
-      Self::Lvw => "lvw",
-      Self::Lvh => "lvh",
-      Self::Lvi => "lvi",
-      Self::Lvb => "lvb",
-      Self::Lvmin => "lvmin",
-      Self::Lvmax => "lvmax",
-      Self::Dvw => "dvw",
-      Self::Dvh => "dvh",
-      Self::Dvi => "dvi",
-      Self::Dvb => "dvb",
-      Self::Dvmin => "dvmin",
-      Self::Dvmax => "dvmax",
-      Self::Cqw => "cqw",
-      Self::Cqh => "cqh",
-      Self::Cqi => "cqi",
-      Self::Cqb => "cqb",
-      Self::Cqmin => "cqmin",
-      Self::Cqmax => "cqmax",
-      Self::Percent => "%",
-    }
-  }
 }
 
 impl Length {
@@ -514,11 +457,6 @@ impl Length {
       }
     }
   }
-
-  pub fn to_css_string(&self) -> String {
-    // Format as f32 to avoid cssparser f32→f64 widening noise.
-    format!("{}{}", self.value as f32, self.unit.to_css_str())
-  }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -558,23 +496,9 @@ impl AngleUnit {
       _ => return None,
     })
   }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Deg => "deg",
-      Self::Grad => "grad",
-      Self::Rad => "rad",
-      Self::Turn => "turn",
-    }
-  }
 }
 
 impl Angle {
-  #[inline]
-  pub(crate) fn zero() -> Self {
-    Self::from_degrees(0.0)
-  }
-
   #[inline]
   fn from_degrees(value: f64) -> Self {
     Self {
@@ -625,13 +549,6 @@ impl TimeUnit {
       _ => return None,
     })
   }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::S => "s",
-      Self::Ms => "ms",
-    }
-  }
 }
 
 impl Time {
@@ -679,13 +596,6 @@ impl FrequencyUnit {
       "khz" => Self::Khz,
       _ => return None,
     })
-  }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Hz => "hz",
-      Self::Khz => "khz",
-    }
   }
 }
 
@@ -737,14 +647,6 @@ impl ResolutionUnit {
       "dppx" | "x" => Self::Dppx,
       _ => return None,
     })
-  }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Dpi => "dpi",
-      Self::Dpcm => "dpcm",
-      Self::Dppx => "dppx",
-    }
   }
 }
 
@@ -1116,11 +1018,6 @@ pub struct ChannelKeywords {
 }
 
 impl ChannelKeywords {
-  #[inline]
-  pub fn new(entries: [Option<(&'static str, f64)>; 4]) -> Self {
-    Self { entries }
-  }
-
   #[inline]
   fn get(&self, ident: &str) -> Option<f64> {
     self.entries.iter().flatten().find_map(|(name, value)| {
@@ -1675,25 +1572,6 @@ impl NumericAccumulator {
     self.expect_operand_of(Dimension::NUMBER)
   }
 
-  /// The value as specified, keeping the symbolic form so relative units resolve
-  /// when it is used. This is [`Self::expect_numeric`]'s counterpart.
-  fn into_specified(self) -> Result<SpecifiedNumericValue, CssError> {
-    match self {
-      // `<zero>` is a unit-less `<length>` or `<angle>`. Only the former is
-      // ever retained, so it takes that reading rather than staying `0`.
-      Self::Numeric(NumericValue::Zero) => Ok(SpecifiedNumericValue::zero()),
-      // Any other top-level literal needs no folding, and never reaches `Math`,
-      // which only exists inside a math function.
-      Self::Numeric(value) => Ok(SpecifiedNumericValue::literal(value)),
-      Self::Math(math) => {
-        let numeric_type = math
-          .dimension
-          .numeric_type()
-          .ok_or(CssError::InvalidDimension)?;
-        Ok(SpecifiedNumericValue::new(numeric_type, math.into_node()))
-      }
-    }
-  }
   fn parse_additive_expression<'i>(
     input: &mut Parser<'i>,
     state: &mut ParseState,
@@ -1957,14 +1835,6 @@ impl NumericValue {
   }
 
   #[inline]
-  pub fn expect_percent(self) -> Result<f64, CssError> {
-    match self {
-      NumericValue::Percent(percent) => Ok(percent),
-      _ => Err(CssError::UnexpectedNumericType),
-    }
-  }
-
-  #[inline]
   pub fn expect_number_or_percent(self) -> Result<f64, CssError> {
     match self {
       NumericValue::Zero => Ok(0.0),
@@ -2005,55 +1875,8 @@ impl NumericValue {
     }
   }
 
-  #[inline]
-  pub fn expect_time(self) -> Result<Time, CssError> {
-    match self {
-      NumericValue::Time(time) => Ok(time),
-      _ => Err(CssError::UnexpectedNumericType),
-    }
-  }
-
-  #[inline]
-  pub fn expect_frequency(self) -> Result<Frequency, CssError> {
-    match self {
-      NumericValue::Frequency(frequency) => Ok(frequency),
-      _ => Err(CssError::UnexpectedNumericType),
-    }
-  }
-
-  #[inline]
-  pub fn expect_resolution(self) -> Result<Resolution, CssError> {
-    match self {
-      NumericValue::Resolution(resolution) => Ok(resolution),
-      _ => Err(CssError::UnexpectedNumericType),
-    }
-  }
-
-  #[inline]
-  pub fn expect_flex(self) -> Result<f64, CssError> {
-    match self {
-      NumericValue::Flex(flex) => Ok(flex),
-      _ => Err(CssError::UnexpectedNumericType),
-    }
-  }
-
   // A calculation tree's leaves are numeric literals, so these are the
   // operations `CalcNode` needs of one.
-
-  /// The type this literal has. `<zero>` counts as a `<number>`; only
-  /// `NumericAccumulator::into_specified` reads it as a `<length>`.
-  fn numeric_type(&self) -> NumericType {
-    match self {
-      Self::Zero | Self::Number(_) => NumericType::Number,
-      Self::Percent(_) => NumericType::Percent,
-      Self::Length(_) => NumericType::Length,
-      Self::Angle(_) => NumericType::Angle,
-      Self::Time(_) => NumericType::Time,
-      Self::Frequency(_) => NumericType::Frequency,
-      Self::Resolution(_) => NumericType::Resolution,
-      Self::Flex(_) => NumericType::Flex,
-    }
-  }
 
   /// Applies `f` to the number as written, keeping the unit, so `abs(-1pt)`
   /// stays `1pt`.
@@ -2087,20 +1910,6 @@ impl NumericValue {
     }
   }
 
-  /// The number as written, which is what decides how a sum term serializes.
-  #[inline]
-  fn raw_value(&self) -> f64 {
-    match self {
-      Self::Zero => 0.0,
-      Self::Number(value) | Self::Percent(value) | Self::Flex(value) => *value,
-      Self::Length(length) => length.value,
-      Self::Angle(angle) => angle.value,
-      Self::Time(time) => time.value,
-      Self::Frequency(frequency) => frequency.value,
-      Self::Resolution(resolution) => resolution.value,
-    }
-  }
-
   #[inline]
   fn scaled(&self, factor: f64) -> Self {
     self.map_value(|value| value * factor)
@@ -2109,62 +1918,6 @@ impl NumericValue {
   #[inline]
   fn abs(&self) -> Self {
     self.map_value(f64::abs)
-  }
-
-  /// The value in the canonical unit of its dimension.
-  fn resolve(&self, resolution: &LengthResolution) -> f64 {
-    match self {
-      Self::Zero => 0.0,
-      Self::Number(value) | Self::Percent(value) | Self::Flex(value) => *value,
-      Self::Length(length) => length.resolve_to_pixels(resolution),
-      Self::Angle(angle) => angle.to_degrees(),
-      Self::Time(time) => time.to_seconds(),
-      Self::Frequency(frequency) => frequency.to_hertz(),
-      Self::Resolution(resolution) => resolution.to_dot_per_pixels(),
-    }
-  }
-
-  /// Sort key for a sum term. `""` puts `<number>` first.
-  /// https://www.w3.org/TR/css-values-4/#sort-a-calculations-children
-  fn sort_unit(&self) -> &'static str {
-    match self {
-      Self::Zero | Self::Number(_) => "",
-      Self::Percent(_) => "%",
-      Self::Length(length) => length.unit.to_css_str(),
-      Self::Angle(angle) => angle.unit.to_css_str(),
-      Self::Time(time) => time.unit.to_css_str(),
-      Self::Frequency(frequency) => frequency.unit.to_css_str(),
-      Self::Resolution(resolution) => resolution.unit.to_css_str(),
-      Self::Flex(_) => "fr",
-    }
-  }
-
-  fn to_css_string(&self) -> String {
-    // Format as f32 to avoid cssparser f32→f64 widening noise.
-    match self {
-      Self::Zero => "0".to_string(),
-      Self::Number(value) => format!("{}", *value as f32),
-      // A percentage stores its unit value, so the literal is 100x that.
-      Self::Percent(value) => format!("{}%", (*value * 100.0) as f32),
-      Self::Length(length) => length.to_css_string(),
-      Self::Angle(angle) => {
-        format!("{}{}", angle.value as f32, angle.unit.to_css_str())
-      }
-      Self::Time(time) => {
-        format!("{}{}", time.value as f32, time.unit.to_css_str())
-      }
-      Self::Frequency(frequency) => {
-        format!("{}{}", frequency.value as f32, frequency.unit.to_css_str())
-      }
-      Self::Resolution(resolution) => {
-        format!(
-          "{}{}",
-          resolution.value as f32,
-          resolution.unit.to_css_str()
-        )
-      }
-      Self::Flex(value) => format!("{}fr", *value as f32),
-    }
   }
 }
 
@@ -2183,14 +1936,6 @@ impl TrigFunction {
       Self::Sin => radians.sin(),
       Self::Cos => radians.cos(),
       Self::Tan => radians.tan(),
-    }
-  }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Sin => "sin",
-      Self::Cos => "cos",
-      Self::Tan => "tan",
     }
   }
 }
@@ -2213,14 +1958,6 @@ impl InverseTrigFunction {
       Self::Atan => value.atan(),
     }
     .to_degrees()
-  }
-
-  fn to_css_str(self) -> &'static str {
-    match self {
-      Self::Asin => "asin",
-      Self::Acos => "acos",
-      Self::Atan => "atan",
-    }
   }
 }
 
@@ -2416,266 +2153,6 @@ impl CalcNode {
       Self::Atan2 { y, x } => y.is_relative_length() || x.is_relative_length(),
     }
   }
-
-  fn resolve(&self, resolution: &LengthResolution) -> f64 {
-    let resolve = |node: &Self| node.resolve(resolution);
-    match self {
-      Self::Leaf(leaf) => leaf.resolve(resolution),
-      Self::Sum(terms) => terms.iter().map(resolve).sum(),
-      Self::Product(terms) => terms.iter().map(resolve).product(),
-      Self::Invert(value) => 1.0 / resolve(value),
-      Self::Negate(value) => -resolve(value),
-      Self::Min(terms) => {
-        terms.iter().map(resolve).fold(f64::INFINITY, minimum)
-      }
-      Self::Max(terms) => {
-        terms.iter().map(resolve).fold(f64::NEG_INFINITY, maximum)
-      }
-      Self::Clamp { min, value, max } => {
-        let low = min.as_deref().map_or(f64::NEG_INFINITY, resolve);
-        let high = max.as_deref().map_or(f64::INFINITY, resolve);
-        maximum(low, minimum(resolve(value), high))
-      }
-      Self::Round {
-        strategy,
-        value,
-        interval,
-      } => round_to_interval(*strategy, resolve(value), resolve(interval)),
-      Self::Mod { dividend, divisor } => {
-        resolve(dividend).rem_euclid(resolve(divisor))
-      }
-      Self::Rem { dividend, divisor } => resolve(dividend) % resolve(divisor),
-      Self::Abs(value) => resolve(value).abs(),
-      Self::Sign(value) => sign(resolve(value)),
-      Self::Hypot(terms) => {
-        hypot(&terms.iter().map(resolve).collect::<Vec<_>>())
-      }
-      Self::Sqrt(value) => resolve(value).sqrt(),
-      Self::Pow { base, exponent } => resolve(base).powf(resolve(exponent)),
-      Self::Log { value, base } => match base {
-        Some(base) => resolve(value).log(resolve(base)),
-        None => resolve(value).ln(),
-      },
-      Self::Exp(value) => resolve(value).exp(),
-      Self::Trig {
-        function,
-        degrees,
-        value,
-      } => {
-        let value = resolve(value);
-        function.apply(if *degrees { value.to_radians() } else { value })
-      }
-      Self::InverseTrig { function, value } => function.apply(resolve(value)),
-      Self::Atan2 { y, x } => resolve(y).atan2(resolve(x)).to_degrees(),
-    }
-  }
-
-  /// Sort unit for a term. Non-literals keep authored order.
-  /// https://www.w3.org/TR/css-values-4/#sort-a-calculations-children
-  #[inline]
-  fn sort_unit(&self) -> Option<&'static str> {
-    match self {
-      Self::Leaf(leaf) => Some(leaf.sort_unit()),
-      _ => None,
-    }
-  }
-
-  /// Serializes the node without the outer `calc()` wrapper.
-  fn serialize(&self) -> String {
-    match self {
-      Self::Leaf(leaf) => leaf.to_css_string(),
-      Self::Sum(terms) => {
-        // Only a sum's children are sorted; a product keeps its authored order.
-        // https://www.w3.org/TR/css-values-4/#sort-a-calculations-children
-        let mut sorted = terms.iter().collect::<Vec<_>>();
-        sorted.sort_by(|a, b| match (a.sort_unit(), b.sort_unit()) {
-          (Some(a), Some(b)) => a.cmp(b),
-          (Some(_), None) => std::cmp::Ordering::Less,
-          (None, Some(_)) => std::cmp::Ordering::Greater,
-          (None, None) => std::cmp::Ordering::Equal,
-        });
-        let mut out = String::new();
-        for (index, term) in sorted.iter().enumerate() {
-          // A negated term reads as a subtraction, as CSSOM serializes it.
-          match term {
-            Self::Leaf(leaf) if leaf.raw_value() < 0.0 && index > 0 => {
-              out.push_str(" - ");
-              out.push_str(&leaf.scaled(-1.0).to_css_string());
-              continue;
-            }
-            Self::Negate(value) if index > 0 => {
-              out.push_str(" - ");
-              out.push_str(&value.serialize());
-              continue;
-            }
-            _ => {}
-          }
-          if index > 0 {
-            out.push_str(" + ");
-          }
-          out.push_str(&term.serialize());
-        }
-        out
-      }
-      Self::Product(terms) => {
-        let mut out = String::new();
-        for (index, term) in terms.iter().enumerate() {
-          // A reciprocal factor reads as a division, as CSSOM serializes it.
-          match term {
-            Self::Invert(value) if index > 0 => {
-              out.push_str(" / ");
-              out.push_str(&value.serialize());
-              continue;
-            }
-            _ => {}
-          }
-          if index > 0 {
-            out.push_str(" * ");
-          }
-          out.push_str(&term.serialize());
-        }
-        out
-      }
-      Self::Invert(value) => format!("1 / {}", value.serialize()),
-      Self::Negate(value) => format!("-1 * {}", value.serialize()),
-      Self::Min(terms) => format!("min({})", serialize_list(terms)),
-      Self::Max(terms) => format!("max({})", serialize_list(terms)),
-      Self::Clamp { min, value, max } => {
-        let min = min.as_ref().map_or("none".to_string(), |m| m.serialize());
-        let max = max.as_ref().map_or("none".to_string(), |m| m.serialize());
-        format!("clamp({min}, {}, {max})", value.serialize())
-      }
-      Self::Round {
-        strategy,
-        value,
-        interval,
-      } => {
-        let value = value.serialize();
-        let interval = interval.serialize();
-        match strategy {
-          RoundStrategy::Nearest => format!("round({value}, {interval})"),
-          RoundStrategy::Up => format!("round(up, {value}, {interval})"),
-          RoundStrategy::Down => format!("round(down, {value}, {interval})"),
-          RoundStrategy::ToZero => {
-            format!("round(to-zero, {value}, {interval})")
-          }
-        }
-      }
-      Self::Mod { dividend, divisor } => {
-        format!("mod({}, {})", dividend.serialize(), divisor.serialize())
-      }
-      Self::Rem { dividend, divisor } => {
-        format!("rem({}, {})", dividend.serialize(), divisor.serialize())
-      }
-      Self::Abs(value) => format!("abs({})", value.serialize()),
-      Self::Sign(value) => format!("sign({})", value.serialize()),
-      Self::Hypot(terms) => format!("hypot({})", serialize_list(terms)),
-      Self::Sqrt(value) => format!("sqrt({})", value.serialize()),
-      Self::Pow { base, exponent } => {
-        format!("pow({}, {})", base.serialize(), exponent.serialize())
-      }
-      Self::Log { value, base } => match base {
-        Some(base) => {
-          format!("log({}, {})", value.serialize(), base.serialize())
-        }
-        None => format!("log({})", value.serialize()),
-      },
-      Self::Exp(value) => format!("exp({})", value.serialize()),
-      Self::Trig {
-        function, value, ..
-      } => {
-        format!("{}({})", function.to_css_str(), value.serialize())
-      }
-      Self::InverseTrig { function, value } => {
-        format!("{}({})", function.to_css_str(), value.serialize())
-      }
-      Self::Atan2 { y, x } => {
-        format!("atan2({}, {})", y.serialize(), x.serialize())
-      }
-    }
-  }
-
-  /// CSSOM serialization (`calc()`, named functions, or a lone literal).
-  /// https://www.w3.org/TR/css-values-4/#calc-serialize
-  fn to_css_string(&self) -> String {
-    match self {
-      // A bare operator tree is only valid inside `calc()`.
-      Self::Sum(_) | Self::Product(_) | Self::Invert(_) | Self::Negate(_) => {
-        format!("calc({})", self.serialize())
-      }
-      _ => self.serialize(),
-    }
-  }
-}
-
-/// Specified numeric value; relative units resolve when used.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SpecifiedNumericValue {
-  /// The type the value parsed as. A `CalcNode` carries no dimension of its
-  /// own, so this is what `expect_*` checks against.
-  numeric_type: NumericType,
-  tree: Rc<CalcNode>,
-}
-
-impl SpecifiedNumericValue {
-  /// Parses a numeric value, keeping its symbolic form so relative units
-  /// resolve when it is used. [`NumericValue::parse`]'s counterpart.
-  pub fn parse<'i>(
-    input: &mut Parser<'i>,
-    opts: ParseOptions,
-  ) -> Result<Self, ParseError> {
-    let result =
-      NumericAccumulator::parse(input, &mut ParseState::new(opts, true))?;
-    match result.into_specified() {
-      Ok(value) => Ok(value),
-      Err(error) => Err(ParseError::custom(error)),
-    }
-  }
-
-  #[inline]
-  fn new(numeric_type: NumericType, tree: CalcNode) -> Self {
-    Self {
-      numeric_type,
-      tree: Rc::new(tree),
-    }
-  }
-
-  #[inline]
-  fn literal(value: NumericValue) -> Self {
-    Self::new(value.numeric_type(), CalcNode::Leaf(value))
-  }
-
-  #[inline]
-  pub(crate) fn zero() -> Self {
-    Self::from_pixels(0.0)
-  }
-
-  #[inline]
-  pub(crate) fn from_pixels(value: f64) -> Self {
-    Self::literal(Length::from_pixels(value).into())
-  }
-
-  /// Whether this is a `<length>`, so that [`Self::resolve`] yields pixels.
-  #[inline]
-  pub fn is_length(&self) -> bool {
-    self.numeric_type == NumericType::Length
-  }
-
-  /// Whether resolving reads the resolution context, i.e. whether the caller has
-  /// to build the font metrics first.
-  #[inline]
-  pub fn is_relative_length(&self) -> bool {
-    self.tree.is_relative_length()
-  }
-
-  /// The value in the canonical unit of its own type -- `px` for a `<length>`.
-  pub fn resolve(&self, resolution: &LengthResolution) -> f64 {
-    self.tree.resolve(resolution)
-  }
-
-  pub fn to_css_string(&self) -> String {
-    self.tree.to_css_string()
-  }
 }
 
 /// https://www.w3.org/TR/css-values-4/#round-func
@@ -2770,14 +2247,6 @@ fn hypot(args: &[f64]) -> f64 {
 #[inline]
 fn sign(value: f64) -> f64 {
   if value == 0.0 { value } else { value.signum() }
-}
-
-fn serialize_list(terms: &[CalcNode]) -> String {
-  terms
-    .iter()
-    .map(CalcNode::serialize)
-    .collect::<Vec<_>>()
-    .join(", ")
 }
 
 fn collect_nodes(operands: Vec<MathValue>) -> Box<[CalcNode]> {

@@ -2,8 +2,6 @@
 //! names the features its file uses, so a smaller build skips it. The path is
 //! relative to `tests/`.
 
-#![allow(dead_code)]
-
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};

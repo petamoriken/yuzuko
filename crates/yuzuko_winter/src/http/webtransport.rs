@@ -12,7 +12,9 @@ use std::future::Future;
 #[cfg(not(feature = "fetch"))]
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(feature = "fetch")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 #[cfg(not(feature = "fetch"))]
@@ -344,7 +346,10 @@ async fn own_connect(
   let session = web_transport_quinn::Session::connect(connection, url.clone())
     .await
     .map_err(|error| error.to_string())?;
-  Ok(Arc::new(OwnLane { endpoint, session }))
+  Ok(Arc::new(OwnLane {
+    _endpoint: endpoint,
+    session,
+  }))
 }
 
 #[cfg(not(feature = "fetch"))]
@@ -602,8 +607,7 @@ fn pool_message(error: super::h3_pool::Fail) -> String {
 #[cfg(not(feature = "fetch"))]
 struct OwnLane {
   /// Dropping the endpoint closes the connection.
-  #[allow(dead_code)]
-  endpoint: quinn::Endpoint,
+  _endpoint: quinn::Endpoint,
   session: web_transport_quinn::Session,
 }
 

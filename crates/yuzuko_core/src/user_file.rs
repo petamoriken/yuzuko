@@ -22,7 +22,7 @@ pub fn set_file_object_factory(factory: FileObjectFn) {
   let _ = FILE_OBJECT.set(factory);
 }
 
-#[cfg_attr(not(feature = "fs"), allow(dead_code))]
+#[cfg(feature = "fs")]
 pub(crate) fn file_object_factory() -> Option<FileObjectFn> {
   FILE_OBJECT.get().copied()
 }

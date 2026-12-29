@@ -19,6 +19,7 @@ use crate::event_loop::platform::TaskQueue;
 use crate::op::OpException;
 
 const SAMPLE: Duration = Duration::from_secs(1);
+#[cfg(any(test, target_os = "windows"))]
 /// Win32 `ERROR_NO_DATA`. `GetAdaptersAddresses` returns it when no adapter
 /// matches. That host has none, so `navigator.onLine` is false.
 const ERROR_NO_DATA: u32 = 232;
@@ -375,10 +376,10 @@ fn write_override(
   }
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// True when `GetAdaptersAddresses` is reporting an empty adapter list.
 ///
 /// `NO_ERROR` on a filled buffer still has to be walked, so it is not empty.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn adapters_absent(status: u32) -> bool {
   status == ERROR_NO_DATA
 }

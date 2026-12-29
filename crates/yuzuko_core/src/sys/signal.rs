@@ -16,7 +16,7 @@ const ARITY: &str = "Not enough arguments";
 const SIGNAL_TYPE: &str = "The signal must be a string.";
 const CANNOT_CATCH: &str = "The signal cannot be caught.";
 const NOT_SUPPORTED: &str = "The signal is not supported.";
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 const WINDOWS_SIGNAL: &str = "Windows cannot catch this signal.";
 const LISTENER: &str = "The listener must be a function.";
 const CAUGHT_FAIL: &str = "The signal could not be caught.";

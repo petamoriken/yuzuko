@@ -124,11 +124,13 @@ pub(super) fn resume_on_pull(id: u64, resume: Resume) {
   RESUMES.with(|slot| slot.borrow_mut().insert(id, resume));
 }
 
+#[cfg(feature = "fetch")]
 pub(super) fn forget_resume(id: u64) {
   let resume = RESUMES.with(|slot| slot.borrow_mut().remove(&id));
   drop(resume);
 }
 
+#[cfg(feature = "fetch")]
 /// Registers `stop` for a push stream whose producer is waiting for data.
 pub(super) fn stop_on_cancel(id: u64, stop: Resume) {
   STOPS.with(|slot| slot.borrow_mut().insert(id, stop));
@@ -150,6 +152,7 @@ pub(super) fn run_resume(id: u64) {
   }
 }
 
+#[cfg(feature = "fetch")]
 /// Bytes waiting in a byte stream's queue.
 pub(super) fn queued_bytes(id: u64) -> usize {
   queue_total(id)
@@ -225,7 +228,7 @@ pub(super) fn fail(
   let _ = error_controller(scope, id, error);
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(super) fn take_queued_bytes(
   scope: &mut v8::PinScope,
   id: u64,

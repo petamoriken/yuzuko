@@ -33,6 +33,7 @@ struct MediaInner {
 }
 
 impl MediaFile {
+  #[cfg(feature = "fs")]
   pub(crate) fn new(file: std::fs::File, len: u64) -> io::Result<Self> {
     Ok(Self {
       inner: Arc::new(MediaInner {
@@ -88,6 +89,7 @@ struct Positional {
 }
 
 impl Positional {
+  #[cfg(feature = "fs")]
   fn open(file: std::fs::File) -> io::Result<Self> {
     #[cfg(windows)]
     let file = std::sync::Mutex::new(reopen(file)?);
@@ -121,6 +123,7 @@ impl Positional {
   }
 }
 
+#[cfg(feature = "fs")]
 #[cfg(windows)]
 fn reopen(file: std::fs::File) -> io::Result<std::fs::File> {
   use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -160,6 +163,7 @@ fn reopen(file: std::fs::File) -> io::Result<std::fs::File> {
   Ok(std::fs::File::from(owned))
 }
 
+#[cfg(feature = "fs")]
 /// Access mask granted to this handle. `FileAccessInformation` is class 8.
 #[cfg(windows)]
 fn granted_access(file: &std::fs::File) -> io::Result<u32> {

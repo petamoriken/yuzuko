@@ -366,8 +366,8 @@ impl std::fmt::Debug for BlobSource {
 enum FileSource {
   /// Opened again by each read.
   Path(PathBuf),
+  #[cfg(feature = "fetch")]
   /// One descriptor that every read uses.
-  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
   Opened(Arc<Mutex<std::fs::File>>),
 }
 
@@ -438,12 +438,11 @@ impl BlobSource {
     }
   }
 
-  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
   pub(crate) fn file(path: PathBuf, snapshot: Snapshot) -> Self {
     Self::file_span(FileSource::Path(path), snapshot, 0, snapshot.len)
   }
 
-  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+  #[cfg(feature = "fetch")]
   pub(crate) fn opened(file: std::fs::File, snapshot: Snapshot) -> Self {
     let source = FileSource::Opened(Arc::new(Mutex::new(file)));
     Self::file_span(source, snapshot, 0, snapshot.len)
@@ -527,6 +526,7 @@ impl BlobSource {
             offset + cursor,
             len,
           ),
+          #[cfg(feature = "fetch")]
           FileSource::Opened(file) => read_file(
             &mut file.lock().unwrap_or_else(|p| p.into_inner()),
             snapshot,
@@ -750,7 +750,6 @@ impl Blob {
 }
 
 impl File {
-  #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
   pub(crate) fn form_source(&self) -> (BlobSource, String, String) {
     (
       self.base.source.clone(),
@@ -1561,7 +1560,6 @@ pub fn blob_source(
 
 /// `readAsText`: an explicit label wins, then the type's charset, then a BOM.
 /// UTF-8 decode that strips a UTF-8 BOM and does not sniff UTF-16.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn decode_utf8(bytes: &[u8]) -> String {
   decode_with(encoding_rs::UTF_8, bytes)
 }

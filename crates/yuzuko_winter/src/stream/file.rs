@@ -2,11 +2,14 @@
 
 use std::cell::RefCell;
 
+#[cfg(feature = "fetch")]
 use yuzuko_core::op::OpError;
 
 use crate::blob::BlobSource;
 
-use super::{Phase, READS, byte_stream};
+use super::byte_stream;
+#[cfg(feature = "fetch")]
+use super::{Phase, READS};
 
 /// Bytes one read takes from the file.
 const CHUNK: usize = 64 * 1024;
@@ -80,6 +83,7 @@ fn read_chunk(id: u64, source: BlobSource, cursor: u64) {
   );
 }
 
+#[cfg(feature = "fetch")]
 /// Takes the source of a stream that nothing has read or locked. The stream
 /// is disturbed and the caller settles it.
 pub(super) fn take(id: u64) -> Option<BlobSource> {
@@ -103,6 +107,7 @@ pub(super) fn take(id: u64) -> Option<BlobSource> {
   Some(source)
 }
 
+#[cfg(feature = "fetch")]
 /// Reads the whole source on the pool and returns a promise for its bytes.
 /// The stream `id` is locked, and closes when the bytes arrive.
 pub(super) fn read_whole(

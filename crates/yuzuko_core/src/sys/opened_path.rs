@@ -4,8 +4,6 @@
 //! must not read another file, as when a symlink is swapped between the
 //! check and the open, checks this path of the file it opened.
 
-#![allow(dead_code)]
-
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::fs::File;

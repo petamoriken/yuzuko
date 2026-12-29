@@ -170,8 +170,16 @@ enum Detail {
   Any,
   /// Follow every symlink, including the final component.
   Path(PathBuf),
+  #[cfg_attr(
+    not(feature = "fs"),
+    expect(dead_code, reason = "only file operations name an entry")
+  )]
   /// The directory entry. A final symlink is not resolved.
   Entry(PathBuf),
+  #[cfg_attr(
+    not(feature = "fs"),
+    expect(dead_code, reason = "only file operations name an entry")
+  )]
   /// [`Entry`](Self::Entry), and a deny of a descendant blocks the call.
   Tree(PathBuf),
   Net {
@@ -968,10 +976,10 @@ pub fn open_fetch_file(
   Ok(file)
 }
 
+#[cfg(feature = "fs")]
 /// Whether the directory entry `path` is granted. A final symlink is not
 /// resolved. With `tree`, a deny of a descendant also refuses it. This does
 /// not ask.
-#[cfg_attr(not(feature = "fs"), allow(dead_code))]
 pub fn entry_is_granted(
   write: bool,
   path: &Path,

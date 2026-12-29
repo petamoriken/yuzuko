@@ -95,8 +95,8 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+  #[cfg(test)]
   /// The sample bytes in `file`. The parser only records a range it checked.
-  #[cfg_attr(not(test), allow(dead_code))]
   pub(crate) fn bytes<'a>(&self, file: &'a [u8]) -> &'a [u8] {
     &file[self.offset..self.offset + self.size]
   }

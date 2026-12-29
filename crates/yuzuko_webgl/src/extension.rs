@@ -462,7 +462,6 @@ macro_rules! extension_object {
     #[collected(name = $cname)]
     struct $name {
       // Constant-only extensions never read the canvas id.
-      #[allow(dead_code)]
       id: u64,
     }
   };

@@ -12,8 +12,8 @@ pub(super) enum ResolveFailure {
   Type(String),
   Network(String),
   Denied {
+    #[cfg(feature = "fetch")]
     /// Read only by `fetch`. WebTransport reports the message alone.
-    #[cfg_attr(not(feature = "fetch"), allow(dead_code))]
     name: String,
     message: String,
   },
@@ -27,6 +27,7 @@ pub(super) async fn checked_addrs(
   yuzuko_core::retain_resolved_addresses(addrs).map_err(from_op)
 }
 
+#[cfg(feature = "fetch")]
 /// `checked_addrs`, then any hints the policy still allows.
 ///
 /// A denied lookup with no hints is `Denied`. When hints exist, a denied or
@@ -72,7 +73,15 @@ pub(super) async fn permitted(
 
 fn from_op(error: OpError) -> ResolveFailure {
   match error {
-    OpError::Dom { name, message } => ResolveFailure::Denied { name, message },
+    OpError::Dom { name, message } => {
+      #[cfg(not(feature = "fetch"))]
+      let _ = name;
+      ResolveFailure::Denied {
+        #[cfg(feature = "fetch")]
+        name,
+        message,
+      }
+    }
     OpError::Type(message) | OpError::Range(message) => {
       ResolveFailure::Type(message)
     }

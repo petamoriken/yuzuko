@@ -179,7 +179,7 @@ fn language_tags_from_posix(
   finish(collect_posix(language, lc_all, lc_messages, lang))
 }
 
-#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
+#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
 fn collect_posix(
   language: Option<&str>,
   lc_all: Option<&str>,
@@ -223,8 +223,8 @@ fn push_unique(tags: &mut Vec<String>, tag: String) {
   tags.push(tag);
 }
 
+#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
 /// `en_US.UTF-8@euro` becomes `en-US`. `C` and `POSIX` are absent.
-#[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(dead_code))]
 pub(crate) fn posix_language_tag(raw: &str) -> Option<String> {
   let head = raw.split(['.', '@']).next().unwrap_or("").trim();
   if head.is_empty()

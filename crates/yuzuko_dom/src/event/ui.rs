@@ -1,9 +1,7 @@
 //! UI Events and Pointer Events. `Window` dispatches the trusted ones.
 //!
-//! Constructors are installed with the `window` feature. The dispatch entry
-//! points stay available to that crate. Without the feature, nothing in a
-//! runtime reaches the constructors, and the unit tests below still compile.
-#![cfg_attr(not(feature = "window"), allow(dead_code))]
+//! The module is built with the `window` feature, which installs the
+//! constructors and gives `yuzuko_window` the dispatch entry points.
 
 use std::cell::{Cell, RefCell};
 

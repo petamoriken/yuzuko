@@ -113,7 +113,6 @@ pub fn mime_essence(input: &str) -> Option<String> {
 }
 
 /// The `charset` parameter of a parsed MIME type.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn mime_charset(input: &str) -> Option<String> {
   parse(input)?.parameter("charset").map(str::to_owned)
 }
@@ -195,7 +194,6 @@ pub(crate) fn file_type(input: &str) -> String {
 /// The Fetch `data:` URL processor, from the `data-url` crate. `input` is
 /// the URL serialization after `data:`. A fragment is ignored. `None` is a
 /// network error.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn process_data_url(input: &str) -> Option<(Vec<u8>, String)> {
   let url = format!("data:{input}");
   let processed = data_url::DataUrl::process(&url).ok()?;
@@ -204,7 +202,6 @@ pub(crate) fn process_data_url(input: &str) -> Option<(Vec<u8>, String)> {
 }
 
 /// Run the processor on a parsed URL, excluding the fragment.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub(crate) fn data_url(url: &url::Url) -> Option<(Vec<u8>, String)> {
   if url.scheme() != "data" {
     return None;
@@ -213,7 +210,7 @@ pub(crate) fn data_url(url: &url::Url) -> Option<(Vec<u8>, String)> {
   process_data_url(input)
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(unused_imports))]
+#[cfg(feature = "fetch")]
 pub(crate) use yuzuko_core::percent::decode as percent_decode;
 
 struct Cursor<'a> {

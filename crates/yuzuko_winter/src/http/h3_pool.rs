@@ -18,10 +18,14 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::Buf;
+#[cfg(feature = "socket")]
 use rustls::client::danger::{
   HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::ServerName;
+#[cfg(feature = "socket")]
+use rustls::pki_types::{CertificateDer, UnixTime};
+#[cfg(feature = "socket")]
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
 
@@ -33,14 +37,24 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) enum Fail {
   Abort,
   Type(String),
-  Network(String),
-  Denied { name: String, message: String },
+  Network(
+    #[cfg_attr(
+      not(feature = "socket"),
+      expect(dead_code, reason = "only WebTransport reports the message")
+    )]
+    String,
+  ),
+  Denied {
+    name: String,
+    message: String,
+  },
 }
 
 #[derive(Clone)]
 pub(super) enum Trust {
   Webpki,
   Anchors(Arc<rustls::RootCertStore>),
+  #[cfg(feature = "socket")]
   Hashes(Vec<[u8; 32]>),
 }
 
@@ -51,6 +65,7 @@ impl PartialEq for Trust {
       (Self::Anchors(left), Self::Anchors(right)) => {
         spki_hashes(left) == spki_hashes(right)
       }
+      #[cfg(feature = "socket")]
       (Self::Hashes(left), Self::Hashes(right)) => left == right,
       _ => false,
     }
@@ -67,6 +82,7 @@ impl Hash for Trust {
         1u8.hash(state);
         spki_hashes(store).hash(state);
       }
+      #[cfg(feature = "socket")]
       Self::Hashes(hashes) => {
         2u8.hash(state);
         hashes.hash(state);
@@ -78,7 +94,9 @@ impl Hash for Trust {
 #[derive(Clone, Copy)]
 pub(super) enum Congestion {
   Default,
+  #[cfg(feature = "socket")]
   Throughput,
+  #[cfg(feature = "socket")]
   LowLatency,
 }
 
@@ -97,6 +115,7 @@ pub(super) struct Dial {
 pub(super) struct Checkout {
   pub id: u64,
   pub send: H3Send,
+  #[cfg(feature = "socket")]
   pub connection: quinn::Connection,
 }
 
@@ -216,6 +235,7 @@ async fn dial_sequence(
         let checked = Checkout {
           id: entry.id,
           send: entry.send.clone(),
+          #[cfg(feature = "socket")]
           connection: entry.connection.clone(),
         };
         entries().lock().await.push(entry);
@@ -265,6 +285,7 @@ async fn find(dial: &Dial, addrs: &[SocketAddr]) -> Option<Checkout> {
   Some(Checkout {
     id: entry.id,
     send: entry.send.clone(),
+    #[cfg(feature = "socket")]
     connection: entry.connection.clone(),
   })
 }
@@ -324,7 +345,7 @@ async fn dial_one(
     alive,
     send,
     connection,
-    endpoint,
+    _endpoint: endpoint,
   })
 }
 
@@ -347,6 +368,7 @@ fn client_config(dial: &Dial) -> Result<quinn::ClientConfig, Fail> {
       .map_err(|error| Fail::Network(error.to_string()))?
   };
   let mut crypto = match &dial.trust {
+    #[cfg(feature = "socket")]
     Trust::Hashes(hashes) => {
       let verifier = Arc::new(HashVerifier {
         algorithms: provider.signature_verification_algorithms,
@@ -375,11 +397,13 @@ fn client_config(dial: &Dial) -> Result<quinn::ClientConfig, Fail> {
   transport.datagram_receive_buffer_size(Some(1024 * 1024));
   transport.datagram_send_buffer_size(1024 * 1024);
   match dial.congestion {
+    #[cfg(feature = "socket")]
     Congestion::LowLatency => {
       transport.congestion_controller_factory(Arc::new(
         quinn::congestion::BbrConfig::default(),
       ));
     }
+    #[cfg(feature = "socket")]
     Congestion::Throughput => {
       transport.congestion_controller_factory(Arc::new(
         quinn::congestion::CubicConfig::default(),
@@ -423,8 +447,7 @@ struct Entry {
   send: H3Send,
   connection: quinn::Connection,
   /// Dropping the endpoint closes every connection it accepted.
-  #[allow(dead_code)]
-  endpoint: quinn::Endpoint,
+  _endpoint: quinn::Endpoint,
 }
 
 fn entries() -> &'static tokio::sync::Mutex<Vec<Entry>> {
@@ -1005,11 +1028,13 @@ fn map_read(error: quinn::ReadError) -> h3::quic::StreamErrorIncoming {
   }
 }
 
+#[cfg(feature = "socket")]
 struct HashVerifier {
   algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
   hashes: Vec<[u8; 32]>,
 }
 
+#[cfg(feature = "socket")]
 impl std::fmt::Debug for HashVerifier {
   fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     formatter
@@ -1019,6 +1044,7 @@ impl std::fmt::Debug for HashVerifier {
   }
 }
 
+#[cfg(feature = "socket")]
 impl ServerCertVerifier for HashVerifier {
   fn verify_server_cert(
     &self,

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 struct Identity {
   /// Windows already applied it as the AppUserModelID.
-  #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+  #[cfg(all(unix, not(target_os = "macos")))]
   identifier: String,
   resources: PathBuf,
 }
@@ -24,8 +24,11 @@ static IDENTITY: Mutex<Option<Identity>> = Mutex::new(None);
 pub fn set_app_identity(identifier: &str, resources: &Path) {
   #[cfg(target_os = "windows")]
   set_app_user_model_id(identifier);
+  #[cfg(target_os = "macos")]
+  let _ = identifier;
   *IDENTITY.lock().unwrap_or_else(|error| error.into_inner()) =
     Some(Identity {
+      #[cfg(all(unix, not(target_os = "macos")))]
       identifier: identifier.to_string(),
       resources: resources.to_path_buf(),
     });
@@ -92,7 +95,7 @@ fn apply_platform(
   attributes: winit::window::WindowAttributes,
   identity: &Identity,
 ) -> winit::window::WindowAttributes {
-  let _ = (&identity.identifier, &identity.resources);
+  let _ = &identity.resources;
   attributes
 }
 

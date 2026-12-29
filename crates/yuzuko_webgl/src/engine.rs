@@ -30,9 +30,6 @@ pub struct Attrs {
   pub alpha: bool,
   pub depth: bool,
   pub stencil: bool,
-  /// Observed from the request and always reported false.
-  #[allow(dead_code)]
-  pub antialias: bool,
   pub premultiplied_alpha: bool,
   pub preserve_drawing_buffer: bool,
 }
@@ -43,7 +40,6 @@ impl Default for Attrs {
       alpha: true,
       depth: true,
       stencil: false,
-      antialias: true,
       premultiplied_alpha: true,
       preserve_drawing_buffer: false,
     }
@@ -770,10 +766,7 @@ impl Engine {
   }
 
   pub fn attrs(&self) -> Attrs {
-    Attrs {
-      antialias: false,
-      ..self.attrs
-    }
+    self.attrs
   }
 
   /// Enables one extension this engine can honor. Unknown names stay off.

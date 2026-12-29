@@ -30,6 +30,7 @@ pub use event::target::define_prototype_event_handlers;
 pub use event::target::dispatch;
 pub use event::target::dispatch_path;
 pub use event::target::drop_reloaded_listeners;
+#[cfg(feature = "window")]
 pub use event::ui::{
   FiredComposition, FiredInput, FiredKey, FiredPointer, FiredTouch, FiredWheel,
   TouchPoint, dispatch_composition, dispatch_focus, dispatch_input,

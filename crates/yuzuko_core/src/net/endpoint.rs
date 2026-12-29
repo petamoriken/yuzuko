@@ -228,6 +228,7 @@ pub(crate) fn reuse_flag(
   crate::net::bind::reuse_port(scope, value)
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 /// Whether a nonblocking socket call should be tried again.
 #[inline]
 pub(crate) fn is_io_retry(kind: std::io::ErrorKind) -> bool {

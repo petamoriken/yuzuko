@@ -12,7 +12,9 @@ use std::collections::HashMap;
 
 #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
 use crate::net::error::Class;
-use crate::op::{Js, OpError};
+#[cfg(any(feature = "tcp", feature = "udp"))]
+use crate::op::Js;
+use crate::op::OpError;
 
 thread_local! {
   static CONSTRUCTORS: RefCell<HashMap<&'static str, v8::Global<v8::Function>>> =
@@ -106,7 +108,12 @@ pub(crate) fn construct<'s>(
   named_error(scope, name, message)
 }
 
-#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
+#[cfg(any(
+  feature = "tcp",
+  feature = "udp",
+  feature = "child",
+  all(windows, feature = "http")
+))]
 pub(crate) fn exception(
   scope: &mut v8::PinScope,
   name: &str,
@@ -116,7 +123,7 @@ pub(crate) fn exception(
   OpError::thrown(scope, value)
 }
 
-#[cfg_attr(not(any(feature = "tcp", feature = "udp")), allow(dead_code))]
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) fn reject(
   scope: &mut v8::PinScope,
   name: &str,
@@ -212,15 +219,6 @@ pub(crate) fn io_exception_message(
 
 /// Sets `code` when it is not already present, the same way Deno copies an
 /// additional property onto a custom error.
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "child",
-    feature = "tcp",
-    feature = "udp",
-  )),
-  allow(dead_code)
-)]
 pub(crate) fn attach_code(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -244,10 +242,6 @@ pub(crate) fn attach_code(
   crate::js::define_readonly(scope, object, "code", text.into());
 }
 
-#[cfg_attr(
-  not(any(feature = "child", feature = "tcp", feature = "udp",)),
-  allow(dead_code)
-)]
 pub(crate) fn coded_message<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,

@@ -77,9 +77,9 @@ const POSIX_SIGNALS: [&str; 24] = [
 ];
 const KILL_UNKNOWN: &str = "The signal is not supported.";
 const TERMINATED: &str = "Child process has already terminated";
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 const WINDOWS_CHILD: &str = "Windows cannot signal a child with this signal.";
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(windows)]
 const WINDOWS_ID: &str = "Windows cannot set a user or group id.";
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -175,13 +175,13 @@ struct SpawnRequest {
   env: Vec<EnvChange>,
   cwd: Option<PathBuf>,
   clear_env: bool,
-  #[cfg_attr(windows, allow(dead_code))]
+  #[cfg(unix)]
   uid: Option<u32>,
-  #[cfg_attr(windows, allow(dead_code))]
+  #[cfg(unix)]
   gid: Option<u32>,
   signal: Option<v8::Global<v8::Object>>,
   detached: bool,
-  #[cfg_attr(not(windows), allow(dead_code))]
+  #[cfg(windows)]
   windows_raw_arguments: bool,
 }
 
@@ -1324,10 +1324,13 @@ fn read_options(
       env: Vec::new(),
       cwd: None,
       clear_env: false,
+      #[cfg(unix)]
       uid: None,
+      #[cfg(unix)]
       gid: None,
       signal: None,
       detached: false,
+      #[cfg(windows)]
       windows_raw_arguments: false,
     });
   }
@@ -1349,8 +1352,13 @@ fn read_options(
   let clear_env = read_bool(scope, object, "clearEnv")?;
   let detached = read_bool(scope, object, "detached")?;
   let windows_raw_arguments = read_bool(scope, object, "windowsRawArguments")?;
+  #[cfg(not(windows))]
+  let _ = windows_raw_arguments;
   let uid = read_id(scope, object, "uid", UID)?;
   let gid = read_id(scope, object, "gid", GID)?;
+  // Reading them still throws where an id cannot be set.
+  #[cfg(not(unix))]
+  let _ = (uid, gid);
   // `outputSync` blocks, so nothing could abort it.
   let signal = match start {
     Start::OutputSync => None,
@@ -1364,10 +1372,13 @@ fn read_options(
     env,
     cwd,
     clear_env,
+    #[cfg(unix)]
     uid,
+    #[cfg(unix)]
     gid,
     signal,
     detached,
+    #[cfg(windows)]
     windows_raw_arguments,
   })
 }

@@ -17,12 +17,6 @@ struct Av1c {
 struct CodecString {
   profile: u8,
   bit_depth: u8,
-  /// Parsed so a bad digit rejects the string. Support does not filter it.
-  #[allow(dead_code)]
-  monochrome: bool,
-  /// Parsed so a bad digit rejects the string. Support does not filter it.
-  #[allow(dead_code)]
-  subsampling: Option<(u8, u8)>,
 }
 
 /// A parsed `av01` string. Profile is 0–2 and bit depth is 8, 10, or 12.
@@ -119,8 +113,6 @@ fn parse_string(codec: &str) -> Option<CodecString> {
     return Some(CodecString {
       profile: 0,
       bit_depth: 8,
-      monochrome: false,
-      subsampling: None,
     });
   }
   let rest = codec.strip_prefix("av01.")?;
@@ -147,12 +139,7 @@ fn parse_string(codec: &str) -> Option<CodecString> {
     return None;
   }
   if parts.len() == 3 {
-    return Some(CodecString {
-      profile,
-      bit_depth,
-      monochrome: false,
-      subsampling: None,
-    });
+    return Some(CodecString { profile, bit_depth });
   }
   let monochrome = one_digit(parts[3])?;
   if monochrome > 1 {
@@ -178,12 +165,7 @@ fn parse_string(codec: &str) -> Option<CodecString> {
   if range > 1 {
     return None;
   }
-  Some(CodecString {
-    profile,
-    bit_depth,
-    monochrome: monochrome == 1,
-    subsampling: Some((x, y)),
-  })
+  Some(CodecString { profile, bit_depth })
 }
 
 fn one_digit(text: &str) -> Option<u8> {

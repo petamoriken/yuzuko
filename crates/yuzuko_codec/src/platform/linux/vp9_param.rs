@@ -84,15 +84,12 @@ pub struct Submitted {
   pub next: Sequence,
 }
 
-#[allow(clippy::large_enum_variant)]
 pub enum Action {
   /// Redisplay reference slot `slot`. The reference map does not change.
   Show {
-    // Read by the Linux session. That module is not built on Darwin.
-    #[allow(dead_code)]
     slot: usize,
   },
-  Submit(Submitted),
+  Submit(Box<Submitted>),
 }
 
 /// Split a superframe. A buffer that is not one is a single frame.
@@ -171,7 +168,7 @@ pub fn action(
   if covered > frame.len() {
     return Err(DecodeError::Rejected);
   }
-  Ok(Action::Submit(Submitted {
+  Ok(Action::Submit(Box::new(Submitted {
     picture: picture(
       &header,
       refs,
@@ -191,7 +188,7 @@ pub fn action(
     height: header.height,
     yuv: next.yuv,
     next,
-  }))
+  })))
 }
 
 fn resolve(header: &mut FrameHeader, carry: &Carry) -> Carry {
@@ -543,6 +540,24 @@ mod tests {
     Sequence, action, split,
   };
   use yuzuko_image::Yuv;
+
+  #[test]
+  fn a_shown_reference_names_its_slot() {
+    let mut refs = Refs {
+      surfaces: [INVALID_SURFACE; 8],
+      dims: [(0, 0); 8],
+    };
+    // `show_existing_frame` of slot 5 in a profile 0 header.
+    let header = [0x8D];
+    assert!(action(&header, &refs, &Sequence::default()).is_err());
+    refs.surfaces[5] = 1;
+    let Action::Show { slot } =
+      action(&header, &refs, &Sequence::default()).expect("header")
+    else {
+      panic!("not a shown reference");
+    };
+    assert_eq!(slot, 5);
+  }
 
   #[test]
   fn profile0_keyframe_fills_the_picture() {

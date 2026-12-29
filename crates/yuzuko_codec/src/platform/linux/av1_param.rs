@@ -377,7 +377,7 @@ mod tests {
     }
     let frame = shown.expect("frame");
     let sequence = stream.sequence().expect("sequence").clone();
-    (sequence, frame)
+    (sequence, *frame)
   }
 
   #[test]

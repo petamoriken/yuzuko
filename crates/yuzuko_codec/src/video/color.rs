@@ -1,5 +1,6 @@
 //! YUV and BGRA conversion into tightly packed RGBA.
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 use yuzuko_image::{Yuv, yuv_to_rgb};
 
 #[cfg(target_os = "linux")]
@@ -63,14 +64,11 @@ pub(crate) fn i420_to_rgba(
   Some(rgba)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 /// NV12 is a Y plane plus an interleaved UV plane.
 ///
 /// Each UV row holds one pair per two luma columns, so an odd width still
 /// reads a whole pair for its last column.
-#[cfg_attr(
-  not(any(target_os = "linux", target_os = "windows")),
-  allow(dead_code)
-)]
 pub(crate) fn nv12_to_rgba(
   y: &[u8],
   uv: &[u8],
@@ -110,13 +108,10 @@ pub(crate) fn nv12_to_rgba(
   Some(rgba)
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 /// P010 is NV12 stored as little-endian `u16` samples. The 10-bit value
 /// sits in the high bits, so shifting right by 8 yields the 8-bit sample
 /// `yuv_to_rgb` already understands.
-#[cfg_attr(
-  not(any(target_os = "linux", target_os = "windows")),
-  allow(dead_code)
-)]
 pub(crate) fn p010_to_rgba(
   y: &[u8],
   uv: &[u8],

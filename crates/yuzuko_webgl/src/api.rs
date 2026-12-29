@@ -2144,7 +2144,6 @@ pub(crate) fn get_context(
       alpha: requested.alpha,
       depth: requested.depth,
       stencil: requested.stencil,
-      antialias: false,
       premultiplied_alpha: requested.premultiplied_alpha,
       preserve_drawing_buffer: requested.preserve_drawing_buffer,
     },

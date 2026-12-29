@@ -1267,7 +1267,7 @@ fn run_script_list(
   })
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn event_loop_waits() -> usize {
   init_v8();
   QUEUE.get().map(|queue| queue.wait_count()).unwrap_or(0)

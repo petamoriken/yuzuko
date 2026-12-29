@@ -13,8 +13,7 @@ pub struct Gpu {
   pub queue: wgpu::Queue,
   // The sampled view is `placeholder_view`. This texture keeps that view's
   // resource alive for the process.
-  #[allow(dead_code)]
-  pub placeholder: wgpu::Texture,
+  pub _placeholder: wgpu::Texture,
   pub placeholder_view: wgpu::TextureView,
   pub zero_buffer: wgpu::Buffer,
   pub max_vertex_attribs: u32,
@@ -241,7 +240,7 @@ fn finish(
     renderer,
     device,
     queue,
-    placeholder,
+    _placeholder: placeholder,
     placeholder_view,
     zero_buffer,
     float32_filterable: features.contains(wgpu::Features::FLOAT32_FILTERABLE),

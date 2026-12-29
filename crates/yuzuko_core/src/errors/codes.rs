@@ -61,15 +61,6 @@ fn filesystem_loop(error: &std::io::Error) -> bool {
 }
 
 /// The `code` string Deno attaches, or `None` when Deno would omit it.
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "child",
-    feature = "tcp",
-    feature = "udp",
-  )),
-  allow(dead_code)
-)]
 pub(crate) fn error_code(error: &std::io::Error) -> Option<&'static str> {
   let code = match error.raw_os_error() {
     #[cfg(any(unix, windows))]

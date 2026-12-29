@@ -16,22 +16,22 @@ pub(crate) enum SignalSlot {
   Unknown,
 }
 
-#[cfg_attr(not(feature = "signal"), allow(dead_code))]
+#[cfg(feature = "signal")]
 #[cfg(windows)]
 pub(crate) const LISTEN_COUNT: usize = 2;
 
-#[cfg_attr(not(feature = "signal"), allow(dead_code))]
+#[cfg(feature = "signal")]
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
 pub(crate) const LISTEN_COUNT: usize = 22;
 
-#[cfg_attr(not(feature = "signal"), allow(dead_code))]
+#[cfg(feature = "signal")]
 #[cfg(all(
   unix,
   not(any(target_os = "linux", target_os = "macos", target_os = "ios"))
 ))]
 pub(crate) const LISTEN_COUNT: usize = 20;
 
-#[cfg_attr(not(feature = "signal"), allow(dead_code))]
+#[cfg(feature = "signal")]
 #[cfg(not(any(unix, windows)))]
 pub(crate) const LISTEN_COUNT: usize = 0;
 

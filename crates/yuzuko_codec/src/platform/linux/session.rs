@@ -11,12 +11,10 @@ pub struct Session {
   pub(super) kind: Kind,
 }
 
-// `Av1Session` owns the OBU parser. It stays unboxed on the decode path.
-#[allow(clippy::large_enum_variant)]
 pub(super) enum Kind {
-  Avc(AvcSession),
-  Av1(Av1Session),
-  Vp9(Vp9Session),
+  Avc(Box<AvcSession>),
+  Av1(Box<Av1Session>),
+  Vp9(Box<Vp9Session>),
 }
 
 impl Session {

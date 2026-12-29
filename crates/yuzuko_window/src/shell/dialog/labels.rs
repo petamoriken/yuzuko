@@ -79,18 +79,19 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Labels>> {
   LABELS.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+#[cfg(any(test, target_os = "linux"))]
 /// GTK treats `_` as a mnemonic. Doubling it keeps that character visible.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(super) fn gtk_label(text: &str) -> String {
   text.replace('_', "__")
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// A Win32 button treats `&` as a mnemonic. Doubling it keeps it visible.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) fn win_label(text: &str) -> String {
   text.replace('&', "&&")
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// Accept and cancel buttons for the Windows prompt, in 96-DPI pixels.
 ///
 /// `ok_text` and `cancel_text` are measured widths of the visible labels.
@@ -98,7 +99,6 @@ pub(super) fn win_label(text: &str) -> String {
 /// measurement by DPI first: the stock font's extent is already the width
 /// those 96-DPI units describe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(super) struct PromptButtons {
   pub width: i32,
   pub ok_x: i32,
@@ -107,7 +107,7 @@ pub(super) struct PromptButtons {
   pub cancel_width: i32,
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(any(test, target_os = "windows"))]
 pub(super) fn prompt_button_row(
   ok_text: i32,
   cancel_text: i32,

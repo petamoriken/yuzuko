@@ -2,6 +2,7 @@
 
 pub(crate) mod report;
 pub(crate) mod target;
+#[cfg(feature = "window")]
 pub(crate) mod ui;
 
 use std::cell::{Cell, RefCell};
@@ -61,7 +62,7 @@ impl Event {
   }
 
   // PointerEvent reads this. That constructor is installed with `window`.
-  #[cfg_attr(not(feature = "window"), allow(dead_code))]
+  #[cfg(feature = "window")]
   pub(crate) fn event_name(&self) -> String {
     self.type_name.borrow().clone()
   }

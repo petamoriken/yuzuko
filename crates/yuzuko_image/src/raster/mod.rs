@@ -211,7 +211,6 @@ impl Raster {
     }
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
   #[inline]
   pub fn pixel_u8(&self, x: u32, y: u32) -> [u8; 4] {
     let sample = self.sample(i64::from(x), i64::from(y));
@@ -223,7 +222,6 @@ impl Raster {
     }
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
   #[inline]
   pub fn pixel_f32(&self, x: u32, y: u32) -> [f32; 4] {
     self.sample(i64::from(x), i64::from(y))

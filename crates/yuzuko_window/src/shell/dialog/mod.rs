@@ -92,7 +92,7 @@ fn present(
 pub(crate) struct FileFilter {
   /// Windows and Linux show this beside the extensions. AppKit keeps one
   /// extension list, so macOS does not read it.
-  #[cfg_attr(target_os = "macos", allow(dead_code))]
+  #[cfg(not(target_os = "macos"))]
   pub name: String,
   pub extensions: Vec<String>,
   pub all: bool,
@@ -343,6 +343,9 @@ fn parse_filter(
   if all {
     extensions.clear();
   }
+  #[cfg(target_os = "macos")]
+  let _ = name;
+  #[cfg(not(target_os = "macos"))]
   let name = if name.is_empty() {
     if all {
       "All files".to_string()
@@ -353,6 +356,7 @@ fn parse_filter(
     name
   };
   Ok(FileFilter {
+    #[cfg(not(target_os = "macos"))]
     name,
     extensions,
     all,

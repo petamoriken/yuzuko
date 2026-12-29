@@ -111,7 +111,7 @@ pub fn open_vp9(
   setup.context = context;
   setup.release = false;
   Ok(Session {
-    kind: Kind::Vp9(Vp9Session {
+    kind: Kind::Vp9(Box::new(Vp9Session {
       display,
       config,
       context,
@@ -126,7 +126,7 @@ pub fn open_vp9(
         ..super::vp9_param::Sequence::default()
       },
       ten_bit,
-    }),
+    })),
   })
 }
 

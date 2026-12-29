@@ -20,6 +20,7 @@ const HOP_LIMIT: u8 = 64;
 #[cfg(unix)]
 static RESOLVER: Mutex<()> = Mutex::new(());
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
   Cname,
@@ -33,6 +34,7 @@ pub(crate) enum Kind {
   Naptr,
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 impl Kind {
   pub(crate) fn parse(name: &str) -> Option<Self> {
     Some(match name {
@@ -64,12 +66,14 @@ impl Kind {
   }
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MxRecord {
   pub preference: u16,
   pub exchange: String,
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SrvRecord {
   pub priority: u16,
@@ -78,6 +82,7 @@ pub(crate) struct SrvRecord {
   pub target: String,
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SoaRecord {
   pub mname: String,
@@ -89,6 +94,7 @@ pub(crate) struct SoaRecord {
   pub minimum: u32,
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CaaRecord {
   pub critical: bool,
@@ -129,6 +135,7 @@ pub enum ServiceParam {
   Other(u16),
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NaptrRecord {
   pub order: u16,
@@ -139,6 +146,7 @@ pub(crate) struct NaptrRecord {
   pub replacement: String,
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Typed {
   Names(Vec<String>),
@@ -150,6 +158,7 @@ pub(crate) enum Typed {
   Naptr(Vec<NaptrRecord>),
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 impl Typed {
   fn empty(kind: Kind) -> Self {
     match kind {
@@ -164,6 +173,7 @@ impl Typed {
   }
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 pub(crate) fn lookup(host: &str, kind: Kind) -> Result<Typed, ()> {
   #[cfg(unix)]
   {
@@ -246,6 +256,7 @@ fn accept_binding(
   });
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[cfg(any(unix, test))]
 fn parse_message(message: &[u8], kind: Kind) -> Result<Typed, ()> {
   if message.len() < 12 {
@@ -289,6 +300,7 @@ fn parse_message(message: &[u8], kind: Kind) -> Result<Typed, ()> {
   Ok(found)
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[cfg(any(unix, test))]
 fn push_rdata(
   found: &mut Typed,
@@ -422,6 +434,7 @@ fn u32_at(message: &[u8], pos: usize) -> Result<u32, ()> {
   Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[cfg(any(unix, test))]
 fn read_char_string(
   message: &[u8],
@@ -786,6 +799,7 @@ fn h_errno_value() -> i32 {
   unsafe { *__h_errno_location() }
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[cfg(windows)]
 fn windows_query(host: &str, kind: Kind) -> Result<Typed, ()> {
   use std::ffi::CString;
@@ -1064,6 +1078,7 @@ fn windows_ipv6(
   Ok(addrs)
 }
 
+#[cfg(any(feature = "tcp", feature = "udp"))]
 #[cfg(windows)]
 fn windows_push(
   found: &mut Typed,

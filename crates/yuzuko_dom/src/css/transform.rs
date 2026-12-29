@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 #![allow(clippy::wrong_self_convention)]
 
 //! CSS `<transform-list>` parsing for `DOMMatrix`.

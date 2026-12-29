@@ -242,17 +242,17 @@ fn normalize(codes: Vec<String>) -> Result<Vec<String>, ()> {
   Ok(kept)
 }
 
+#[cfg(any(test, target_os = "macos"))]
 /// macOS disables symbolic hotkeys only for an empty list or for keys that
 /// usually belong to the system. A movement-only list leaves those hotkeys
 /// alone.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn suppresses_symbolic(codes: &[String]) -> bool {
   const HOT: &[&str] = &["Escape", "Tab", "Space", "MetaLeft", "MetaRight"];
   codes.is_empty() || codes.iter().any(|code| HOT.contains(&code.as_str()))
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// Windows virtual-key code for a UI Events `code`, when one exists.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn virtual_key(code: &str) -> Option<u16> {
   if let Some(rest) = code.strip_prefix("Key")
     && rest.len() == 1

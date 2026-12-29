@@ -52,10 +52,9 @@ pub struct Parcel {
   pub buffers: Vec<(u32, SharedStore)>,
   pub shared: Vec<SharedStore>,
   /// Host pixel and sample allocations. Dropped with the parcel, after a
-  /// successful read has cloned the ones it kept. Nothing reads the field:
-  /// `Releases` runs when the parcel drops.
-  #[allow(dead_code)]
-  releases: Releases,
+  /// successful read has cloned the ones it kept. `Releases` runs when the
+  /// parcel drops.
+  _releases: Releases,
   /// Wire bytes for each `WebAssembly.Module` in this parcel.
   ///
   /// The serializer writes only an id. The receiver is another isolate, so
@@ -318,7 +317,7 @@ pub fn serialize_parcel(
     bytes: moved.0,
     buffers: moved.1,
     shared,
-    releases: Releases(releases),
+    _releases: Releases(releases),
     wasm,
   })
 }

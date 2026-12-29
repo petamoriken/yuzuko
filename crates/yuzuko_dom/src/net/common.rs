@@ -47,7 +47,11 @@ pub(super) struct LiveObjects<T = ()>(RefCell<Vec<LiveObject<T>>>);
 struct LiveObject<T> {
   id: u64,
   object: v8::Global<v8::Object>,
+  #[cfg(feature = "fetch")]
   state: T,
+  /// Without `fetch` no class reads state back.
+  #[cfg(not(feature = "fetch"))]
+  state: std::marker::PhantomData<T>,
 }
 
 impl<T: Clone> LiveObjects<T> {
@@ -63,6 +67,11 @@ impl<T: Clone> LiveObjects<T> {
     state: T,
   ) {
     let object = v8::Global::new(scope, object);
+    #[cfg(not(feature = "fetch"))]
+    let state = {
+      drop(state);
+      std::marker::PhantomData
+    };
     self.0.borrow_mut().push(LiveObject { id, object, state });
   }
 

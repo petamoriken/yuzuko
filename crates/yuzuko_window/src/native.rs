@@ -1107,7 +1107,6 @@ fn ensure_loop() -> Result<(), String> {
   if OS.with(|slot| slot.borrow().is_some()) {
     return Ok(());
   }
-  #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
   let mut builder = EventLoop::<Wake>::with_user_event();
   // winit's X11 backend panics when it cannot load libxkbcommon-x11. Without
   // that library only Wayland is tried, so a missing window system is an

@@ -49,20 +49,17 @@ pub struct VideoBackend {
   height: u32,
 }
 
-// The Linux VA-API session owns the AV1 OBU parser. It stays unboxed on the
-// decode path.
-#[allow(clippy::large_enum_variant)]
 enum VideoInner {
   #[cfg(target_os = "macos")]
-  Hardware(crate::platform::Session),
+  Hardware(Box<crate::platform::Session>),
   #[cfg(target_os = "windows")]
-  Hardware(crate::platform::Session),
+  Hardware(Box<crate::platform::Session>),
   #[cfg(target_os = "linux")]
-  Hardware(crate::platform::Session),
+  Hardware(Box<crate::platform::Session>),
   /// Annex B, waiting for an access unit that contains SPS and PPS.
   Deferred,
-  Rav1d(yuzuko_image::rav1d::Rav1dSession),
-  Vp9(crate::video::vp9::Vp9Session),
+  Rav1d(Box<yuzuko_image::rav1d::Rav1dSession>),
+  Vp9(Box<crate::video::vp9::Vp9Session>),
   #[cfg(not(any(
     target_os = "macos",
     target_os = "windows",
@@ -128,9 +125,9 @@ impl VideoBackend {
       {
         session.send(obus).map_err(map_av1)?;
       }
-      VideoInner::Rav1d(session)
+      VideoInner::Rav1d(Box::new(session))
     } else {
-      VideoInner::Vp9(crate::video::vp9::Vp9Session::open())
+      VideoInner::Vp9(Box::new(crate::video::vp9::Vp9Session::open()))
     };
     Ok(Self {
       inner,
@@ -246,7 +243,7 @@ fn hardware_av1(config: &VideoConfig) -> Option<VideoInner> {
   }
   crate::platform::open_av1(&config.description, config.width, config.height)
     .ok()
-    .map(VideoInner::Hardware)
+    .map(|session| VideoInner::Hardware(Box::new(session)))
 }
 
 #[cfg(not(any(
@@ -291,7 +288,7 @@ fn hardware_vp9(config: &VideoConfig) -> Option<VideoInner> {
   }
   crate::platform::open_vp9(&record, config.width, config.height)
     .ok()
-    .map(VideoInner::Hardware)
+    .map(|session| VideoInner::Hardware(Box::new(session)))
 }
 
 #[cfg(not(any(
@@ -323,9 +320,9 @@ fn hardware_avc_session(
   height: u32,
 ) -> Result<VideoInner, DecodeError> {
   let _ = (width, height);
-  Ok(VideoInner::Hardware(crate::platform::open_avc(
+  Ok(VideoInner::Hardware(Box::new(crate::platform::open_avc(
     description,
-  )?))
+  )?)))
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -339,11 +336,11 @@ fn hardware_avc_session(
   width: u32,
   height: u32,
 ) -> Result<VideoInner, DecodeError> {
-  Ok(VideoInner::Hardware(crate::platform::open_avc(
+  Ok(VideoInner::Hardware(Box::new(crate::platform::open_avc(
     description,
     width,
     height,
-  )?))
+  )?)))
 }
 
 #[cfg(not(any(

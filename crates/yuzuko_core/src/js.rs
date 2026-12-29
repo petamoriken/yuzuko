@@ -622,36 +622,30 @@ pub fn float64_array<'s>(
   })
 }
 
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 /// A view whose `buffer()` is missing.
 #[derive(Clone, Copy)]
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
 pub(crate) enum MissingViewBuffer {
   /// Copy the view.
   Copy,
+  #[cfg(feature = "child")]
   /// Reject with the detached message.
-  #[cfg_attr(not(feature = "child"), allow(dead_code))]
   Detached,
 }
 
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 /// A backing store shorter than the reported length.
 #[derive(Clone, Copy)]
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
 pub(crate) enum ShortCopy {
   /// Reject with the detached message.
   Error,
@@ -660,17 +654,14 @@ pub(crate) enum ShortCopy {
   Truncate,
 }
 
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 /// Limits and messages for [`copy_buffer_source`].
 #[derive(Clone, Copy)]
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
 pub(crate) struct BufferCopy {
   pub max_bytes: usize,
   pub too_large: &'static str,
@@ -680,15 +671,12 @@ pub(crate) struct BufferCopy {
   pub short_copy: ShortCopy,
 }
 
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 impl BufferCopy {
   pub(crate) const fn strict(
     max_bytes: usize,
@@ -707,19 +695,16 @@ impl BufferCopy {
   }
 }
 
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 /// Copies a `BufferSource`.
 ///
 /// `SharedArrayBuffer`, then an `ArrayBufferView`, then an `ArrayBuffer`.
 /// Anything else is `not_source`.
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
 pub(crate) fn copy_buffer_source(
   scope: &mut v8::PinScope,
   value: v8::Local<v8::Value>,
@@ -769,22 +754,23 @@ pub fn view_bytes(view: v8::Local<v8::ArrayBufferView>) -> Vec<u8> {
   bytes
 }
 
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 fn copy_view(
   scope: &mut v8::PinScope,
   view: v8::Local<v8::ArrayBufferView>,
   limits: &BufferCopy,
 ) -> Result<Vec<u8>, crate::op::OpError> {
   let detached = match view.buffer(scope) {
-    None => matches!(limits.missing_view_buffer, MissingViewBuffer::Detached),
+    None => match limits.missing_view_buffer {
+      MissingViewBuffer::Copy => false,
+      #[cfg(feature = "child")]
+      MissingViewBuffer::Detached => true,
+    },
     Some(buffer) => buffer.was_detached(),
   };
   if detached {
@@ -804,15 +790,12 @@ fn copy_view(
   Ok(bytes)
 }
 
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 fn copy_shared(
   buffer: &v8::SharedArrayBuffer,
   limits: &BufferCopy,
@@ -846,15 +829,12 @@ fn copy_shared(
   Ok(bytes)
 }
 
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-  )),
-  allow(dead_code)
-)]
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child"
+))]
 fn copy_array(
   buffer: &v8::ArrayBuffer,
   limits: &BufferCopy,
@@ -885,17 +865,14 @@ fn copy_array(
   Ok(bytes)
 }
 
+#[cfg(any(
+  feature = "fs",
+  feature = "udp",
+  feature = "tcp",
+  feature = "child",
+  feature = "ffi"
+))]
 /// Moves `globalThis[name]` onto `Yuzuko` when the property is present.
-#[cfg_attr(
-  not(any(
-    feature = "fs",
-    feature = "udp",
-    feature = "tcp",
-    feature = "child",
-    feature = "ffi",
-  )),
-  allow(dead_code)
-)]
 pub(crate) fn relocate_constructor(scope: &mut v8::PinScope, name: &str) {
   let global = scope.get_current_context().global(scope);
   let Some(key) = v8::String::new(scope, name) else {
@@ -1060,9 +1037,9 @@ pub(crate) fn url_href(
   crate::brand::url_href(scope, object)
 }
 
+#[cfg(any(feature = "udp", feature = "ffi"))]
 /// `Error` whose message is `message`, or `TypeError` when the text cannot
 /// be allocated.
-#[cfg_attr(not(any(feature = "udp", feature = "ffi")), allow(dead_code))]
 pub(crate) fn thrown_error(
   scope: &mut v8::PinScope,
   message: &str,
@@ -1074,8 +1051,8 @@ pub(crate) fn thrown_error(
   crate::op::OpError::thrown(scope, error)
 }
 
+#[cfg(any(feature = "udp", feature = "tcp"))]
 /// `Error`. A failed message allocation yields `undefined`.
-#[cfg_attr(not(any(feature = "udp", feature = "tcp")), allow(dead_code))]
 pub(crate) fn error_exception<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,
@@ -1083,8 +1060,8 @@ pub(crate) fn error_exception<'s>(
   generic_error(scope, message, StringFailure::Undefined)
 }
 
+#[cfg(feature = "udp")]
 /// `TypeError`. A failed message allocation yields `undefined`.
-#[cfg_attr(not(feature = "udp"), allow(dead_code))]
 pub(crate) fn type_exception<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   message: &str,

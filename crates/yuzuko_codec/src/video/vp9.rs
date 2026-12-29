@@ -151,13 +151,10 @@ fn signaled_space(bytes: &[u8]) -> Option<(u32, bool)> {
   Some((header.color_space, color_range(bytes).unwrap_or(false)))
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 /// The conversion a key or intra-only frame signals, the same one a
 /// rusty_vp9 picture draws with. A hardware session keeps the previous
 /// conversion on `None`.
-#[cfg_attr(
-  not(any(test, target_os = "linux", target_os = "windows")),
-  allow(dead_code)
-)]
 pub(crate) fn signaled_color(bytes: &[u8]) -> Option<Yuv> {
   signaled_space(bytes).map(|(space, full)| Yuv::from_vp9(space, full))
 }
@@ -252,13 +249,10 @@ pub(crate) fn hardware_vpc(codec: &str, description: &[u8]) -> Option<Vec<u8>> {
   Some(description.to_vec())
 }
 
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 /// Profile and bit depth of a `vpcC` the platform decoder can open.
 /// `(0, 8)` is 4:2:0 profile 0. `(2, 10)` is 4:2:0 profile 2.
 /// Darwin does not consult this: VideoToolbox takes the record as one atom.
-#[cfg_attr(
-  not(any(target_os = "linux", target_os = "windows")),
-  allow(dead_code)
-)]
 pub(crate) fn hardware_record(bytes: &[u8]) -> Option<(u8, u8)> {
   let record = parse_vpcc(bytes)?;
   if !hardware_subset(record.profile, record.bit_depth, Some(record.chroma)) {

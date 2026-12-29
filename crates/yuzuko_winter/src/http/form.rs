@@ -335,7 +335,7 @@ fn part_value(scope: &mut v8::PinScope, part: &Part) -> Result<Js, OpError> {
   }
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub(crate) fn encode(form: &FormData) -> (BlobSource, String) {
   if form.entries.borrow().is_empty() {
     return (
@@ -393,9 +393,9 @@ pub(crate) fn encode(form: &FormData) -> (BlobSource, String) {
   )
 }
 
+#[cfg(feature = "fetch")]
 /// HTML's multipart/form-data encoding replaces a lone CR or LF in a name
 /// or a string value with CRLF.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 fn crlf(text: &str) -> std::borrow::Cow<'_, str> {
   if !text.contains(['\r', '\n']) {
     return std::borrow::Cow::Borrowed(text);
@@ -417,10 +417,10 @@ fn crlf(text: &str) -> std::borrow::Cow<'_, str> {
   std::borrow::Cow::Owned(out)
 }
 
+#[cfg(feature = "fetch")]
 /// A name or file name inside a quoted `Content-Disposition` parameter
 /// escapes LF, CR, and `"` as `%0A`, `%0D`, and `%22`, so it cannot end the
 /// parameter or the header.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 fn escape_quoted(text: &str) -> String {
   text
     .replace('\n', "%0A")
@@ -428,10 +428,10 @@ fn escape_quoted(text: &str) -> String {
     .replace('"', "%22")
 }
 
+#[cfg(feature = "fetch")]
 /// Wraps a `FormData` the host built, such as a `formData()` result. The
 /// constructor's hook does not run for it, so this records the wrapper that
 /// iteration and `forEach` hand back to script.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn wrap<'s>(
   scope: &mut v8::PinScope<'s, '_>,
   form: FormData,
@@ -445,7 +445,7 @@ pub fn wrap<'s>(
   object
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 pub fn parse(mime: &str, body: &[u8]) -> Result<FormData, OpError> {
   let lower = mime.to_ascii_lowercase();
   // The boundary is compared byte for byte, so it keeps its case.
@@ -462,10 +462,10 @@ pub fn parse(mime: &str, body: &[u8]) -> Result<FormData, OpError> {
   })
 }
 
+#[cfg(feature = "fetch")]
 /// The URL Standard `application/x-www-form-urlencoded` parser. It
 /// percent-decodes bytes before the UTF-8 decode, so an escape can complete
 /// a sequence that starts with a raw byte.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 fn parse_urlencoded(body: &[u8]) -> Vec<Entry> {
   url::form_urlencoded::parse(body)
     .map(|(name, value)| Entry {
@@ -475,7 +475,7 @@ fn parse_urlencoded(body: &[u8]) -> Vec<Entry> {
     .collect()
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 fn parse_multipart(mime: &str, body: &[u8]) -> Result<Vec<Entry>, OpError> {
   let boundary = mime
     .split(';')
@@ -547,7 +547,7 @@ fn parse_multipart(mime: &str, body: &[u8]) -> Result<Vec<Entry>, OpError> {
   }
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
   if needle.is_empty() || from > haystack.len() {
     return None;
@@ -558,7 +558,7 @@ fn find(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     .map(|index| from + index)
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
   headers.split("\r\n").find_map(|line| {
     let (key, value) = line.split_once(':')?;
@@ -566,9 +566,9 @@ fn header_value<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
   })
 }
 
+#[cfg(feature = "fetch")]
 /// A `Content-Disposition` parameter. The value may be quoted, and a quoted
 /// value may contain `;`.
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 fn disposition_param(value: &str, name: &str) -> Option<String> {
   let mut rest = value.split_once(';')?.1;
   loop {
@@ -593,7 +593,7 @@ fn disposition_param(value: &str, name: &str) -> Option<String> {
   }
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
+#[cfg(feature = "fetch")]
 fn unquote(value: &str) -> String {
   value
     .strip_prefix('"')
@@ -602,7 +602,6 @@ fn unquote(value: &str) -> String {
     .to_string()
 }
 
-#[cfg_attr(not(feature = "fetch"), allow(dead_code))]
 pub fn install(scope: &mut v8::PinScope) {
   FormData::install(scope);
   let iterator = FormIter::template(scope);

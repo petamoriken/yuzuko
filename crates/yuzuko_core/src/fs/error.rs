@@ -113,8 +113,8 @@ pub(super) enum FsError {
 }
 
 impl FsError {
+  #[cfg(windows)]
   /// Whether the operating system refused the access.
-  #[cfg_attr(not(windows), allow(dead_code))]
   pub(super) fn permission_denied(&self) -> bool {
     matches!(
       self,

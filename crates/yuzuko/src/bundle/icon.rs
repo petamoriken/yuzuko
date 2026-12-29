@@ -8,14 +8,11 @@
 
 use crate::bundle::config::ConfigError;
 
-/// One image of an `.ico` file. Only a Windows host writes it out.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) struct IconImage<'a> {
-  /// The 12 directory bytes shared by the file and the resource: width,
-  /// height, color count, reserved, planes, bit count, and byte size.
-  header: [u8; 12],
-  data: &'a [u8],
-}
+/// One image of an `.ico` file. Only a Windows host writes it out. The first
+/// part is the 12 directory bytes shared by the file and the resource: width,
+/// height, color count, reserved, planes, bit count, and byte size. The second
+/// is the image data.
+pub(crate) type IconImage<'a> = ([u8; 12], &'a [u8]);
 
 /// Reads the images of an `.ico` file. A file that is not a well-formed icon
 /// directory is rejected rather than embedded.
@@ -54,14 +51,14 @@ pub(crate) fn parse_ico(
       .and_then(|end| bytes.get(offset..end))
       .filter(|data| !data.is_empty())
       .ok_or_else(invalid)?;
-    images.push(IconImage { header, data });
+    images.push((header, data));
   }
   Ok(images)
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// The `RT_GROUP_ICON` resource for `images` stored as `RT_ICON` resources
 /// numbered from `first_id`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn group_resource(
   images: &[IconImage<'_>],
   first_id: u16,
@@ -71,7 +68,7 @@ pub(crate) fn group_resource(
   group.extend_from_slice(&1u16.to_le_bytes());
   group.extend_from_slice(&(images.len() as u16).to_le_bytes());
   for (index, image) in images.iter().enumerate() {
-    group.extend_from_slice(&image.header);
+    group.extend_from_slice(&image.0);
     group.extend_from_slice(&(first_id + index as u16).to_le_bytes());
   }
   group
@@ -126,7 +123,7 @@ pub(crate) fn embed(
   };
   let mut written = true;
   for (index, image) in images.iter().enumerate() {
-    written &= put(RT_ICON, FIRST_ID + index as u16, image.data);
+    written &= put(RT_ICON, FIRST_ID + index as u16, image.1);
   }
   written &= put(RT_GROUP_ICON, GROUP_ID, &group_resource(&images, FIRST_ID));
   if !written {
@@ -165,8 +162,8 @@ mod tests {
     let file = ico(b"first-image", b"second");
     let images = parse_ico(&file).unwrap();
     assert_eq!(images.len(), 2);
-    assert_eq!(images[0].data, b"first-image");
-    assert_eq!(images[1].data, b"second");
+    assert_eq!(images[0].1, b"first-image");
+    assert_eq!(images[1].1, b"second");
     let group = group_resource(&images, 1);
     assert_eq!(&group[..6], &[0, 0, 1, 0, 2, 0]);
     assert_eq!(group.len(), 6 + 2 * 14);

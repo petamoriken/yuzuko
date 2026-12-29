@@ -1479,11 +1479,11 @@ mod tests {
   }
 }
 
+#[cfg(any(test, target_os = "windows"))]
 /// The offset into the locked buffer of the lowest byte that
 /// `plane_rows` rows of `pitch` starting at scan line `first` use, when
 /// every byte lies inside the buffer. A negative pitch walks down from
 /// `first`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn plane_offset(
   first: usize,
   pitch: i32,

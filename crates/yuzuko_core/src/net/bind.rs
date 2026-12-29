@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use crate::op::OpError;
 
 const REUSE: &str = "reusePort must be a boolean.";
-#[cfg_attr(unix, allow(dead_code))]
+#[cfg(windows)]
 const WINDOWS_REUSE: &str = "Windows cannot reuse a listening port.";
 
 /// `true` only for the boolean primitive `true`.
@@ -50,10 +50,11 @@ pub(crate) fn reuse_port(
   }
 }
 
+#[cfg(any(feature = "tcp", feature = "http"))]
 #[cfg(unix)]
 const LISTEN_BACKLOG: libc::c_int = 128;
 
-#[cfg_attr(not(any(feature = "tcp", feature = "http")), allow(dead_code))]
+#[cfg(any(feature = "tcp", feature = "http"))]
 #[cfg(unix)]
 pub(crate) fn tcp_listener(
   addr: SocketAddr,
@@ -62,9 +63,9 @@ pub(crate) fn tcp_listener(
   tcp_from_fd(fd)
 }
 
+#[cfg(any(feature = "tcp", feature = "http"))]
 /// An ordinary IPv6 TCP bind. `SO_REUSEADDR` matches `std`, and the socket
 /// does not accept IPv4.
-#[cfg_attr(not(any(feature = "tcp", feature = "http")), allow(dead_code))]
 #[cfg(unix)]
 pub(crate) fn tcp_listener_ipv6(
   addr: SocketAddr,
@@ -73,6 +74,7 @@ pub(crate) fn tcp_listener_ipv6(
   tcp_from_fd(fd)
 }
 
+#[cfg(any(feature = "tcp", feature = "http"))]
 #[cfg(unix)]
 fn tcp_from_fd(fd: libc::c_int) -> io::Result<std::net::TcpListener> {
   use std::os::fd::FromRawFd;
@@ -85,7 +87,7 @@ fn tcp_from_fd(fd: libc::c_int) -> io::Result<std::net::TcpListener> {
   Ok(unsafe { std::net::TcpListener::from_raw_fd(fd) })
 }
 
-#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
+#[cfg(any(feature = "udp", feature = "http"))]
 #[cfg(unix)]
 pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
   use std::os::fd::FromRawFd;
@@ -93,8 +95,8 @@ pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
   Ok(unsafe { std::net::UdpSocket::from_raw_fd(fd) })
 }
 
+#[cfg(any(feature = "udp", feature = "http"))]
 /// An ordinary IPv6 UDP bind. The socket does not accept IPv4.
-#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(unix)]
 pub(crate) fn udp_socket_ipv6(
   addr: SocketAddr,
@@ -104,7 +106,7 @@ pub(crate) fn udp_socket_ipv6(
   Ok(unsafe { std::net::UdpSocket::from_raw_fd(fd) })
 }
 
-#[cfg_attr(not(any(feature = "tcp", feature = "http")), allow(dead_code))]
+#[cfg(any(feature = "tcp", feature = "http"))]
 #[cfg(not(unix))]
 pub(crate) fn tcp_listener(
   addr: SocketAddr,
@@ -113,8 +115,8 @@ pub(crate) fn tcp_listener(
   Err(io::Error::new(io::ErrorKind::Unsupported, WINDOWS_REUSE))
 }
 
+#[cfg(any(feature = "tcp", feature = "http"))]
 /// Windows defaults `IPV6_V6ONLY` to 1, so `std` already refuses IPv4.
-#[cfg_attr(not(any(feature = "tcp", feature = "http")), allow(dead_code))]
 #[cfg(not(unix))]
 pub(crate) fn tcp_listener_ipv6(
   addr: SocketAddr,
@@ -122,15 +124,15 @@ pub(crate) fn tcp_listener_ipv6(
   std::net::TcpListener::bind(addr)
 }
 
-#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
+#[cfg(any(feature = "udp", feature = "http"))]
 #[cfg(not(unix))]
 pub(crate) fn udp_socket(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
   let _ = addr;
   Err(io::Error::new(io::ErrorKind::Unsupported, WINDOWS_REUSE))
 }
 
+#[cfg(any(feature = "udp", feature = "http"))]
 /// Windows defaults `IPV6_V6ONLY` to 1, so `std` already refuses IPv4.
-#[cfg_attr(not(any(feature = "udp", feature = "http")), allow(dead_code))]
 #[cfg(not(unix))]
 pub(crate) fn udp_socket_ipv6(
   addr: SocketAddr,

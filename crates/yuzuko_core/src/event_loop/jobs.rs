@@ -201,6 +201,7 @@ impl Waits {
     self.state.lock().unwrap_or_else(|error| error.into_inner())
   }
 
+  #[cfg(feature = "tcp")]
   pub(crate) fn set_referenced(&self, referenced: bool) {
     let mut state = self.state();
     state.unreferenced = !referenced;

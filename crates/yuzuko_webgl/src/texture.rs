@@ -267,7 +267,7 @@ enum SubImage {
 }
 
 impl TexEncoding {
-  #[cfg_attr(not(test), allow(dead_code))]
+  #[cfg(test)]
   fn unorm(format: u32) -> Self {
     Self {
       internal: format,
@@ -1326,7 +1326,7 @@ impl Engine {
     }
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
+  #[cfg(test)]
   pub fn tex_image_2d(
     &mut self,
     target: u32,
@@ -1362,7 +1362,7 @@ impl Engine {
     );
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
+  #[cfg(test)]
   pub fn tex_sub_image_2d(
     &mut self,
     target: u32,
@@ -1401,7 +1401,7 @@ impl Engine {
     );
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
+  #[cfg(test)]
   pub fn tex_image_3d(
     &mut self,
     target: u32,
@@ -1441,7 +1441,7 @@ impl Engine {
     );
   }
 
-  #[cfg_attr(not(test), allow(dead_code))]
+  #[cfg(test)]
   pub fn tex_sub_image_3d(
     &mut self,
     target: u32,
