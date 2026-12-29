@@ -7,10 +7,10 @@
 //! [`map_io`] keeps that table, turns `InvalidInput` into a `TypeError`, and
 //! attaches the errno name Deno would set.
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 use std::io::ErrorKind;
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Class {
   AddrInUse,
@@ -26,7 +26,7 @@ pub(crate) enum Class {
   WriteZero,
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 impl Class {
   pub(crate) fn name(self) -> &'static str {
     match self {
@@ -61,7 +61,7 @@ impl Class {
   }
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 /// Maps a socket `ErrorKind` onto a class. Other kinds, including
 /// `WouldBlock` and `Interrupted`, stay unclassified.
 pub(crate) fn classify(kind: ErrorKind) -> Option<Class> {
@@ -81,7 +81,7 @@ pub(crate) fn classify(kind: ErrorKind) -> Option<Class> {
   }
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 /// A socket operating-system error after [`classify`].
 ///
 /// Kinds outside the socket table stay [`Mapped::Generic`]. `InvalidInput`
@@ -98,7 +98,7 @@ pub(crate) enum Mapped {
   },
 }
 
-#[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
+#[cfg(any(test, feature = "tcp", feature = "udp", feature = "http"))]
 /// Maps one operating-system error for a socket or HTTP call.
 pub(crate) fn map_io(error: &std::io::Error) -> Mapped {
   let code = crate::errors::codes::error_code(error);
@@ -119,7 +119,6 @@ pub(crate) fn map_io(error: &std::io::Error) -> Mapped {
 
 #[cfg(test)]
 mod tests {
-  #[cfg(any(feature = "tcp", feature = "udp", feature = "http"))]
   use std::io::ErrorKind;
 
   use super::{Class, Mapped, classify, map_io};

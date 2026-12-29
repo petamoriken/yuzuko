@@ -33,7 +33,7 @@ struct MediaInner {
 }
 
 impl MediaFile {
-  #[cfg(feature = "fs")]
+  #[cfg(any(test, feature = "fs"))]
   pub(crate) fn new(file: std::fs::File, len: u64) -> io::Result<Self> {
     Ok(Self {
       inner: Arc::new(MediaInner {
@@ -89,7 +89,7 @@ struct Positional {
 }
 
 impl Positional {
-  #[cfg(feature = "fs")]
+  #[cfg(any(test, feature = "fs"))]
   fn open(file: std::fs::File) -> io::Result<Self> {
     #[cfg(windows)]
     let file = std::sync::Mutex::new(reopen(file)?);

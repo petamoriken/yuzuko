@@ -171,13 +171,13 @@ enum Detail {
   /// Follow every symlink, including the final component.
   Path(PathBuf),
   #[cfg_attr(
-    not(feature = "fs"),
+    not(any(test, feature = "fs")),
     expect(dead_code, reason = "only file operations name an entry")
   )]
   /// The directory entry. A final symlink is not resolved.
   Entry(PathBuf),
   #[cfg_attr(
-    not(feature = "fs"),
+    not(any(test, feature = "fs")),
     expect(dead_code, reason = "only file operations name an entry")
   )]
   /// [`Entry`](Self::Entry), and a deny of a descendant blocks the call.

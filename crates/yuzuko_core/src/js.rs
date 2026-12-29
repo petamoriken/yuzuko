@@ -623,6 +623,7 @@ pub fn float64_array<'s>(
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -633,12 +634,13 @@ pub fn float64_array<'s>(
 pub(crate) enum MissingViewBuffer {
   /// Copy the view.
   Copy,
-  #[cfg(feature = "child")]
+  #[cfg(any(test, feature = "child"))]
   /// Reject with the detached message.
   Detached,
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -655,6 +657,7 @@ pub(crate) enum ShortCopy {
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -672,6 +675,7 @@ pub(crate) struct BufferCopy {
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -696,6 +700,7 @@ impl BufferCopy {
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -755,6 +760,7 @@ pub fn view_bytes(view: v8::Local<v8::ArrayBufferView>) -> Vec<u8> {
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -768,7 +774,7 @@ fn copy_view(
   let detached = match view.buffer(scope) {
     None => match limits.missing_view_buffer {
       MissingViewBuffer::Copy => false,
-      #[cfg(feature = "child")]
+      #[cfg(any(test, feature = "child"))]
       MissingViewBuffer::Detached => true,
     },
     Some(buffer) => buffer.was_detached(),
@@ -791,6 +797,7 @@ fn copy_view(
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -830,6 +837,7 @@ fn copy_shared(
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -866,6 +874,7 @@ fn copy_array(
 }
 
 #[cfg(any(
+  test,
   feature = "fs",
   feature = "udp",
   feature = "tcp",
@@ -1037,7 +1046,7 @@ pub(crate) fn url_href(
   crate::brand::url_href(scope, object)
 }
 
-#[cfg(any(feature = "udp", feature = "ffi"))]
+#[cfg(any(test, feature = "udp", feature = "ffi"))]
 /// `Error` whose message is `message`, or `TypeError` when the text cannot
 /// be allocated.
 pub(crate) fn thrown_error(
@@ -1051,7 +1060,7 @@ pub(crate) fn thrown_error(
   crate::op::OpError::thrown(scope, error)
 }
 
-#[cfg(any(feature = "udp", feature = "tcp"))]
+#[cfg(any(test, feature = "udp", feature = "tcp"))]
 /// `Error`. A failed message allocation yields `undefined`.
 pub(crate) fn error_exception<'s>(
   scope: &mut v8::PinScope<'s, '_>,
@@ -1060,7 +1069,7 @@ pub(crate) fn error_exception<'s>(
   generic_error(scope, message, StringFailure::Undefined)
 }
 
-#[cfg(feature = "udp")]
+#[cfg(any(test, feature = "udp"))]
 /// `TypeError`. A failed message allocation yields `undefined`.
 pub(crate) fn type_exception<'s>(
   scope: &mut v8::PinScope<'s, '_>,
