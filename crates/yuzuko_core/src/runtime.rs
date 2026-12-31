@@ -1143,7 +1143,8 @@ pub(crate) fn run_worker_isolate(
     crate::telemetry::flush_scope(scope);
     teardown_realm();
   }
-  crate::event_loop::platform::unbind_isolate(token);
+  drop(isolate);
+  crate::event_loop::platform::unbind_isolate(token, &queue);
   host::exit();
 }
 

@@ -364,11 +364,20 @@ pub fn bind_isolate(token: usize, queue: Arc<TaskQueue>) {
     .insert(token, queue);
 }
 
-pub fn unbind_isolate(token: usize) {
-  ISOLATE_QUEUES
-    .lock()
-    .expect("isolate queues")
-    .remove(&token);
+/// Call it after the isolate is disposed. Disposal posts tasks, and a task
+/// that fell through to the platform queue would run on the main thread
+/// against a heap this thread is still tearing down.
+///
+/// Another thread may already have bound a new isolate at the same address, so
+/// only the binding to `queue` is removed.
+pub fn unbind_isolate(token: usize, queue: &Arc<TaskQueue>) {
+  let mut queues = ISOLATE_QUEUES.lock().expect("isolate queues");
+  if queues
+    .get(&token)
+    .is_some_and(|bound| Arc::ptr_eq(bound, queue))
+  {
+    queues.remove(&token);
+  }
 }
 
 /// Address of the V8 isolate. `post_task` receives the same pointer.

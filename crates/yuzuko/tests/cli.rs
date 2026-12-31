@@ -1569,14 +1569,21 @@ fn watch_after_the_entry_is_a_script_argument() {
 }
 
 /// A collection while the isolate is being disposed used to call a weak
-/// handle that was already freed.
+/// handle that was already freed. It also posted a sweeping task that the main
+/// thread ran against the worker's heap, which host objects left behind made
+/// likely.
 #[test]
 fn a_collection_during_teardown_does_not_crash() {
   let dir = std::env::temp_dir()
     .join(format!("yuzuko-teardown-gc-{}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
   fs::create_dir_all(&dir).unwrap();
-  fs::write(dir.join("worker.js"), "postMessage(1);\n").unwrap();
+  fs::write(
+    dir.join("worker.js"),
+    "for (let i = 0; i < 2000; i++) { new EventTarget(); new AbortController(); }\n\
+     postMessage(1);\n",
+  )
+  .unwrap();
   let main = dir.join("main.js");
   fs::write(
     &main,
@@ -1586,16 +1593,19 @@ fn a_collection_during_teardown_does_not_crash() {
      console.log('done');\n",
   )
   .unwrap();
-  let output = yuzuko(&[
-    "run",
-    "--max-semi-space-size=1",
-    "--stress-compaction",
-    "-A",
-    main.to_str().unwrap(),
-  ]);
-  let stderr = text(&output.stderr);
-  assert_eq!(output.status.code(), Some(0), "{stderr}");
-  assert_eq!(text(&output.stdout), "done\n", "{stderr}");
+  // The sweeping task races the worker's disposal, so one run can miss it.
+  for _ in 0..5 {
+    let output = yuzuko(&[
+      "run",
+      "--max-semi-space-size=1",
+      "--stress-compaction",
+      "-A",
+      main.to_str().unwrap(),
+    ]);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(text(&output.stdout), "done\n", "{stderr}");
+  }
   let _ = fs::remove_dir_all(&dir);
 }
 
