@@ -157,34 +157,19 @@ thread_local! {
     const { std::cell::RefCell::new(None) };
 }
 
-/// Aligned embedder slot for "this context installed `Blob` and `File`".
+/// The realm mark of "this context installed `Blob` and `File`".
 ///
-/// The public index sits past V8's internal slots. Slot 1 marks an
-/// AudioWorklet realm. `delete globalThis.Blob` leaves this mark in place.
-/// A worklet context never sets it, so a `Blob` there fails the read.
-const BLOB_REALM_SLOT: i32 = 0;
-static BLOB_REALM_MARK: usize = 0;
+/// `delete globalThis.Blob` leaves this mark in place. A worklet context never
+/// sets it, so a `Blob` there fails the read.
+const BLOB_REALM_MARK: &str = "yuzuko.blobRealm";
 
 /// Records that the current context can deserialize `Blob` and `File`.
 pub fn mark_blob_realm(scope: &mut v8::PinScope) {
-  let context = scope.get_current_context();
-  unsafe {
-    context.set_aligned_pointer_in_embedder_data(
-      BLOB_REALM_SLOT,
-      std::ptr::from_ref(&BLOB_REALM_MARK)
-        .cast::<std::ffi::c_void>()
-        .cast_mut(),
-    );
-  }
+  crate::realm_mark::set(scope, BLOB_REALM_MARK);
 }
 
 pub fn blob_realm(scope: &mut v8::PinScope) -> bool {
-  let context = scope.get_current_context();
-  let mark = context.get_aligned_pointer_from_embedder_data(BLOB_REALM_SLOT);
-  mark
-    == std::ptr::from_ref(&BLOB_REALM_MARK)
-      .cast::<std::ffi::c_void>()
-      .cast_mut()
+  crate::realm_mark::has(scope, BLOB_REALM_MARK)
 }
 
 struct HostReadGuard;

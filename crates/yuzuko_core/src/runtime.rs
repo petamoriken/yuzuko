@@ -3730,34 +3730,19 @@ unsafe extern "C" fn on_import_meta(
   modules::install_import_meta(scope, meta, &url);
 }
 
-/// Aligned embedder slot for an AudioWorklet realm.
+/// The realm mark of an AudioWorklet realm.
 ///
-/// Slot 0 marks a context that installed `Blob` and `File`. HTML rejects
-/// dynamic `import()` in a worklet, and `import.defer()` and `import.source()`
-/// use the same host callback.
-const WORKLET_REALM_SLOT: i32 = 1;
-static WORKLET_REALM_MARK: usize = 0;
+/// HTML rejects dynamic `import()` in a worklet, and `import.defer()` and
+/// `import.source()` use the same host callback.
+const WORKLET_REALM_MARK: &str = "yuzuko.workletRealm";
 
 /// Records that the current context is an AudioWorklet realm.
 pub fn mark_worklet_realm(scope: &mut v8::PinScope) {
-  let context = scope.get_current_context();
-  unsafe {
-    context.set_aligned_pointer_in_embedder_data(
-      WORKLET_REALM_SLOT,
-      std::ptr::from_ref(&WORKLET_REALM_MARK)
-        .cast::<std::ffi::c_void>()
-        .cast_mut(),
-    );
-  }
+  crate::realm_mark::set(scope, WORKLET_REALM_MARK);
 }
 
 fn worklet_realm(scope: &mut v8::PinScope) -> bool {
-  let context = scope.get_current_context();
-  let mark = context.get_aligned_pointer_from_embedder_data(WORKLET_REALM_SLOT);
-  mark
-    == std::ptr::from_ref(&WORKLET_REALM_MARK)
-      .cast::<std::ffi::c_void>()
-      .cast_mut()
+  crate::realm_mark::has(scope, WORKLET_REALM_MARK)
 }
 
 fn on_dynamic_import<'s>(

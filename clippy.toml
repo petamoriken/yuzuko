@@ -4,6 +4,12 @@ disallowed-methods = [
   { path = "v8::PromiseResolver::new", reason = "use yuzuko_core::op::resolver or try_resolver" },
   { path = "v8::Function::new", reason = "use yuzuko_core::op::function or try_function" },
   { path = "v8::FunctionBuilder::build", reason = "use yuzuko_core::op::build or try_build" },
+  # Each of these gives the context an annex, and rusty_v8 frees its weak handle
+  # while V8 still points at it. See `yuzuko_core::realm_mark`.
+  { path = "v8::Context::set_slot", reason = "use crate::realm_mark" },
+  { path = "v8::Context::set_embedder_data", reason = "use crate::realm_mark" },
+  { path = "v8::Context::set_aligned_pointer_in_embedder_data", reason = "use crate::realm_mark" },
+  { path = "v8::Context::set_aligned_pointer_in_embedder_data_with_tag", reason = "use crate::realm_mark" },
   # `yuzuko_webgpu` checks a shader of the caller's before naga recurses on it.
   { path = "naga::front::wgsl::parse_str", reason = "use crate::wgsl::parse" },
   { path = "naga::front::wgsl::Frontend::parse", reason = "use crate::wgsl::parse" },
